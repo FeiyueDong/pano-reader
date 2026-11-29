@@ -86,8 +86,8 @@ Phase 0 的 PDF Demo 和 Phase 3.0 Markdown Demo 归档在 [`demo/`](demo/)，�
 - xmake 3.x
 - MD4C 0.6、JKQTMathText，以及随源码提供的 miniz 3.1.0（ZIP 导出；见
   [`docs/THIRD_PARTY_NOTICES.md`](docs/THIRD_PARTY_NOTICES.md)）
-- Linux 或 Windows 桌面环境；Linux 上 MD4C/JKQT 来自发行版包，Windows 上 MD4C
-  需自行提供并设置 `MD4C_ROOT`，JKQT 需要用仓库脚本以 MSVC 构建一次
+- Linux 或 Windows 桌面环境；Linux 上 MD4C/JKQT 来自发行版包，Windows 上两者
+  都需要用仓库脚本以 MSVC 构建一次（见下文“环境”与 Windows 构建说明）
 
 本项目使用 Qt 6 SDK 的 `QtWidgets` 与 `QtPdf`。系统 Qt 的 PDF 版本不一致时，请显式
 指定 Qt SDK 前缀。
@@ -104,8 +104,9 @@ xmake -j4
 ```
 
 默认只构建 `pano-reader` 及其内部静态库；测试探针、性能诊断和两个 Demo 都需要显式开启。
-正式程序现在需要 MD4C 和 JKQTMathText。默认在 `build/deps/jkqt/usr` 查找 JKQT；
-也可用 `JKQT_ROOT=/path/to/jkqt/usr` 指定。首次准备可运行：
+正式程序现在需要 MD4C 和 JKQTMathText。默认在 `build/deps/jkqt/usr` 查找 JKQT、
+在 `build/deps/md4c/usr` 查找 MD4C；也可用 `JKQT_ROOT` / `MD4C_ROOT` 指向别的前缀。
+Linux 上首次准备可运行：
 
 ```bash
 demo/markdown/tools/fetch-deps.sh
@@ -113,18 +114,29 @@ demo/markdown/tools/fetch-deps.sh
 
 该脚本只准备本地依赖，不参与默认构建；缺少依赖时构建会明确失败。
 
-Windows 上没有对应的发行版包，JKQT 需要用 MSVC 构建一次。仓库脚本会下载固定版本的
-JKQtPlotter，只编译项目需要的 `JKQTCommon` 与 `JKQTMathText` 静态库，并安装到
-`build\deps\jkqt\usr`：
+Windows 上没有对应的发行版包，MD4C 与 JKQT 都需要用 MSVC 准备一次；两个脚本都可以
+重复执行，已装好时直接跳过，`-Force` 强制重建。
+
+JKQTMathText / JKQTCommon（下载固定版本的 JKQtPlotter，只编译项目需要的两个静态库）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\fetch-jkqt-windows.ps1
 ```
 
 脚本从 `.xmake\windows\x64\xmake.conf` 读取 `--qt` 配置（也可用 `-QtDir` 显式指定），
-`-Force` 强制重新下载与构建。两个库名在 Linux 与 Windows 上一致（都带 `_RelWithDebInfo`
-后缀），因此 xmake 目标共用同一套链接名。MD4C 在 Windows 需提供 0.6 的头文件与库，
-把 `MD4C_ROOT` 指向包含 `include/md4c*.h` 与 `lib/md4c*.lib` 的前缀；不再通过 xmake
+安装到 `build\deps\jkqt\usr`。两个库名在 Linux 与 Windows 上一致（都带 `_RelWithDebInfo`
+后缀），因此 xmake 目标共用同一套链接名。
+
+MD4C 0.6（下载 v0.6.0 源码，只用 `cl.exe` 编译三个 .c 文件）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\fetch-md4c-windows.ps1
+```
+
+安装到 `build\deps\md4c\usr`（`include\md4c.h`、`include\md4c-html.h`、
+`lib\md4c.lib`、`lib\md4c-html.lib`），xmake 默认就在这里查找，`MD4C_ROOT` 可指向别的前缀。
+脚本直接调用 `cl.exe` 并以 `/MD` 编译，因为 MD4C 自带的 CMakeLists 在 MSVC 下把 CRT
+强制改成 `/MT`，与 xmake 目标的 `/MD` 混链会留下堆不一致的隐患。两者都不再通过 xmake
 包管理器隐式下载。ZIP 使用仓库内 `third_party/miniz`，无需外部 `zip` 命令或 DLL。
 
 `--qt` 必须指向包含 `QtWidgets`、`QtPdf` 的 Qt 6 SDK 前缀；如果系统 Qt 的 PDF
@@ -133,7 +145,7 @@ powershell -ExecutionPolicy Bypass -File scripts\fetch-jkqt-windows.ps1
 可执行文件位于 `build/linux/x86_64/debug/pano-reader`（Linux）。发布构建把
 `-m debug` 换成 `-m release`。
 
-Windows 上的配置与构建（PowerShell，先执行过上面的 JKQT 脚本）：
+Windows 上的配置与构建（PowerShell，先执行过上面的 MD4C 与 JKQT 脚本）：
 
 ```powershell
 xmake f -c -p windows -a x64 -m release --qt=C:\Qt\6.x.y\msvc2022_64 `
