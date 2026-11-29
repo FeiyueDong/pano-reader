@@ -31,6 +31,7 @@ public:
     NoteDocumentRange range() const { return m_range; }
     QString rangeName() const { return m_rangeName; }
     bool isStale() const { return m_stale; }
+    bool setRange(const NoteDocumentRange &range, const QString &rangeName);
     void markStale();
     bool refreshReport(bool userInitiated = true);
 

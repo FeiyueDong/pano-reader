@@ -3,6 +3,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QUrl>
@@ -224,6 +226,80 @@ bool publishPrepared(const QString &prepared, const QString &target, QString *er
     return true;
 }
 
+constexpr const char *kReportMarkerName = ".pano-report";
+
+bool writeReportMarker(const QString &directory, const QString &kind, QString *error)
+{
+    QJsonObject marker;
+    marker.insert(QStringLiteral("format"), QStringLiteral("pano-report"));
+    marker.insert(QStringLiteral("schema_version"), 1);
+    marker.insert(QStringLiteral("kind"), kind);
+    QSaveFile file(QDir(directory).filePath(QString::fromLatin1(kReportMarkerName)));
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (error) *error = QStringLiteral("无法写入报告归属标记。");
+        return false;
+    }
+    file.write(QJsonDocument(marker).toJson(QJsonDocument::Indented));
+    if (!file.commit()) {
+        if (error) *error = QStringLiteral("无法提交报告归属标记。");
+        return false;
+    }
+    return true;
+}
+
+bool validReportMarker(const QString &directory, QString *kind = nullptr)
+{
+    const QFileInfo dirInfo(directory);
+    if (!dirInfo.isDir() || dirInfo.isSymLink())
+        return false;
+    QFile file(QDir(directory).filePath(QString::fromLatin1(kReportMarkerName)));
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    QJsonParseError parseError{};
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isObject())
+        return false;
+    const QJsonObject marker = document.object();
+    if (marker.value(QStringLiteral("format")).toString() != QStringLiteral("pano-report")
+        || marker.value(QStringLiteral("schema_version")).toInt() != 1)
+        return false;
+    const QString value = marker.value(QStringLiteral("kind")).toString();
+    if (value != QStringLiteral("book") && value != QStringLiteral("review"))
+        return false;
+    if (kind)
+        *kind = value;
+    return true;
+}
+
+bool ensureExportRoot(const QString &bookDirectory, QString *exportRoot, QString *error)
+{
+    const QFileInfo bookInfo(bookDirectory);
+    if (!bookInfo.isDir() || bookInfo.isSymLink()) {
+        if (error) *error = QStringLiteral("书籍目录不可用。");
+        return false;
+    }
+    const QString candidate = QDir(bookDirectory).filePath(QStringLiteral("export"));
+    if (QFileInfo::exists(candidate)) {
+        const QFileInfo info(candidate);
+        if (!info.isDir() || info.isSymLink()) {
+            if (error) *error = QStringLiteral("报告导出路径不可用。");
+            return false;
+        }
+    }
+    if (!QDir().mkpath(candidate)) {
+        if (error) *error = QStringLiteral("无法创建报告目录。");
+        return false;
+    }
+    const QString canonicalBook = canonicalForExisting(bookDirectory);
+    const QString canonicalExport = canonicalForExisting(candidate);
+    if (!isInside(canonicalBook, canonicalExport) || canonicalBook == canonicalExport) {
+        if (error) *error = QStringLiteral("报告导出路径越界。");
+        return false;
+    }
+    if (exportRoot) *exportRoot = candidate;
+    return true;
+}
+
 QString safeRootName(QString value)
 {
     value = value.trimmed();
@@ -253,22 +329,30 @@ QStringList NoteDocumentExporter::referencedAssets(const QString &markdown)
 bool NoteDocumentExporter::publishReport(const QString &bookDirectory, const QString &markdown,
                                           QString *reportDirectory, QString *error)
 {
-    const QFileInfo bookInfo(bookDirectory);
-    if (!bookInfo.isDir() || bookInfo.isSymLink()) {
-        if (error) *error = QStringLiteral("书籍目录不可用。");
+    QString exportRoot;
+    if (!ensureExportRoot(bookDirectory, &exportRoot, error))
         return false;
-    }
-    const QString exportRoot = QDir(bookDirectory).filePath(QStringLiteral("export"));
-    if (!QDir().mkpath(exportRoot)) {
-        if (error) *error = QStringLiteral("无法创建报告目录。");
-        return false;
-    }
     const QString target = QDir(exportRoot).filePath(QStringLiteral("report"));
+    const QFileInfo targetInfo(target);
+    if (targetInfo.exists()) {
+        QString markerKind;
+        if (targetInfo.isSymLink() || !validReportMarker(target, &markerKind)) {
+            if (error)
+                *error = QStringLiteral("检测到未由 PANO 标记的旧报告目录，已停止发布。请先备份或移除该目录后重试。");
+            return false;
+        }
+        if (markerKind != QStringLiteral("book")) {
+            if (error)
+                *error = QStringLiteral("报告目录归属不匹配，已停止发布。");
+            return false;
+        }
+    }
     const QString prepared = QDir(exportRoot).filePath(
         QStringLiteral(".pano-report-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
-    if (!QDir().mkpath(prepared) || !writeFile(QDir(prepared).filePath(QStringLiteral("report.md")),
-                                               markdown.toUtf8(), error)
-        || !copyPayload(bookDirectory, markdown, prepared, error)) {
+    if (!QDir().mkpath(prepared)
+        || !writeFile(QDir(prepared).filePath(QStringLiteral("report.md")), markdown.toUtf8(), error)
+        || !copyPayload(bookDirectory, markdown, prepared, error)
+        || !writeReportMarker(prepared, QStringLiteral("book"), error)) {
         QDir(prepared).removeRecursively();
         return false;
     }
@@ -284,16 +368,15 @@ bool NoteDocumentExporter::createTemporaryReport(const QString &bookDirectory,
                                                    const QString &markdown,
                                                    QString *temporaryDirectory, QString *error)
 {
-    const QString exportRoot = QDir(bookDirectory).filePath(QStringLiteral("export"));
-    if (!QDir().mkpath(exportRoot)) {
-        if (error) *error = QStringLiteral("无法创建临时报告目录。");
+    QString exportRoot;
+    if (!ensureExportRoot(bookDirectory, &exportRoot, error))
         return false;
-    }
     const QString target = QDir(exportRoot).filePath(
         QStringLiteral(".review-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
     if (!QDir().mkpath(target)
         || !writeFile(QDir(target).filePath(QStringLiteral("report.md")), markdown.toUtf8(), error)
-        || !copyPayload(bookDirectory, markdown, target, error)) {
+        || !copyPayload(bookDirectory, markdown, target, error)
+        || !writeReportMarker(target, QStringLiteral("review"), error)) {
         QDir(target).removeRecursively();
         return false;
     }
@@ -321,12 +404,22 @@ bool NoteDocumentExporter::writeZip(const QString &reportDirectory, const QStrin
                                      const QString &rootName, QString *error)
 {
     const QFileInfo reportInfo(reportDirectory);
-    if (!reportInfo.isDir() || reportInfo.isSymLink()) {
-        if (error) *error = QStringLiteral("报告目录不可用。");
+    if (!reportInfo.isDir() || reportInfo.isSymLink() || !validReportMarker(reportDirectory)) {
+        if (error) *error = QStringLiteral("报告目录不可用或不是 PANO 生成的报告。");
         return false;
     }
     if (QFileInfo::exists(zipPath)) {
         if (error) *error = QStringLiteral("ZIP 目标已存在，请选择其他文件名。");
+        return false;
+    }
+    const QString zipAbsolute = QDir::cleanPath(QFileInfo(zipPath).absoluteFilePath());
+    const QString bookRoot = QDir(QFileInfo(reportDirectory).absolutePath())
+                                 .absoluteFilePath(QStringLiteral(".."));
+    const QString canonicalBook = canonicalForExisting(bookRoot);
+    const QString zipParent = canonicalForExisting(QFileInfo(zipPath).absolutePath());
+    if (isInside(canonicalBook, QDir(zipParent).filePath(QFileInfo(zipPath).fileName()))
+        || isInside(QDir::cleanPath(reportInfo.absoluteFilePath()), zipAbsolute)) {
+        if (error) *error = QStringLiteral("ZIP 目标不能位于书籍或报告目录内。");
         return false;
     }
     const QFileInfo zipInfo(zipPath);
@@ -352,6 +445,8 @@ bool NoteDocumentExporter::writeZip(const QString &reportDirectory, const QStrin
                 }
                 const QString name = prefix.isEmpty() ? entry.fileName()
                                                       : prefix + QLatin1Char('/') + entry.fileName();
+                if (name == QString::fromLatin1(kReportMarkerName))
+                    continue;
                 if (entry.isDir()) {
                     if (!collect(entry.absoluteFilePath(), name))
                         return false;

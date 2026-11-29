@@ -457,6 +457,8 @@ void ReaderWorkspace::showExcerptTargets(bool regionSelection, QToolButton *anch
     QMenu menu(this);
     QAction *newNote = menu.addAction(tr("摘录为新笔记"));
     QAction *appendCurrent = menu.addAction(tr("追加到当前笔记"));
+    appendCurrent->setEnabled(m_noteDialog && m_noteDialog->isVisible()
+                              && !m_noteDialog->currentNoteId().isEmpty());
     QAction *appendChosen = menu.addAction(tr("追加到指定笔记…"));
     QAction *chosen = menu.exec(anchor->mapToGlobal(QPoint(0, anchor->height())));
     int target = -1;
@@ -490,19 +492,28 @@ static QString quoteExcerpt(const QString &text)
 
 void ReaderWorkspace::insertTextExcerpt(int target)
 {
-    if (!m_view || !m_view->hasTextSelection())
+    if (!m_view || !m_view->hasTextSelection() || !m_session)
         return;
+    // Capture the payload before any dialog can repaint or replace the selection.
     const QString text = m_view->selectedText();
-    if (text.isEmpty())
+    const int sourcePage = m_view->textSelectionPage();
+    if (text.isEmpty() || sourcePage < 0)
         return;
     NoteEditDialog *dialog = ensureNoteDialog();
     if (!dialog)
         return;
+
+    QString expectedNoteId;
     if (target == 0) {
-        dialog->openNewNote(QString(), QString());
-    } else if (target == 1) {
-        if (!dialog->isVisible())
+        if (!dialog->openNewNote(QString(), QString()))
             return;
+        expectedNoteId = dialog->currentNoteId();
+    } else if (target == 1) {
+        expectedNoteId = dialog->currentNoteId();
+        if (!dialog->isVisible() || expectedNoteId.isEmpty()) {
+            showStatus(tr("请先打开一篇笔记，再追加摘录。"));
+            return;
+        }
     } else {
         QVector<Note> notes = m_session->notes()->notes();
         QStringList labels;
@@ -520,12 +531,17 @@ void ReaderWorkspace::insertTextExcerpt(int target)
         const int index = labels.indexOf(picked);
         if (index < 0)
             return;
-        dialog->openExistingNote(notes.at(index).id);
-        if (!dialog->isVisible())
+        expectedNoteId = notes.at(index).id;
+        if (!dialog->openExistingNote(expectedNoteId))
             return;
     }
+    // Visibility alone is not target proof: verify the stable draft ID after
+    // the switch/save transaction and before mutating the draft.
+    if (!dialog->isVisible() || dialog->currentNoteId().isEmpty()
+        || (!expectedNoteId.isEmpty() && dialog->currentNoteId() != expectedNoteId))
+        return;
     const QString markdown = quoteExcerpt(text) + QStringLiteral("\n\n")
-        + excerptSourceLine(m_view->currentPage()) + QStringLiteral("\n\n");
+        + excerptSourceLine(sourcePage) + QStringLiteral("\n\n");
     dialog->insertMarkdown(markdown);
 }
 
@@ -533,14 +549,35 @@ void ReaderWorkspace::insertRegionExcerpt(int target)
 {
     if (!m_view || !m_view->hasRegionSelection() || !m_session)
         return;
+    // Snapshot the region before a target dialog can scroll or repaint the page.
+    const QImage image = m_view->regionImage();
+    const int sourcePage = m_view->regionSelectionPage();
+    if (image.isNull() || sourcePage < 0) {
+        showStatus(tr("框选区域为空。"));
+        return;
+    }
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    if (!image.save(&buffer, "PNG")) {
+        showStatus(tr("无法编码区域截图。"));
+        return;
+    }
+
     NoteEditDialog *dialog = ensureNoteDialog();
     if (!dialog)
         return;
+    QString expectedNoteId;
     if (target == 0) {
-        dialog->openNewNote(QString(), QString());
-    } else if (target == 1) {
-        if (!dialog->isVisible())
+        if (!dialog->openNewNote(QString(), QString()))
             return;
+        expectedNoteId = dialog->currentNoteId();
+    } else if (target == 1) {
+        expectedNoteId = dialog->currentNoteId();
+        if (!dialog->isVisible() || expectedNoteId.isEmpty()) {
+            showStatus(tr("请先打开一篇笔记，再追加摘录。"));
+            return;
+        }
     } else {
         QVector<Note> notes = m_session->notes()->notes();
         QStringList labels;
@@ -558,27 +595,23 @@ void ReaderWorkspace::insertRegionExcerpt(int target)
         const int index = labels.indexOf(picked);
         if (index < 0)
             return;
-        dialog->openExistingNote(notes.at(index).id);
-        if (!dialog->isVisible())
+        expectedNoteId = notes.at(index).id;
+        if (!dialog->openExistingNote(expectedNoteId))
             return;
     }
-    const QImage image = m_view->regionImage();
-    if (image.isNull()) {
-        showStatus(tr("框选区域为空。"));
+    if (!dialog->isVisible() || dialog->currentNoteId().isEmpty()
+        || (!expectedNoteId.isEmpty() && dialog->currentNoteId() != expectedNoteId))
         return;
-    }
-    QByteArray bytes;
-    QBuffer buffer(&bytes);
-    buffer.open(QIODevice::WriteOnly);
-    image.save(&buffer, "PNG");
+
     QString relative;
     QString error;
-    if (!m_session->writeAsset(QStringLiteral("capture"), QStringLiteral("png"), bytes, &relative, &error)) {
+    if (!m_session->writeAsset(QStringLiteral("capture"), QStringLiteral("png"), bytes, &relative,
+                               &error)) {
         showStatus(error);
         return;
     }
     dialog->insertAssetMarkdown(relative, tr("原文截图"));
-    dialog->insertMarkdown(QStringLiteral("\n") + excerptSourceLine(m_view->currentPage())
+    dialog->insertMarkdown(QStringLiteral("\n") + excerptSourceLine(sourcePage)
                            + QStringLiteral("\n\n"));
 }
 
@@ -2220,6 +2253,18 @@ bool copyDirectoryContents(const QString &source, const QString &target, QString
     return true;
 }
 
+bool canonicalInside(const QString &root, const QString &candidate)
+{
+    const QFileInfo rootInfo(root);
+    const QFileInfo candidateInfo(candidate);
+    const QString canonicalRoot = rootInfo.canonicalFilePath();
+    const QString canonicalCandidate = candidateInfo.canonicalFilePath();
+    if (canonicalRoot.isEmpty() || canonicalCandidate.isEmpty())
+        return false;
+    return canonicalCandidate == canonicalRoot
+           || canonicalCandidate.startsWith(canonicalRoot + QLatin1Char('/'));
+}
+
 QString rewriteAssetLinks(QString markdown, const QString &prefix)
 {
     markdown.replace(QRegularExpression(QStringLiteral(R"(\]\(assets/)")),
@@ -2247,8 +2292,10 @@ void ReaderWorkspace::exportNoteMarkdown(const QString &noteId, const QString &p
     const QFileInfo targetInfo(path);
     const QString targetAbsolute = QDir::cleanPath(targetInfo.absoluteFilePath());
     const QString bookRoot = QDir::cleanPath(QDir(m_session->bookDirectory()).absolutePath());
-    if (targetAbsolute == bookRoot || targetAbsolute.startsWith(bookRoot + QLatin1Char('/'))) {
-        if (error) *error = QStringLiteral("不能把导出文件写入原书籍目录。");
+    if (targetAbsolute == bookRoot || targetAbsolute.startsWith(bookRoot + QLatin1Char('/'))
+        || canonicalInside(bookRoot, targetAbsolute)
+        || QFileInfo(targetInfo.absolutePath()).isSymLink()) {
+        if (error) *error = QStringLiteral("不能把导出文件写入原书籍目录或符号链接路径。");
         return;
     }
     const QString assetDirName = targetInfo.completeBaseName() + QStringLiteral(".assets");
@@ -2285,14 +2332,25 @@ void ReaderWorkspace::exportBookMarkdown(const QString &directory, QString *erro
         if (error) *error = QStringLiteral("会话不可用。");
         return;
     }
-    const QString targetAbsolute = QDir::cleanPath(QFileInfo(directory).absoluteFilePath());
+    const QFileInfo targetInfo(directory);
+    const QString targetAbsolute = QDir::cleanPath(targetInfo.absoluteFilePath());
     const QString bookRoot = QDir::cleanPath(QDir(m_session->bookDirectory()).absolutePath());
-    if (targetAbsolute == bookRoot || targetAbsolute.startsWith(bookRoot + QLatin1Char('/'))) {
-        if (error) *error = QStringLiteral("不能把导出目录放在原书籍目录内。");
+    if (targetAbsolute == bookRoot || targetAbsolute.startsWith(bookRoot + QLatin1Char('/'))
+        || canonicalInside(bookRoot, targetAbsolute) || targetInfo.isSymLink()) {
+        if (error) *error = QStringLiteral("不能把导出目录放在原书籍目录或符号链接路径内。");
         return;
     }
     QDir root(directory);
-    if (!root.exists() && !QDir().mkpath(directory)) {
+    if (root.exists()) {
+        if (!targetInfo.isDir()) {
+            if (error) *error = QStringLiteral("导出目标不是目录。");
+            return;
+        }
+        if (!root.entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden).isEmpty()) {
+            if (error) *error = QStringLiteral("导出目录必须为空，不能覆盖已有内容。");
+            return;
+        }
+    } else if (!QDir().mkpath(directory)) {
         if (error) *error = QStringLiteral("无法创建导出目录。");
         return;
     }
@@ -2382,6 +2440,18 @@ void ReaderWorkspace::exportBookJson(const QString &path, QString *error)
 {
     if (!m_session) {
         if (error) *error = QStringLiteral("会话不可用。");
+        return;
+    }
+    if (QFileInfo::exists(path)) {
+        if (error) *error = QStringLiteral("导出目标已存在，请选择其他文件名。");
+        return;
+    }
+    const QFileInfo targetInfo(path);
+    const QString targetAbsolute = QDir::cleanPath(targetInfo.absoluteFilePath());
+    const QString bookRoot = QDir::cleanPath(QDir(m_session->bookDirectory()).absolutePath());
+    if (targetAbsolute == bookRoot || targetAbsolute.startsWith(bookRoot + QLatin1Char('/'))
+        || canonicalInside(bookRoot, targetAbsolute) || QFileInfo(targetInfo.absolutePath()).isSymLink()) {
+        if (error) *error = QStringLiteral("不能把导出文件写入原书籍目录或符号链接路径。");
         return;
     }
     QJsonArray notes;
@@ -2571,11 +2641,6 @@ void ReaderWorkspace::openNoteReview()
 {
     if (!m_session)
         return;
-    if (m_reviewWindow) {
-        m_reviewWindow->raise();
-        m_reviewWindow->activateWindow();
-        return;
-    }
     NoteDocumentRange range;
     QString name = m_session->title();
     QTreeWidgetItem *item = m_noteTreeWidget ? m_noteTreeWidget->currentItem() : nullptr;
@@ -2593,6 +2658,13 @@ void ReaderWorkspace::openNoteReview()
             name = note ? note->displayTitle() : node->title;
         }
     }
+    if (m_reviewWindow) {
+        if (!m_reviewWindow->setRange(range, name)) {
+            m_reviewWindow->raise();
+            m_reviewWindow->activateWindow();
+        }
+        return;
+    }
     m_reviewWindow = new NoteReviewWindow(m_session, range, name, this);
     connect(m_reviewWindow, &NoteReviewWindow::statusMessage, this, &ReaderWorkspace::statusMessage);
     m_reviewWindow->show();
@@ -2602,13 +2674,9 @@ void ReaderWorkspace::openNoteEditor(const QString &noteId)
 {
     if (!m_session || noteId.isEmpty())
         return;
-    if (m_noteDialog && m_noteDialog->isVisible() && m_noteDialog->hasUnsavedChanges()
-        && m_noteDialog->currentNoteId() != noteId) {
-        showStatus(tr("请先保存或取消当前笔记编辑，再切换笔记。"));
-        return;
-    }
-    ensureNoteDialog();
-    m_noteDialog->openExistingNote(noteId);
+    NoteEditDialog *dialog = ensureNoteDialog();
+    if (dialog)
+        dialog->openExistingNote(noteId);
 }
 
 void ReaderWorkspace::openNoteForAnnotation(const QString &annotationId)

@@ -547,13 +547,13 @@ int main(int argc, char **argv)
         const QString reportPath = QDir(session.bookDirectory())
                                        .filePath(QStringLiteral("export/report/report.md"));
         check(QFile::exists(reportPath), "whole-book review publishes report.md");
-        review.grab().save(QStringLiteral("build/probe/phase3.3-review.png"));
+        review.grab().save(QStringLiteral("build/probe/phase3.3.1-review.png"));
         auto *tocButton = review.findChild<QToolButton *>(QStringLiteral("reviewTocButton"));
         check(tocButton, "review TOC button exists");
         if (tocButton) {
             tocButton->click();
             waitFor(100);
-            review.grab().save(QStringLiteral("build/probe/phase3.3-review-toc.png"));
+            review.grab().save(QStringLiteral("build/probe/phase3.3.1-review-toc.png"));
         }
         auto *searchEdit = review.findChild<QLineEdit *>(QStringLiteral("reviewSearchEdit"));
         check(searchEdit, "review search field exists");
@@ -562,6 +562,12 @@ int main(int argc, char **argv)
             waitFor(100);
             check(searchEdit->text() == QStringLiteral("公式"), "review search query accepted");
         }
+        pano::NoteDocumentRange groupRange;
+        groupRange.kind = pano::NoteDocumentRangeKind::Group;
+        groupRange.id = groupA;
+        check(review.setRange(groupRange, QStringLiteral("论文")), "review switches to group range");
+        check(review.range().id == groupA, "review keeps switched range");
+        check(review.refreshReport(false), "review refreshes temporary group report");
         review.markStale();
         check(review.isStale(), "review marks stale after formal change");
         check(review.refreshReport(false), "review refreshes stale report");

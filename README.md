@@ -3,13 +3,19 @@
 PANO 是一款本地优先的 PDF 阅读与标注工作区。它把 PDF 视为只读源文件，在独立的书库
 目录中保存标注、阅读状态和 Markdown 笔记；不依赖账号、云端或网络。
 
-当前版本是 Phase 3.3 笔记阅读与报告导出版本。正式程序采用模块化静态库构建；
+当前版本是 Phase 3.3.1 报告与摘录稳定化版本。正式程序采用模块化静态库构建；
 笔记编辑器使用 MD4C + JKQTMathText 渲染 Markdown/公式，提供两栏预览、格式工具栏、
 查找、字号持久化和笔记/树导出；笔记可以生成连续阅读文档并通过 ZIP 携带真实图片。
 阅读器继续使用独立 `Note` 模型、`NoteTree` 和
 `annotations.json` schema 2。旧 schema 1 数据会被明确拒绝，不做自动迁移。
 
-本阶段重点修复草稿生命周期与数据安全：编辑器草稿不再被自动保存、切换标签或主窗口
+Phase 3.3.1 进一步修复了报告与摘录的目标安全问题：文本/区域摘录只有在目标笔记确认
+后才写入草稿和附件；编辑器在保存后按稳定 ID 重新同步；报告来源页改为正确的 0-based
+映射；深层标题不再被压平；阅读窗口可安全切换整书/分组/单篇范围，刷新采用候选快照；
+ZIP、目录和 JSON 导出不再静默覆盖；正式报告目录带内部归属标记，未标记旧目录不会被
+自动删除。
+
+本阶段继续坚持草稿生命周期与数据安全：编辑器草稿不再被自动保存、切换标签或主窗口
 保存隐式提交；只有显式保存或关闭时选择的“保存”才以一次原子写入发布 Note、关联、
 笔记树和必要标注。取消定位笔记不会留下 NotePoint、树节点或撤销项；未提交图片按草稿
 归属清理。资源路径、导出目标、同名分组、虚拟根节点和双向关联也已收紧。
@@ -20,7 +26,7 @@ Phase 0 的 PDF Demo 和 Phase 3.0 Markdown Demo 归档在 [`demo/`](demo/)，�
 
 ![笔记编辑器](docs/development/log/phase3.2.1-note-editor.png)
 
-![阅读笔记报告](docs/development/log/phase3.3-review.png)
+![阅读笔记报告](docs/development/log/phase3.3.1-review.png)
 
 ![阅读器](docs/development/log/phase2.2-layout.png)
 
@@ -237,7 +243,9 @@ PANO_CONFIG_DIR=/tmp/pano-config QT_QPA_PLATFORM=offscreen \
 探针覆盖数据安全、导入与哈希、书架不变量、标注/笔记持久化、外部修改保护、阅读状态、
 四种旋转与滚动坐标变换、文字选区合并、智能选择与浮动操作、主题与设置取消、四种页面
 布局、缩放模式、搜索/书签/导航、复制粘贴、橡皮连续擦除、滚轮翻页冷却、Shift 两点路径、
-属性栏高度、缩略图缓存与全屏退出；不替代人工 GUI 验收。Phase 3.3 见
+属性栏高度、缩略图缓存与全屏退出；报告探针覆盖深层标题、来源页、报告归属标记、
+旧报告拒绝和 ZIP 不覆盖；不替代人工 GUI 验收。Phase 3.3.1 见
+[`phase3.3.1-results.md`](docs/development/log/phase3.3.1-results.md)，Phase 3.3 见
 [`phase3.3-results.md`](docs/development/log/phase3.3-results.md)，Phase 3.2.1 见
 [`phase3.2.1-results.md`](docs/development/log/phase3.2.1-results.md)，Phase 3.2 见
 [`phase3.2-results.md`](docs/development/log/phase3.2-results.md)，Phase 3.1 见
