@@ -25,18 +25,26 @@ QString escapeTitle(QString value)
 
 bool isFence(const QString &line, QString *marker)
 {
-    static const QRegularExpression fence(QStringLiteral(R"(^\s{0,3}(```+|~~~+))"));
+    static const QRegularExpression fence(QStringLiteral(R"(^\s*(```+|~~~+))"));
     const auto match = fence.match(line);
     if (!match.hasMatch())
         return false;
     if (marker)
-        *marker = match.captured(1).left(3);
+        *marker = match.captured(1);
     return true;
 }
 
 bool isMathFence(const QString &line)
 {
     return line.trimmed() == QStringLiteral("$$");
+}
+
+bool isFenceClose(const QString &line, const QString &opening)
+{
+    QString marker;
+    if (!isFence(line, &marker) || marker.isEmpty() || opening.isEmpty())
+        return false;
+    return marker.at(0) == opening.at(0) && marker.size() >= opening.size();
 }
 
 bool subtreeHasNote(const NoteTree &tree, const QString &groupId)
@@ -53,27 +61,57 @@ bool subtreeHasNote(const NoteTree &tree, const QString &groupId)
     return false;
 }
 
-QString adjustBody(const QString &markdown, int baseLevel, QStringList *warnings)
+struct HeadingLine
+{
+    QString text;
+    QString markerIndent;
+    QString contentIndent;
+};
+
+HeadingLine formatHeading(int logicalLevel, const QString &title)
+{
+    HeadingLine result;
+    if (logicalLevel <= 6) {
+        result.text = QString(logicalLevel, QLatin1Char('#')) + QLatin1Char(' ') + title;
+        return result;
+    }
+    const int extra = logicalLevel - 7;
+    result.markerIndent = QString(extra * 2, QLatin1Char(' '));
+    result.contentIndent = QString(extra * 2 + 2, QLatin1Char(' '));
+    result.text = result.markerIndent + QStringLiteral("- **") + title + QStringLiteral("**");
+    return result;
+}
+
+QString adjustBody(const QString &markdown, int noteLevel, QStringList *warnings)
 {
     const QStringList sourceLines = markdown.split(QLatin1Char('\n'));
     QStringList out;
     QString fence;
     bool inMath = false;
-    QString activeIndent;
+    const HeadingLine noteHeading = formatHeading(noteLevel, QString());
+    QString containerIndent = noteHeading.contentIndent;
     static const QRegularExpression atx(QStringLiteral(R"(^ {0,3}(#{1,6})(?:[ \t]+(.*))?$)"));
     static const QRegularExpression setext(QStringLiteral(R"(^ {0,3}(=+|-+)[ \t]*$)"));
+    static const QRegularExpression listLine(
+        QStringLiteral(R"(^\s*([-+*]|\d+[.)])\s+)"));
+
+    auto appendContainer = [&](const QString &line) {
+        if (line.trimmed().isEmpty())
+            out.append(QString());
+        else
+            out.append(containerIndent + line);
+    };
 
     for (int i = 0; i < sourceLines.size(); ++i) {
         const QString line = sourceLines.at(i);
         if (!fence.isEmpty()) {
-            out.append(activeIndent + line);
-            QString candidate;
-            if (isFence(line, &candidate) && candidate == fence)
+            appendContainer(line);
+            if (isFenceClose(line, fence))
                 fence.clear();
             continue;
         }
         if (inMath) {
-            out.append(activeIndent + line);
+            appendContainer(line);
             if (isMathFence(line))
                 inMath = false;
             continue;
@@ -81,12 +119,12 @@ QString adjustBody(const QString &markdown, int baseLevel, QStringList *warnings
         QString marker;
         if (isFence(line, &marker)) {
             fence = marker;
-            out.append(activeIndent + line);
+            appendContainer(line);
             continue;
         }
         if (isMathFence(line)) {
             inMath = true;
-            out.append(activeIndent + line);
+            appendContainer(line);
             continue;
         }
 
@@ -100,7 +138,7 @@ QString adjustBody(const QString &markdown, int baseLevel, QStringList *warnings
             const auto underline = setext.match(sourceLines.at(i + 1));
             if (underline.hasMatch() && !line.trimmed().isEmpty()
                 && !line.startsWith(QLatin1Char('>')) && !line.startsWith(QLatin1Char('|'))
-                && !QRegularExpression(QStringLiteral(R"(^\s*([-+*]|\d+[.)])\s+)")).match(line).hasMatch()) {
+                && !listLine.match(line).hasMatch()) {
                 level = underline.captured(1).startsWith(QLatin1Char('=')) ? 1 : 2;
                 title = line.trimmed();
                 ++i;
@@ -108,23 +146,23 @@ QString adjustBody(const QString &markdown, int baseLevel, QStringList *warnings
         }
 
         if (level > 0) {
-            const int newLevel = baseLevel + level;
-            if (newLevel <= 6) {
-                activeIndent.clear();
-                out.append(QString(newLevel, QLatin1Char('#')) + QLatin1Char(' ') + title);
+            const HeadingLine heading = formatHeading(noteLevel + level, title);
+            if (noteLevel + level <= 6) {
+                out.append(heading.text);
+                containerIndent.clear();
             } else {
-                const int extra = std::min(newLevel - 6, 4);
-                activeIndent = QString(extra * 2, QLatin1Char(' '));
-                out.append(activeIndent + QStringLiteral("- **") + title + QStringLiteral("**"));
+                out.append(heading.text);
+                containerIndent = heading.contentIndent;
             }
             continue;
         }
-        out.append(activeIndent + line);
+        appendContainer(line);
     }
-    if (!fence.isEmpty() && warnings)
-        warnings->append(QStringLiteral("笔记正文中的代码围栏未闭合，已安全补齐。"));
-    if (!fence.isEmpty())
-        out.append(activeIndent + fence);
+    if (!fence.isEmpty()) {
+        if (warnings)
+            warnings->append(QStringLiteral("笔记正文中的代码围栏未闭合，已安全补齐。"));
+        out.append(containerIndent + fence);
+    }
     if (inMath && warnings)
         warnings->append(QStringLiteral("笔记正文中的数学块未闭合，已保留原始内容。"));
     QString result = out.join(QLatin1Char('\n'));
@@ -187,8 +225,10 @@ NoteDocumentResult NoteDocumentBuilder::build(const NoteTree &tree, const NoteMo
         entry.anchor = anchorForNode(node.noteId);
         entry.level = level;
         result.entries.append(entry);
-        lines.append(QStringLiteral("<a name=\"%1\"></a>").arg(entry.anchor));
-        lines.append(QString(level, QLatin1Char('#')) + QLatin1Char(' ') + escapeTitle(entry.title));
+        const HeadingLine heading = formatHeading(
+            level, numbering(node.parentId) + escapeTitle(entry.title));
+        lines.append(heading.markerIndent + QStringLiteral("<a name=\"%1\"></a>").arg(entry.anchor));
+        lines.append(heading.text);
         if (options.showSourcePage) {
             const auto page = notePages.constFind(note->id);
             if (page != notePages.cend() && page.value() >= 0)
@@ -205,6 +245,11 @@ NoteDocumentResult NoteDocumentBuilder::build(const NoteTree &tree, const NoteMo
 
     std::function<void(const QString &, int, bool)> appendChildren =
         [&](const QString &parentId, int level, bool selectedGroup) {
+            if (selectedGroup && !subtreeHasNote(tree, parentId)) {
+                lines.append(QStringLiteral("*（暂无笔记）*"));
+                lines.append(QString());
+                return;
+            }
             const QVector<QString> childIds = tree.childIds(parentId);
             bool wrote = false;
             for (const QString &childId : childIds) {
@@ -212,8 +257,7 @@ NoteDocumentResult NoteDocumentBuilder::build(const NoteTree &tree, const NoteMo
                 if (!node)
                     continue;
                 if (node->type == NoteNodeType::Group) {
-                    const bool hasContent = subtreeHasNote(tree, node->id);
-                    if (!hasContent && !selectedGroup)
+                    if (!subtreeHasNote(tree, node->id))
                         continue;
                     ++result.groupCount;
                     NoteDocumentEntry entry;
@@ -223,11 +267,13 @@ NoteDocumentResult NoteDocumentBuilder::build(const NoteTree &tree, const NoteMo
                     entry.level = level;
                     entry.group = true;
                     result.entries.append(entry);
-                    lines.append(QStringLiteral("<a name=\"%1\"></a>").arg(entry.anchor));
-                    lines.append(QString(level, QLatin1Char('#')) + QLatin1Char(' ')
-                                 + numbering(node->parentId) + escapeTitle(entry.title));
+                    const HeadingLine heading = formatHeading(
+                        level, numbering(node->parentId) + escapeTitle(entry.title));
+                    lines.append(heading.markerIndent
+                                 + QStringLiteral("<a name=\"%1\"></a>").arg(entry.anchor));
+                    lines.append(heading.text);
                     lines.append(QString());
-                    appendChildren(node->id, std::min(level + 1, 6), false);
+                    appendChildren(node->id, level + 1, false);
                     wrote = true;
                 } else {
                     appendNote(*node, level);

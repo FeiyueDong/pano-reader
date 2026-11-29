@@ -58,14 +58,17 @@ int main()
                        &error), "insert note n2");
 
     NoteDocumentRange book;
+    QHash<QString, int> pages;
+    pages.insert(QStringLiteral("n1"), 0);
     const NoteDocumentResult report = NoteDocumentBuilder::build(
-        tree, model, book, NoteDocumentOptions(), QStringLiteral("测试书"));
+        tree, model, book, NoteDocumentOptions(), QStringLiteral("测试书"), pages);
     check(report.ok, "book report builds");
     check(report.markdown.startsWith(QStringLiteral("# 测试书")), "book title is level one");
     check(report.markdown.contains(QStringLiteral("## 第一章")), "root group is level two");
     check(report.markdown.contains(QStringLiteral("### 深入")), "nested group is level three");
     check(report.markdown.contains(QStringLiteral("### 第一篇")), "note under root group is level three");
     check(report.markdown.contains(QStringLiteral("#### 正文标题")), "body heading is offset");
+    check(report.markdown.contains(QStringLiteral("*原文：第 1 页*")), "source page map is zero-based");
     check(!report.markdown.contains(QStringLiteral("空章节")), "empty group omitted from book report");
     check(report.warnings.size() >= 1, "unclosed fence warning reported");
     check(report.noteCount == 2 && report.groupCount == 2, "report counts");
@@ -94,9 +97,17 @@ int main()
                                               &reportDir, &error), "publish report with asset");
     check(QFile::exists(QDir(reportDir).filePath(QStringLiteral("report.md"))), "report.md written");
     check(QFile::exists(QDir(reportDir).filePath(QStringLiteral("assets/img.png"))), "asset copied");
+    check(QFile::exists(QDir(reportDir).filePath(QStringLiteral(".pano-report"))),
+          "owned report marker written");
     check(!QFile::exists(QDir(reportDir).filePath(QStringLiteral("../secret"))), "no traversal output");
 
-    const QString zipPath = QDir(temp.path()).filePath(QStringLiteral("report.zip"));
+    check(!NoteDocumentExporter::writeZip(reportDir,
+                                          QDir(bookDir).filePath(QStringLiteral("inside.zip")),
+                                          QStringLiteral("测试书"), &error),
+          "zip target inside book rejected");
+    QTemporaryDir zipTemp;
+    check(zipTemp.isValid(), "temporary zip directory");
+    const QString zipPath = QDir(zipTemp.path()).filePath(QStringLiteral("report.zip"));
     check(NoteDocumentExporter::writeZip(reportDir, zipPath, QStringLiteral("测试书"), &error),
           "write zip");
     mz_zip_archive archive;
@@ -114,6 +125,34 @@ int main()
         check(entry.startsWith(QStringLiteral("测试书_阅读笔记/")), "zip has single root directory");
     }
     mz_zip_reader_end(&archive);
+    check(!NoteDocumentExporter::writeZip(reportDir, zipPath, QStringLiteral("测试书"), &error),
+          "existing zip is not overwritten");
+
+    const QString legacyBook = QDir(temp.path()).filePath(QStringLiteral("legacy"));
+    check(QDir(legacyBook).mkpath(QStringLiteral("export/report")), "create legacy report dir");
+    check(!NoteDocumentExporter::publishReport(legacyBook, QStringLiteral("新报告\n"), &reportDir, &error),
+          "unmarked legacy report is refused");
+    check(QFile::exists(QDir(legacyBook).filePath(QStringLiteral("export/report"))),
+          "legacy report left untouched");
+
+    NoteTree deepTree;
+    QString d1, d2, d3, d4, d5, d6, d7;
+    deepTree.addGroup(QString(), QStringLiteral("G1"), &d1, &error);
+    deepTree.addGroup(d1, QStringLiteral("G2"), &d2, &error);
+    deepTree.addGroup(d2, QStringLiteral("G3"), &d3, &error);
+    deepTree.addGroup(d3, QStringLiteral("G4"), &d4, &error);
+    deepTree.addGroup(d4, QStringLiteral("G5"), &d5, &error);
+    deepTree.addGroup(d5, QStringLiteral("G6"), &d6, &error);
+    deepTree.addGroup(d6, QStringLiteral("G7"), &d7, &error);
+    NoteModel deepModel;
+    deepModel.insert(makeNote(QStringLiteral("n1"), QStringLiteral("Deep"), QStringLiteral("正文\n")), &error);
+    deepTree.addNote(d7, QStringLiteral("n1"), &error);
+    const NoteDocumentResult deep = NoteDocumentBuilder::build(
+        deepTree, deepModel, NoteDocumentRange(), NoteDocumentOptions(), QStringLiteral("深书"));
+    check(deep.ok && deep.markdown.contains(QStringLiteral("- **G7**")),
+          "level seven heading becomes list item");
+    check(deep.markdown.contains(QStringLiteral("  - **Deep**")),
+          "deep note heading is indented list item");
 
     const bool missing = NoteDocumentExporter::publishReport(
         bookDir, QStringLiteral("![missing](assets/nope.png)\n"), &reportDir, &error);

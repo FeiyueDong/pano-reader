@@ -425,11 +425,6 @@ void NoteEditDialog::openNewNoteAtPoint(const QString &parentGroupId, int pageIn
 
 bool NoteEditDialog::openExistingNote(const QString &noteId)
 {
-    const Note *value = m_session ? m_session->note(noteId) : nullptr;
-    if (!value) {
-        QMessageBox::warning(this, tr("编辑笔记"), tr("笔记已不存在。"));
-        return false;
-    }
     if (isVisible() && m_note.id == noteId) {
         show();
         raise();
@@ -438,6 +433,13 @@ bool NoteEditDialog::openExistingNote(const QString &noteId)
     }
     if (!confirmSwitchTarget(noteId))
         return false;
+    // Saving the previous draft can republish NoteModel.  Resolve the target
+    // only after that transaction, by stable ID, and copy it immediately.
+    const Note *value = m_session ? m_session->note(noteId) : nullptr;
+    if (!value) {
+        QMessageBox::warning(this, tr("编辑笔记"), tr("笔记已不存在。"));
+        return false;
+    }
     m_closedEmitted = false;
     m_note = *value;
     m_baselineTitle = value->title;
@@ -561,22 +563,36 @@ bool NoteEditDialog::saveInternal(bool closeAfter, QString *errorMessage)
             *errorMessage = localError.isEmpty() ? QStringLiteral("保存笔记失败。") : localError;
         return false;
     }
+    const bool wasNew = m_isNew;
+    QString committedTitle = draft.title;
+    QString committedMarkdown = draft.markdown;
     if (const Note *committed = m_session->note(committedId)) {
-        m_note.id = committedId;
+        committedTitle = committed->title;
+        committedMarkdown = committed->markdown;
         m_note.title = committed->title;
         m_note.markdown = committed->markdown;
         m_note.annotationId = committed->annotationId;
         m_note.modifiedAt = committed->modifiedAt;
-        m_baselineTitle = committed->title;
-        m_baselineMarkdown = committed->markdown;
     } else {
-        m_note.id = committedId;
         m_note.title = draft.title;
         m_note.markdown = draft.markdown;
         m_note.modifiedAt = nowIsoUtc();
-        m_baselineTitle = draft.title;
-        m_baselineMarkdown = draft.markdown;
     }
+    m_note.id = committedId;
+    m_baselineTitle = committedTitle;
+    m_baselineMarkdown = committedMarkdown;
+    if (m_editor->toPlainText() != committedMarkdown) {
+        const int position = m_editor->textCursor().position();
+        {
+            const QSignalBlocker blocker(m_editor);
+            m_editor->setPlainText(committedMarkdown);
+        }
+        QTextCursor cursor = m_editor->textCursor();
+        cursor.setPosition(qBound(0, position, committedMarkdown.size()));
+        m_editor->setTextCursor(cursor);
+    }
+    if (wasNew || m_titleEdit->text() != committedTitle)
+        updateHeader();
     m_isNew = false;
     m_createNotePoint = false;
     m_pendingPageIndex = -1;

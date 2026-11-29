@@ -132,6 +132,8 @@ public:
     void copySelectedText();
 
     QString selectedText() const;
+    int textSelectionPage() const { return m_textSelectionPage; }
+    int regionSelectionPage() const { return m_regionSelectionPage; }
     QString createTextAnnotationFromSelection(AnnotationType type, const AnnotationStyle &style);
     QString createRegionAnnotation(bool highlighter, const AnnotationStyle &style);
     QImage regionImage() const;

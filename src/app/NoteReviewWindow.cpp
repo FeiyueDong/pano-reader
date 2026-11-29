@@ -168,13 +168,75 @@ void NoteReviewWindow::populateToc(const NoteDocumentResult &result)
     }
 }
 
+bool NoteReviewWindow::setRange(const NoteDocumentRange &range, const QString &rangeName)
+{
+    if (!m_session)
+        return false;
+    if (range.kind == m_range.kind && range.id == m_range.id) {
+        show();
+        raise();
+        activateWindow();
+        return true;
+    }
+    QHash<QString, int> pages;
+    const QVector<Note> notes = m_session->notes()->notes();
+    for (const Note &note : notes) {
+        const auto *annotation = m_session->annotationForNote(note.id);
+        if (annotation)
+            pages.insert(note.id, annotation->pageIndex);
+    }
+    const NoteDocumentResult candidate = NoteDocumentBuilder::build(
+        m_session->noteTree(), *m_session->notes(), range, NoteDocumentOptions(),
+        bookTitle(), pages);
+    if (!candidate.ok) {
+        QMessageBox::warning(this, tr("阅读笔记"), candidate.error);
+        return false;
+    }
+    QString directory;
+    QString temporary;
+    QString error;
+    if (range.kind == NoteDocumentRangeKind::Book) {
+        if (!NoteDocumentExporter::publishReport(m_session->bookDirectory(), candidate.markdown,
+                                                 &directory, &error)) {
+            QMessageBox::warning(this, tr("阅读笔记"), error);
+            return false;
+        }
+    } else {
+        if (!NoteDocumentExporter::createTemporaryReport(m_session->bookDirectory(),
+                                                         candidate.markdown, &temporary, &error)) {
+            QMessageBox::warning(this, tr("阅读笔记"), error);
+            return false;
+        }
+        directory = temporary;
+    }
+    cleanupTemporaryReport();
+    m_range = range;
+    m_rangeName = rangeName;
+    m_result = candidate;
+    m_reportDirectory = directory;
+    m_temporaryDirectory = temporary;
+    m_markdown = candidate.markdown;
+    m_stale = false;
+    m_preview->setNoteMarkdown(m_markdown, m_reportDirectory);
+    populateToc(m_result);
+    setWindowTitle(tr("阅读笔记 · %1%2").arg(m_rangeName,
+                                             m_temporaryDirectory.isEmpty() ? QString()
+                                                                            : tr("（临时）")));
+    m_preview->verticalScrollBar()->setValue(0);
+    updateStatus();
+    show();
+    raise();
+    activateWindow();
+    return true;
+}
+
 bool NoteReviewWindow::refreshReport(bool userInitiated)
 {
     if (!m_session || m_refreshing)
         return false;
     m_refreshing = true;
-    const int scrollValue = m_preview->verticalScrollBar()->value();
-    const int scrollMax = qMax(1, m_preview->verticalScrollBar()->maximum());
+    const int oldScroll = m_preview->verticalScrollBar()->value();
+    const int oldScrollMax = qMax(1, m_preview->verticalScrollBar()->maximum());
     const QString oldAnchor = m_toc && m_toc->currentItem()
                                   ? m_toc->currentItem()->data(Qt::UserRole).toString()
                                   : QString();
@@ -184,64 +246,69 @@ bool NoteReviewWindow::refreshReport(bool userInitiated)
     for (const Note &note : notes) {
         const auto *annotation = m_session->annotationForNote(note.id);
         if (annotation)
-            pages.insert(note.id, annotation->pageIndex + 1);
+            pages.insert(note.id, annotation->pageIndex);
     }
-    m_result = NoteDocumentBuilder::build(m_session->noteTree(), *m_session->notes(), m_range,
-                                         NoteDocumentOptions(), bookTitle(), pages);
-    if (!m_result.ok) {
+    const NoteDocumentResult candidate = NoteDocumentBuilder::build(
+        m_session->noteTree(), *m_session->notes(), m_range, NoteDocumentOptions(),
+        bookTitle(), pages);
+    if (!candidate.ok) {
         m_refreshing = false;
-        updateStatus(tr("生成失败：%1").arg(m_result.error));
+        m_stale = true;
+        updateStatus(tr("生成失败：%1").arg(candidate.error));
         if (userInitiated)
-            QMessageBox::warning(this, tr("阅读笔记"), m_result.error);
+            QMessageBox::warning(this, tr("阅读笔记"), candidate.error);
         return false;
     }
 
     QString directory;
+    QString temporary;
     QString error;
-    cleanupTemporaryReport();
     if (m_range.kind == NoteDocumentRangeKind::Book) {
-        if (!NoteDocumentExporter::publishReport(m_session->bookDirectory(), m_result.markdown,
+        if (!NoteDocumentExporter::publishReport(m_session->bookDirectory(), candidate.markdown,
                                                  &directory, &error)) {
             m_refreshing = false;
+            m_stale = true;
             updateStatus(tr("发布失败：%1").arg(error));
             if (userInitiated)
                 QMessageBox::warning(this, tr("阅读笔记"), error);
             return false;
         }
     } else {
-        if (!NoteDocumentExporter::createTemporaryReport(m_session->bookDirectory(), m_result.markdown,
-                                                         &directory, &error)) {
+        if (!NoteDocumentExporter::createTemporaryReport(m_session->bookDirectory(),
+                                                         candidate.markdown, &temporary, &error)) {
             m_refreshing = false;
+            m_stale = true;
             updateStatus(tr("生成临时报告失败：%1").arg(error));
             if (userInitiated)
                 QMessageBox::warning(this, tr("阅读笔记"), error);
             return false;
         }
-        m_temporaryDirectory = directory;
+        directory = temporary;
     }
+
+    const QString previousTemporary = m_temporaryDirectory;
+    m_result = candidate;
     m_reportDirectory = directory;
-    m_markdown = m_result.markdown;
+    m_temporaryDirectory = temporary;
+    m_markdown = candidate.markdown;
     QFont font = m_preview->font();
     font.setPointSize(m_fontSize);
     m_preview->setFont(font);
     m_preview->setNoteMarkdown(m_markdown, m_reportDirectory);
     populateToc(m_result);
     m_stale = false;
+    m_refreshing = false;
     setWindowTitle(tr("阅读笔记 · %1%2").arg(m_rangeName,
                                              m_temporaryDirectory.isEmpty() ? QString()
                                                                             : tr("（临时）")));
     if (!oldAnchor.isEmpty())
         m_preview->scrollToAnchor(oldAnchor);
-    else {
-        QScrollBar *bar = m_preview->verticalScrollBar();
-        bar->setValue(qBound(0, int(bar->maximum() * (qreal(scrollValue) / scrollMax)), bar->maximum()));
-    }
-    m_searchEdit->setEnabled(true);
-    applySearch();
-    m_refreshing = false;
+    else
+        m_preview->verticalScrollBar()->setValue(
+            qRound(double(oldScroll) / oldScrollMax * m_preview->verticalScrollBar()->maximum()));
     updateStatus();
-    if (userInitiated)
-        emit statusMessage(tr("阅读笔记已刷新：%1 个分组，%2 篇笔记").arg(m_result.groupCount).arg(m_result.noteCount));
+    if (!previousTemporary.isEmpty() && previousTemporary != m_temporaryDirectory)
+        QDir(previousTemporary).removeRecursively();
     return true;
 }
 

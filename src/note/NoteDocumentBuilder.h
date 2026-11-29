@@ -49,7 +49,9 @@ struct NoteDocumentResult
 
 // Builds a self-contained Markdown report from formal Note/NoteTree snapshots.
 // It deliberately has no widget, PDF or session dependency: callers provide
-// the book title and an optional note->page map.
+// the book title and an optional note->page map.  The map values are 0-based
+// page indices; the builder adds one only when writing the human-readable
+// source line.
 class NoteDocumentBuilder
 {
 public:
