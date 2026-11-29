@@ -106,6 +106,50 @@ void MarkdownPreview::setSearchQuery(const QString &query)
     applySearchHighlight();
 }
 
+int MarkdownPreview::searchMatchCount() const
+{
+    if (m_searchQuery.isEmpty())
+        return 0;
+    int count = 0;
+    QTextCursor cursor(document());
+    while (true) {
+        cursor = document()->find(m_searchQuery, cursor);
+        if (cursor.isNull())
+            break;
+        ++count;
+    }
+    return count;
+}
+
+bool MarkdownPreview::findNextSearchMatch(bool forward)
+{
+    if (m_searchQuery.isEmpty())
+        return false;
+    QTextCursor cursor = textCursor();
+    if (!cursor.hasSelection() || cursor.selectedText() != m_searchQuery) {
+        cursor = QTextCursor(document());
+        if (!forward)
+            cursor.movePosition(QTextCursor::End);
+        else
+            cursor.movePosition(QTextCursor::Start);
+    } else if (!forward) {
+        cursor.setPosition(cursor.selectionStart());
+    }
+    const QTextDocument::FindFlags flags = forward ? QTextDocument::FindFlags()
+                                                   : QTextDocument::FindBackward;
+    QTextCursor found = document()->find(m_searchQuery, cursor, flags);
+    if (found.isNull()) {
+        cursor = QTextCursor(document());
+        cursor.movePosition(forward ? QTextCursor::Start : QTextCursor::End);
+        found = document()->find(m_searchQuery, cursor, flags);
+    }
+    if (found.isNull())
+        return false;
+    setTextCursor(found);
+    ensureCursorVisible();
+    return true;
+}
+
 void MarkdownPreview::applySearchHighlight()
 {
     QList<QTextEdit::ExtraSelection> selections;

@@ -6,7 +6,8 @@ target("pano-reader")
     add_files(path.join(project_src, "main.cpp"))
     add_files(path.join(project_src, "..", "resources", "resources.qrc"))
     add_deps("pano-app")
-    add_frameworks("QtCore", "QtGui", "QtWidgets", "QtPdf", "QtSvg")
+    -- JKQTCommon links Qt6::Xml; the final executable must carry it as well.
+    add_frameworks("QtCore", "QtGui", "QtWidgets", "QtPdf", "QtSvg", "QtXml")
     add_includedirs(project_src)
     set_encodings("utf-8")
     if qt_prefix then

@@ -103,3 +103,18 @@ Demo 默认关闭，由两个独立根选项按需包含：
   导入图片限制大小与像素数。
 - `src/buildcfg/*.lua` 是模块目标定义，根 `src/xmake.lua` 只负责包含；新增库或源文件时同步
   更新对应模块。
+
+## Phase 3.3 阅读报告与 ZIP
+
+- `src/note/NoteDocumentBuilder` 只接收稳定的 Note/NoteTree 快照，按正式 `childIds()`
+  顺序生成 Markdown；UI 排序/过滤不得影响报告顺序，报告不得写回笔记。
+- 整书报告发布到 `<book>/export/report/`；分组/单篇使用 `export/` 下的临时目录并在
+  窗口关闭/刷新时清理。发布必须是唯一临时目录内的校验后原子切换，失败保留旧报告。
+- ZIP 使用仓库内固定版本 `third_party/miniz`（MIT），不调用外部 `zip`，不写绝对路径、
+  `..`、符号链接或重复条目；包内只有一个安全顶层目录。
+- 报告资源只能来自书库 `assets/`，按实际 Markdown 引用复制；不得把数学图片当附件，
+  不得回退到原始资源目录。
+- 编辑草稿不属于正式数据；报告生成只读取已提交模型。`pano-note-probe` 和
+  `pano-report-probe` 覆盖报告、资源、ZIP 与原子发布；涉及笔记/报告时同时运行。
+- 正式依赖：系统 MD4C 0.6（Windows 用 `MD4C_ROOT`）、JKQTMathText、仓库内 miniz。
+  不再通过 xmake 包管理器隐式下载 MD4C 或 ZIP 库。

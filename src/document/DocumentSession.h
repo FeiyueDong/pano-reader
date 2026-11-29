@@ -35,6 +35,11 @@ struct NoteDraft
     QString parentGroupId;
     bool isNew = false;
     bool createNotePoint = false;
+    // Field-level optimistic concurrency for an existing note.  A field the
+    // user did not touch must not overwrite a formal change made meanwhile.
+    bool hasBaseline = false;
+    QString baselineTitle;
+    QString baselineMarkdown;
     int pageIndex = -1;
     QPointF pagePoint;
     AnnotationStyle notePointStyle;

@@ -722,6 +722,32 @@ bool DocumentSession::commitNoteDraft(const NoteDraft &draft, QString *noteId,
     candidate.title = draft.title.trimmed().isEmpty() ? QStringLiteral("未命名笔记")
                                                        : draft.title.trimmed();
     candidate.markdown = draft.markdown;
+    if (!draft.isNew && draft.hasBaseline) {
+        const Note *formal = m_notes.find(draft.noteId);
+        if (!formal) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("笔记已被删除或撤销，无法保存。");
+            return false;
+        }
+        const bool titleEdited = draft.title != draft.baselineTitle;
+        const bool bodyEdited = draft.markdown != draft.baselineMarkdown;
+        if (titleEdited && formal->title != draft.baselineTitle
+            && formal->title != draft.title) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("标题已在其他位置被修改。请先处理冲突，当前草稿未覆盖新标题。");
+            return false;
+        }
+        if (bodyEdited && formal->markdown != draft.baselineMarkdown
+            && formal->markdown != draft.markdown) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("正文已在其他位置被修改。请先处理冲突，当前草稿未覆盖新正文。");
+            return false;
+        }
+        if (!titleEdited)
+            candidate.title = formal->title;
+        if (!bodyEdited)
+            candidate.markdown = formal->markdown;
+    }
     if (draft.isNew) {
         candidate.createdAt = nowIsoUtc();
         candidate.annotationId = draft.annotationId;

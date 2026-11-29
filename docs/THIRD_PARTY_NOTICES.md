@@ -33,3 +33,12 @@ Qt 6（Widgets、Gui、Core、Pdf、Svg）按 Qt 自身许可证使用；本项�
 
 `resources/icons/` 中的图标来自 Lucide，ISC 许可证与 Feather MIT 归属见
 `resources/icons/LICENSE-lucide`。
+
+## miniz
+
+- 版本：3.1.0（随仓库提供于 `third_party/miniz/`）
+- 许可证：MIT
+- 项目：https://github.com/richgel999/miniz
+- 用途：在正式笔记模块内直接写入 ZIP，不依赖外部 `zip` 命令或系统压缩库。
+- 本地 `miniz_export.h` 仅定义空 `MINIZ_EXPORT`，用于静态链接；上游源码和许可证原文
+  保存在同一目录。

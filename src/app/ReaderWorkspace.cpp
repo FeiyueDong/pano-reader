@@ -63,6 +63,8 @@
 #include "common/TimeUtils.h"
 #include "app/IconManager.h"
 #include "app/NoteEditDialog.h"
+#include "app/NoteReviewWindow.h"
+#include "note/NoteDocumentBuilder.h"
 #include "app/RegionCaptureOverlay.h"
 #include "document/BookmarkStore.h"
 #include "document/DocumentSession.h"
@@ -371,8 +373,17 @@ void ReaderWorkspace::buildFloatingToolBars()
                [this] { applyTextFloatingAction(2); });
     makeButton(m_textFloat, tr("复制"), tr("复制选中的原文"),
                [this] { applyTextFloatingAction(3); });
-    makeButton(m_textFloat, tr("笔记"), tr("基于选中文字创建带笔记的标注"),
-               [this] { applyTextFloatingAction(4); });
+    auto *textExcerpt = new QToolButton(m_textFloat);
+    textExcerpt->setText(tr("摘录"));
+    textExcerpt->setToolTip(tr("把选中文字摘录到笔记"));
+    textExcerpt->setAutoRaise(true);
+    textExcerpt->setPopupMode(QToolButton::InstantPopup);
+    auto *textExcerptMenu = new QMenu(textExcerpt);
+    textExcerptMenu->addAction(tr("摘录为新笔记"), this, [this] { insertTextExcerpt(0); });
+    textExcerptMenu->addAction(tr("追加到当前笔记"), this, [this] { insertTextExcerpt(1); });
+    textExcerptMenu->addAction(tr("追加到指定笔记…"), this, [this] { insertTextExcerpt(2); });
+    textExcerpt->setMenu(textExcerptMenu);
+    textLayout->addWidget(textExcerpt);
     m_textFloat->setStyleSheet(QStringLiteral(
         "QWidget#textSelectionToolbar { background: palette(window); border: 1px solid palette(mid); "
         "border-radius: 6px; } QToolButton { padding: 3px 6px; }"));
@@ -392,8 +403,17 @@ void ReaderWorkspace::buildFloatingToolBars()
                [this] { applyRegionFloatingAction(2); });
     makeButton(m_regionFloat, tr("区域高亮"), tr("创建无边框的半透明区域高亮"),
                [this] { applyRegionFloatingAction(3); });
-    makeButton(m_regionFloat, tr("笔记"), tr("基于框选区域创建笔记"),
-               [this] { applyRegionFloatingAction(4); });
+    auto *regionExcerpt = new QToolButton(m_regionFloat);
+    regionExcerpt->setText(tr("摘录"));
+    regionExcerpt->setToolTip(tr("把框选区域摘录到笔记"));
+    regionExcerpt->setAutoRaise(true);
+    regionExcerpt->setPopupMode(QToolButton::InstantPopup);
+    auto *regionExcerptMenu = new QMenu(regionExcerpt);
+    regionExcerptMenu->addAction(tr("摘录为新笔记"), this, [this] { insertRegionExcerpt(0); });
+    regionExcerptMenu->addAction(tr("追加到当前笔记"), this, [this] { insertRegionExcerpt(1); });
+    regionExcerptMenu->addAction(tr("追加到指定笔记…"), this, [this] { insertRegionExcerpt(2); });
+    regionExcerpt->setMenu(regionExcerptMenu);
+    regionLayout->addWidget(regionExcerpt);
     m_regionFloat->setStyleSheet(QStringLiteral(
         "QWidget#regionSelectionToolbar { background: palette(window); border: 1px solid palette(mid); "
         "border-radius: 6px; } QToolButton { padding: 3px 6px; }"));
@@ -423,6 +443,143 @@ void ReaderWorkspace::updateFloatingToolBars()
     else
         m_textFloat->hide();
     place(m_regionFloat, m_view->regionViewRect());
+}
+
+QString ReaderWorkspace::excerptSourceLine(int pageIndex) const
+{
+    return tr("*来源：第 %1 页*").arg(pageIndex + 1);
+}
+
+void ReaderWorkspace::showExcerptTargets(bool regionSelection, QToolButton *anchor)
+{
+    if (!anchor)
+        return;
+    QMenu menu(this);
+    QAction *newNote = menu.addAction(tr("摘录为新笔记"));
+    QAction *appendCurrent = menu.addAction(tr("追加到当前笔记"));
+    QAction *appendChosen = menu.addAction(tr("追加到指定笔记…"));
+    QAction *chosen = menu.exec(anchor->mapToGlobal(QPoint(0, anchor->height())));
+    int target = -1;
+    if (chosen == newNote)
+        target = 0;
+    else if (chosen == appendCurrent)
+        target = 1;
+    else if (chosen == appendChosen)
+        target = 2;
+    if (target < 0)
+        return;
+    if (regionSelection)
+        insertRegionExcerpt(target);
+    else
+        insertTextExcerpt(target);
+}
+
+static QString quoteExcerpt(const QString &text)
+{
+    QString escaped = text;
+    escaped.replace('\\', QStringLiteral("\\\\"));
+    escaped.replace('$', QStringLiteral("\\$"));
+    escaped.replace('#', QStringLiteral("\\#"));
+    escaped.replace('*', QStringLiteral("\\*"));
+    escaped.replace('`', QStringLiteral("\\`"));
+    QStringList lines = escaped.split('\n');
+    for (QString &line : lines)
+        line.prepend(QStringLiteral("> "));
+    return lines.join('\n');
+}
+
+void ReaderWorkspace::insertTextExcerpt(int target)
+{
+    if (!m_view || !m_view->hasTextSelection())
+        return;
+    const QString text = m_view->selectedText();
+    if (text.isEmpty())
+        return;
+    NoteEditDialog *dialog = ensureNoteDialog();
+    if (!dialog)
+        return;
+    if (target == 0) {
+        dialog->openNewNote(QString(), QString());
+    } else if (target == 1) {
+        if (!dialog->isVisible())
+            return;
+    } else {
+        QVector<Note> notes = m_session->notes()->notes();
+        QStringList labels;
+        for (const Note &note : notes)
+            labels << QStringLiteral("%1  ·  %2").arg(note.displayTitle(), note.id.left(8));
+        if (labels.isEmpty()) {
+            showStatus(tr("当前书籍没有可追加的笔记。"));
+            return;
+        }
+        bool ok = false;
+        const QString picked = QInputDialog::getItem(this, tr("追加到指定笔记"), tr("笔记"), labels,
+                                                     0, false, &ok);
+        if (!ok)
+            return;
+        const int index = labels.indexOf(picked);
+        if (index < 0)
+            return;
+        dialog->openExistingNote(notes.at(index).id);
+        if (!dialog->isVisible())
+            return;
+    }
+    const QString markdown = quoteExcerpt(text) + QStringLiteral("\n\n")
+        + excerptSourceLine(m_view->currentPage()) + QStringLiteral("\n\n");
+    dialog->insertMarkdown(markdown);
+}
+
+void ReaderWorkspace::insertRegionExcerpt(int target)
+{
+    if (!m_view || !m_view->hasRegionSelection() || !m_session)
+        return;
+    NoteEditDialog *dialog = ensureNoteDialog();
+    if (!dialog)
+        return;
+    if (target == 0) {
+        dialog->openNewNote(QString(), QString());
+    } else if (target == 1) {
+        if (!dialog->isVisible())
+            return;
+    } else {
+        QVector<Note> notes = m_session->notes()->notes();
+        QStringList labels;
+        for (const Note &note : notes)
+            labels << QStringLiteral("%1  ·  %2").arg(note.displayTitle(), note.id.left(8));
+        if (labels.isEmpty()) {
+            showStatus(tr("当前书籍没有可追加的笔记。"));
+            return;
+        }
+        bool ok = false;
+        const QString picked = QInputDialog::getItem(this, tr("追加到指定笔记"), tr("笔记"), labels,
+                                                     0, false, &ok);
+        if (!ok)
+            return;
+        const int index = labels.indexOf(picked);
+        if (index < 0)
+            return;
+        dialog->openExistingNote(notes.at(index).id);
+        if (!dialog->isVisible())
+            return;
+    }
+    const QImage image = m_view->regionImage();
+    if (image.isNull()) {
+        showStatus(tr("框选区域为空。"));
+        return;
+    }
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    QString relative;
+    QString error;
+    if (!m_session->writeAsset(QStringLiteral("capture"), QStringLiteral("png"), bytes, &relative, &error)) {
+        showStatus(error);
+        return;
+    }
+    dialog->insertAssetMarkdown(relative, tr("原文截图"));
+    dialog->insertMarkdown(QStringLiteral("\n") + excerptSourceLine(m_view->currentPage())
+                           + QStringLiteral("\n\n"));
 }
 
 void ReaderWorkspace::applyTextFloatingAction(int action)
@@ -1239,6 +1396,12 @@ QWidget *ReaderWorkspace::buildNoteTab()
     exportButton->setMenu(exportMenu);
     exportButton->setPopupMode(QToolButton::InstantPopup);
     bar->addWidget(exportButton);
+    auto *reviewButton = new QToolButton(page);
+    reviewButton->setIcon(IconManager::instance()->icon(QStringLiteral("book-open"), 18));
+    reviewButton->setToolTip(tr("阅读笔记 / 笔记总览"));
+    reviewButton->setAutoRaise(true);
+    connect(reviewButton, &QToolButton::clicked, this, &ReaderWorkspace::openNoteReview);
+    bar->addWidget(reviewButton);
     bar->addStretch(1);
     layout->addLayout(bar);
 
@@ -1249,6 +1412,9 @@ QWidget *ReaderWorkspace::buildNoteTab()
     connect(m_noteFilterEdit, &QLineEdit::textChanged, this, [this] {
         applyNoteFilter();
     });
+    m_noteFilterCount = new QLabel(page);
+    m_noteFilterCount->setVisible(false);
+    layout->addWidget(m_noteFilterCount);
 
     m_noteTreeWidget = new QTreeWidget(page);
     m_noteTreeWidget->setHeaderHidden(true);
@@ -2245,6 +2411,31 @@ void ReaderWorkspace::applyNoteFilter()
     if (!m_noteTreeWidget)
         return;
     const QString filter = m_noteFilterEdit ? m_noteFilterEdit->text().trimmed() : QString();
+    auto collectExpanded = [this] {
+        QStringList ids;
+        QTreeWidgetItemIterator it(m_noteTreeWidget);
+        while (*it) {
+            if ((*it)->isExpanded()) {
+                const QString id = (*it)->data(0, Qt::UserRole).toString();
+                if (!id.isEmpty())
+                    ids.append(id);
+            }
+            ++it;
+        }
+        return ids;
+    };
+    auto restoreExpanded = [this](const QStringList &ids) {
+        QTreeWidgetItemIterator it(m_noteTreeWidget);
+        while (*it) {
+            (*it)->setExpanded(ids.contains((*it)->data(0, Qt::UserRole).toString()));
+            ++it;
+        }
+    };
+    if (!filter.isEmpty() && !m_filterActive) {
+        m_preFilterExpanded = collectExpanded();
+        m_filterActive = true;
+    }
+    int matches = 0;
     std::function<bool(QTreeWidgetItem *)> apply = [&](QTreeWidgetItem *item) -> bool {
         bool visible = filter.isEmpty();
         const QString nodeId = item->data(0, Qt::UserRole).toString();
@@ -2255,6 +2446,8 @@ void ReaderWorkspace::applyNoteFilter()
             } else if (const Note *note = m_session->note(node->noteId)) {
                 visible = note->displayTitle().contains(filter, Qt::CaseInsensitive)
                           || note->markdown.contains(filter, Qt::CaseInsensitive);
+                if (visible)
+                    ++matches;
             }
         }
         for (int i = 0; i < item->childCount(); ++i) {
@@ -2266,6 +2459,28 @@ void ReaderWorkspace::applyNoteFilter()
     };
     for (int i = 0; i < m_noteTreeWidget->topLevelItemCount(); ++i)
         apply(m_noteTreeWidget->topLevelItem(i));
+    if (filter.isEmpty()) {
+        if (m_noteFilterCount)
+            m_noteFilterCount->setVisible(false);
+        if (m_filterActive) {
+            m_filterActive = false;
+            restoreExpanded(m_preFilterExpanded);
+            m_preFilterExpanded.clear();
+        }
+    } else {
+        QTreeWidgetItemIterator it(m_noteTreeWidget);
+        while (*it) {
+            if (!(*it)->isHidden() && (*it)->childCount() > 0
+                && ((*it)->data(0, Qt::UserRole).toString() == QStringLiteral("__book_root__")
+                    || (*it)->parent()))
+                (*it)->setExpanded(true);
+            ++it;
+        }
+        if (m_noteFilterCount) {
+            m_noteFilterCount->setVisible(true);
+            m_noteFilterCount->setText(tr("匹配 %1 篇笔记").arg(matches));
+        }
+    }
 }
 
 void ReaderWorkspace::updateNotePreview()
@@ -2332,10 +2547,10 @@ QString ReaderWorkspace::selectedParentGroupId() const
     return m_session->noteTree().parentOf(nodeId);
 }
 
-void ReaderWorkspace::ensureNoteDialog()
+NoteEditDialog *ReaderWorkspace::ensureNoteDialog()
 {
     if (m_noteDialog)
-        return;
+        return m_noteDialog;
     m_noteDialog = new NoteEditDialog(m_session, this);
     connect(m_noteDialog, &NoteEditDialog::imageRequested, this,
             &ReaderWorkspace::insertImageIntoNote);
@@ -2349,6 +2564,38 @@ void ReaderWorkspace::ensureNoteDialog()
     connect(m_noteDialog, &NoteEditDialog::closed, this, [this] {
         refreshReadingData();
     });
+    return m_noteDialog;
+}
+
+void ReaderWorkspace::openNoteReview()
+{
+    if (!m_session)
+        return;
+    if (m_reviewWindow) {
+        m_reviewWindow->raise();
+        m_reviewWindow->activateWindow();
+        return;
+    }
+    NoteDocumentRange range;
+    QString name = m_session->title();
+    QTreeWidgetItem *item = m_noteTreeWidget ? m_noteTreeWidget->currentItem() : nullptr;
+    const QString nodeId = item ? item->data(0, Qt::UserRole).toString() : QString();
+    if (!nodeId.isEmpty()) {
+        const NoteTreeNode *node = m_session->noteTree().findNode(nodeId);
+        if (node && node->type == NoteNodeType::Group) {
+            range.kind = NoteDocumentRangeKind::Group;
+            range.id = nodeId;
+            name = node->title;
+        } else if (node && node->type == NoteNodeType::Note) {
+            range.kind = NoteDocumentRangeKind::Note;
+            range.id = nodeId;
+            const Note *note = m_session->note(node->noteId);
+            name = note ? note->displayTitle() : node->title;
+        }
+    }
+    m_reviewWindow = new NoteReviewWindow(m_session, range, name, this);
+    connect(m_reviewWindow, &NoteReviewWindow::statusMessage, this, &ReaderWorkspace::statusMessage);
+    m_reviewWindow->show();
 }
 
 void ReaderWorkspace::openNoteEditor(const QString &noteId)
@@ -2566,6 +2813,8 @@ void ReaderWorkspace::showNoteContextMenu(const QPoint &pos)
     if (item)
         m_noteTreeWidget->setCurrentItem(item);
     QMenu menu(this);
+    QAction *review = menu.addAction(tr("阅读笔记 / 笔记总览"));
+    menu.addSeparator();
     QAction *newNote = menu.addAction(tr("新建笔记"));
     QAction *newGroup = menu.addAction(tr("新建分组"));
     menu.addSeparator();
@@ -2579,7 +2828,9 @@ void ReaderWorkspace::showNoteContextMenu(const QPoint &pos)
         remove->setEnabled(false);
     }
     QAction *chosen = menu.exec(m_noteTreeWidget->viewport()->mapToGlobal(pos));
-    if (chosen == newNote)
+    if (chosen == review)
+        openNoteReview();
+    else if (chosen == newNote)
         createIndependentNote(selectedParentGroupId());
     else if (chosen == newGroup)
         createGroupUnder(selectedParentGroupId());

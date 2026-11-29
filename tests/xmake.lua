@@ -58,3 +58,12 @@ for _, name in ipairs({"phase1", "phase2", "interaction", "note", "theme"}) do
     set_encodings("utf-8")
     if qt_prefix then add_rpathdirs(path.join(qt_prefix, "lib")) end
 end
+
+target("pano-report-probe")
+    add_rules("qt.console")
+    add_files(path.join(tests, "report_probe.cpp"))
+    add_frameworks("QtCore", "QtGui")
+    add_deps("pano-note")
+    add_includedirs(project_src)
+    add_includedirs(path.join(os.projectdir(), "third_party", "miniz"))
+    if qt_prefix then add_rpathdirs(path.join(qt_prefix, "lib")) end

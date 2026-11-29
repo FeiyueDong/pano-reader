@@ -182,8 +182,26 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
         result.warnings.append(QStringLiteral("存在未闭合的 $$ 显示公式，原始文本已保留"));
     }
 
+    // The report builder emits stable HTML anchors.  MD4C runs with NOHTML so
+    // user HTML stays inert; protect only the generated anchor lines and restore
+    // them after parsing so QTextDocument can resolve TOC anchors.
+    QString protectedMarkdown = markdown;
+    QStringList generatedAnchors;
+    static const QRegularExpression anchorLine(
+        QStringLiteral(R"(^\s*<a name=\"(pano-[A-Za-z0-9_-]+)\"\s*></a>\s*$)"),
+        QRegularExpression::MultilineOption);
+    QRegularExpressionMatchIterator anchorIt = anchorLine.globalMatch(protectedMarkdown);
+    QVector<QRegularExpressionMatch> anchorMatches;
+    while (anchorIt.hasNext())
+        anchorMatches.append(anchorIt.next());
+    for (int i = anchorMatches.size() - 1; i >= 0; --i) {
+        const auto match = anchorMatches.at(i);
+        generatedAnchors.prepend(match.captured(1));
+        protectedMarkdown.replace(match.capturedStart(), match.capturedLength(),
+                                  QStringLiteral("PANOANCHORTOKEN%1").arg(i));
+    }
     QByteArray htmlBytes;
-    const QByteArray utf8 = markdown.toUtf8();
+    const QByteArray utf8 = protectedMarkdown.toUtf8();
     const unsigned parserFlags = MD_DIALECT_GITHUB | MD_FLAG_LATEXMATHSPANS | MD_FLAG_NOHTML;
     if (md_html(utf8.constData(), static_cast<MD_SIZE>(utf8.size()), appendHtml, &htmlBytes,
                 parserFlags, 0) != 0) {
@@ -192,6 +210,12 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
         return result;
     }
     QString html = QString::fromUtf8(htmlBytes);
+    for (int i = 0; i < generatedAnchors.size(); ++i) {
+        const QString token = QStringLiteral("PANOANCHORTOKEN%1").arg(i);
+        html.replace(QStringLiteral("<p>%1</p>").arg(token),
+                     QStringLiteral("<a name=\"%1\"></a>").arg(generatedAnchors.at(i)));
+        html.replace(token, QStringLiteral("<a name=\"%1\"></a>").arg(generatedAnchors.at(i)));
+    }
 
     auto mathImageTag = [&](const QString &latex, bool display) {
         ++result.formulaCount;

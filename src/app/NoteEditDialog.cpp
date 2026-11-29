@@ -363,10 +363,10 @@ bool NoteEditDialog::confirmSwitchTarget(const QString &targetNoteId)
     return true;
 }
 
-void NoteEditDialog::openNewNote(const QString &parentGroupId, const QString &annotationId)
+bool NoteEditDialog::openNewNote(const QString &parentGroupId, const QString &annotationId)
 {
     if (!confirmSwitchTarget(QString()))
-        return;
+        return false;
     m_closedEmitted = false;
     m_note = Note();
     m_note.id = newNoteId();
@@ -374,6 +374,8 @@ void NoteEditDialog::openNewNote(const QString &parentGroupId, const QString &an
     m_note.annotationId = annotationId;
     m_note.createdAt = nowIsoUtc();
     m_note.modifiedAt = m_note.createdAt;
+    m_baselineTitle.clear();
+    m_baselineMarkdown.clear();
     m_parentGroupId = parentGroupId;
     m_pendingPageIndex = -1;
     m_createNotePoint = false;
@@ -406,12 +408,14 @@ void NoteEditDialog::openNewNote(const QString &parentGroupId, const QString &an
     activateWindow();
     m_titleEdit->selectAll();
     m_titleEdit->setFocus();
+    return true;
 }
 
 void NoteEditDialog::openNewNoteAtPoint(const QString &parentGroupId, int pageIndex,
                                         const QPointF &pagePoint, const AnnotationStyle &style)
 {
-    openNewNote(parentGroupId);
+    if (!openNewNote(parentGroupId))
+        return;
     m_createNotePoint = true;
     m_pendingPageIndex = pageIndex;
     m_pendingPagePoint = pagePoint;
@@ -419,23 +423,25 @@ void NoteEditDialog::openNewNoteAtPoint(const QString &parentGroupId, int pageIn
     updateHeader();
 }
 
-void NoteEditDialog::openExistingNote(const QString &noteId)
+bool NoteEditDialog::openExistingNote(const QString &noteId)
 {
     const Note *value = m_session ? m_session->note(noteId) : nullptr;
     if (!value) {
         QMessageBox::warning(this, tr("编辑笔记"), tr("笔记已不存在。"));
-        return;
+        return false;
     }
     if (isVisible() && m_note.id == noteId) {
         show();
         raise();
         activateWindow();
-        return;
+        return true;
     }
     if (!confirmSwitchTarget(noteId))
-        return;
+        return false;
     m_closedEmitted = false;
     m_note = *value;
+    m_baselineTitle = value->title;
+    m_baselineMarkdown = value->markdown;
     m_parentGroupId.clear();
     m_pendingPageIndex = -1;
     m_createNotePoint = false;
@@ -448,6 +454,7 @@ void NoteEditDialog::openExistingNote(const QString &noteId)
     raise();
     activateWindow();
     m_editor->setFocus();
+    return true;
 }
 
 void NoteEditDialog::updateHeader()
@@ -535,6 +542,9 @@ bool NoteEditDialog::saveInternal(bool closeAfter, QString *errorMessage)
     draft.markdown = m_editor->toPlainText();
     draft.parentGroupId = m_parentGroupId;
     draft.isNew = m_isNew;
+    draft.hasBaseline = !m_isNew;
+    draft.baselineTitle = m_baselineTitle;
+    draft.baselineMarkdown = m_baselineMarkdown;
     draft.createNotePoint = m_createNotePoint;
     draft.pageIndex = m_pendingPageIndex;
     draft.pagePoint = m_pendingPagePoint;
@@ -551,11 +561,22 @@ bool NoteEditDialog::saveInternal(bool closeAfter, QString *errorMessage)
             *errorMessage = localError.isEmpty() ? QStringLiteral("保存笔记失败。") : localError;
         return false;
     }
-    m_note.id = committedId;
-    m_note.title = draft.title;
-    m_note.markdown = draft.markdown;
-    m_note.annotationId = m_session->note(committedId)->annotationId;
-    m_note.modifiedAt = nowIsoUtc();
+    if (const Note *committed = m_session->note(committedId)) {
+        m_note.id = committedId;
+        m_note.title = committed->title;
+        m_note.markdown = committed->markdown;
+        m_note.annotationId = committed->annotationId;
+        m_note.modifiedAt = committed->modifiedAt;
+        m_baselineTitle = committed->title;
+        m_baselineMarkdown = committed->markdown;
+    } else {
+        m_note.id = committedId;
+        m_note.title = draft.title;
+        m_note.markdown = draft.markdown;
+        m_note.modifiedAt = nowIsoUtc();
+        m_baselineTitle = draft.title;
+        m_baselineMarkdown = draft.markdown;
+    }
     m_isNew = false;
     m_createNotePoint = false;
     m_pendingPageIndex = -1;

@@ -16,6 +16,7 @@
 #include <QMimeData>
 #include <QPlainTextEdit>
 #include <QLineEdit>
+#include <QToolButton>
 #include <QPushButton>
 #include <QImage>
 #include <QTabWidget>
@@ -29,6 +30,7 @@
 #include "note/Note.h"
 #include "note/NoteTree.h"
 #include "reader/PdfView.h"
+#include "app/NoteReviewWindow.h"
 #include "app/ReaderWorkspace.h"
 #include "settings/SettingsManager.h"
 
@@ -535,6 +537,38 @@ int main(int argc, char **argv)
         check(rendered.formulaCount >= 3, "formal renderer counts inline and display formulas");
         check(!rendered.resources.isEmpty(), "formal renderer creates math image resources");
     }
+    // Generated reading report: publish, stale marking, refresh and screenshot.
+    {
+        pano::NoteDocumentRange range;
+        pano::NoteReviewWindow review(&session, range, session.title());
+        review.resize(1000, 760);
+        review.show();
+        waitFor(250);
+        const QString reportPath = QDir(session.bookDirectory())
+                                       .filePath(QStringLiteral("export/report/report.md"));
+        check(QFile::exists(reportPath), "whole-book review publishes report.md");
+        review.grab().save(QStringLiteral("build/probe/phase3.3-review.png"));
+        auto *tocButton = review.findChild<QToolButton *>(QStringLiteral("reviewTocButton"));
+        check(tocButton, "review TOC button exists");
+        if (tocButton) {
+            tocButton->click();
+            waitFor(100);
+            review.grab().save(QStringLiteral("build/probe/phase3.3-review-toc.png"));
+        }
+        auto *searchEdit = review.findChild<QLineEdit *>(QStringLiteral("reviewSearchEdit"));
+        check(searchEdit, "review search field exists");
+        if (searchEdit) {
+            searchEdit->setText(QStringLiteral("公式"));
+            waitFor(100);
+            check(searchEdit->text() == QStringLiteral("公式"), "review search query accepted");
+        }
+        review.markStale();
+        check(review.isStale(), "review marks stale after formal change");
+        check(review.refreshReport(false), "review refreshes stale report");
+        check(!review.isStale(), "review clears stale state after refresh");
+        review.close();
+    }
+
     // Note export: single Markdown, tree directory and JSON metadata.
     {
         const QString exportRoot = QDir(root).filePath(QStringLiteral("exports"));

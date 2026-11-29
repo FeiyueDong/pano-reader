@@ -2,6 +2,7 @@
 
 #include <QHash>
 #include <QList>
+#include <QPointer>
 #include <QWidget>
 #include <QPoint>
 
@@ -35,6 +36,7 @@ namespace pano {
 
 class DocumentSession;
 class NoteEditDialog;
+class NoteReviewWindow;
 class MarkdownPreview;
 class PageRenderer;
 class RegionCaptureOverlay;
@@ -175,7 +177,12 @@ private:
     void updateNotePreview();
     void openNoteForAnnotation(const QString &annotationId);
     void openNoteEditor(const QString &noteId);
-    void ensureNoteDialog();
+    void openNoteReview();
+    void showExcerptTargets(bool regionSelection, QToolButton *anchor);
+    void insertTextExcerpt(int target);
+    void insertRegionExcerpt(int target);
+    QString excerptSourceLine(int pageIndex) const;
+    NoteEditDialog *ensureNoteDialog();
     void createIndependentNote(const QString &parentGroupId = QString());
     void createGroupUnder(const QString &parentGroupId = QString());
     void renameSelectedNoteNode();
@@ -190,11 +197,15 @@ private:
     DocumentSession *m_session = nullptr;
     PdfView *m_view = nullptr;
     NoteEditDialog *m_noteDialog = nullptr;
+    QPointer<NoteReviewWindow> m_reviewWindow;
     QTreeWidget *m_noteTreeWidget = nullptr;
     bool m_noteTreeInitialized = false;
     MarkdownPreview *m_notePreview = nullptr;
     QLabel *m_noteInfoLabel = nullptr;
     QLineEdit *m_noteFilterEdit = nullptr;
+    QLabel *m_noteFilterCount = nullptr;
+    QStringList m_preFilterExpanded;
+    bool m_filterActive = false;
     QComboBox *m_noteSortCombo = nullptr;
     RegionCaptureOverlay *m_captureOverlay = nullptr;
     QWidget *m_textFloat = nullptr;

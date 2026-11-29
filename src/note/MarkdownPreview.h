@@ -21,6 +21,8 @@ public:
                              const QString &baseDirectory);
     void setSearchQuery(const QString &query);
     QString searchQuery() const { return m_searchQuery; }
+    int searchMatchCount() const;
+    bool findNextSearchMatch(bool forward = true);
     QString baseDirectory() const { return m_baseDirectory; }
 
 protected:

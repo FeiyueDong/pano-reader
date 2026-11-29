@@ -3,9 +3,10 @@
 PANO 是一款本地优先的 PDF 阅读与标注工作区。它把 PDF 视为只读源文件，在独立的书库
 目录中保存标注、阅读状态和 Markdown 笔记；不依赖账号、云端或网络。
 
-当前版本是 Phase 3.2.1 笔记数据安全与稳定化版本。正式程序采用模块化静态库构建；
+当前版本是 Phase 3.3 笔记阅读与报告导出版本。正式程序采用模块化静态库构建；
 笔记编辑器使用 MD4C + JKQTMathText 渲染 Markdown/公式，提供两栏预览、格式工具栏、
-查找、字号持久化和笔记/树导出；阅读器继续使用独立 `Note` 模型、`NoteTree` 和
+查找、字号持久化和笔记/树导出；笔记可以生成连续阅读文档并通过 ZIP 携带真实图片。
+阅读器继续使用独立 `Note` 模型、`NoteTree` 和
 `annotations.json` schema 2。旧 schema 1 数据会被明确拒绝，不做自动迁移。
 
 本阶段重点修复草稿生命周期与数据安全：编辑器草稿不再被自动保存、切换标签或主窗口
@@ -15,9 +16,11 @@ PANO 是一款本地优先的 PDF 阅读与标注工作区。它把 PDF 视为�
 Phase 0 的 PDF Demo 和 Phase 3.0 Markdown Demo 归档在 [`demo/`](demo/)，由根工程
 选项按需构建，默认不参与正式构建。
 
-![笔记树](docs/development/log/phase3.2-note-tree.png)
+![笔记树](docs/development/log/phase3.2.1-note-tree.png)
 
-![笔记编辑器](docs/development/log/phase3.2-note-editor.png)
+![笔记编辑器](docs/development/log/phase3.2.1-note-editor.png)
+
+![阅读笔记报告](docs/development/log/phase3.3-review.png)
 
 ![阅读器](docs/development/log/phase2.2-layout.png)
 
@@ -55,6 +58,10 @@ Phase 0 的 PDF Demo 和 Phase 3.0 Markdown Demo 归档在 [`demo/`](demo/)，�
   支持格式工具栏、预览查找、字号持久化、保存继续/确定/取消，草稿在保存成功前不写入
   书库。笔记树支持按标题/正文过滤，并可将当前笔记导出为 Markdown、按树层级导出全部
   笔记或导出 JSON；导出时会复制相对图片资源。
+- 阅读笔记：右栏提供“阅读笔记 / 笔记总览”，按书、分组或单篇笔记生成连续 Markdown；
+  整书报告发布到 `export/report/report.md`，分组/单篇使用临时报告；支持目录、查找、
+  字号、刷新、过期提示，以及携带真实资源的 ZIP 导出。文本/区域摘录可直接新建或追加
+  到笔记，区域图片只复制实际资源。
 - 工具预设：每个工具独立保存颜色、线宽、线型、描边、填充、透明度和混合模式；新建
   标注不受其他工具或旧标注影响。设置窗口修改按工具暂存，应用/确定才写入。
 - 书库：三栏浏览、封面/列表切换、面包屑、直接子书架书籍、拖拽加入书架/收藏/回收站。
@@ -77,10 +84,10 @@ Phase 0 的 PDF Demo 和 Phase 3.0 Markdown Demo 归档在 [`demo/`](demo/)，�
 - C++20 编译器（Arch Linux / GCC 16 上长期验证；Windows 上使用 MSVC）
 - Qt 6.6 或更新的 Qt Widgets、Qt PDF、Qt SVG（图标着色）、Qt Xml（JKQTCommon 依赖）
 - xmake 3.x
-- MD4C 0.6 与 JKQTMathText（正式程序笔记预览依赖；见
+- MD4C 0.6、JKQTMathText，以及随源码提供的 miniz 3.1.0（ZIP 导出；见
   [`docs/THIRD_PARTY_NOTICES.md`](docs/THIRD_PARTY_NOTICES.md)）
-- Linux 或 Windows 桌面环境；Linux 上 MD4C/JKQT 来自发行版包，Windows 上 MD4C 由
-  xmake 包管理器下载，JKQT 需要用仓库脚本以 MSVC 构建一次
+- Linux 或 Windows 桌面环境；Linux 上 MD4C/JKQT 来自发行版包，Windows 上 MD4C
+  需自行提供并设置 `MD4C_ROOT`，JKQT 需要用仓库脚本以 MSVC 构建一次
 
 本项目使用 Qt 6 SDK 的 `QtWidgets` 与 `QtPdf`。系统 Qt 的 PDF 版本不一致时，请显式
 指定 Qt SDK 前缀。
@@ -116,8 +123,9 @@ powershell -ExecutionPolicy Bypass -File scripts\fetch-jkqt-windows.ps1
 
 脚本从 `.xmake\windows\x64\xmake.conf` 读取 `--qt` 配置（也可用 `-QtDir` 显式指定），
 `-Force` 强制重新下载与构建。两个库名在 Linux 与 Windows 上一致（都带 `_RelWithDebInfo`
-后缀），因此 xmake 目标共用同一套链接名。MD4C 在 Windows 由 xmake 包管理器自动下载
-安装（根 `xmake.lua` 的 `add_requires("md4c")`），不需要手工准备。
+后缀），因此 xmake 目标共用同一套链接名。MD4C 在 Windows 需提供 0.6 的头文件与库，
+把 `MD4C_ROOT` 指向包含 `include/md4c*.h` 与 `lib/md4c*.lib` 的前缀；不再通过 xmake
+包管理器隐式下载。ZIP 使用仓库内 `third_party/miniz`，无需外部 `zip` 命令或 DLL。
 
 `--qt` 必须指向包含 `QtWidgets`、`QtPdf` 的 Qt 6 SDK 前缀；如果系统 Qt 的 PDF
 部件版本不一致，自动探测可能选错 SDK，因此建议显式传入。
@@ -229,7 +237,8 @@ PANO_CONFIG_DIR=/tmp/pano-config QT_QPA_PLATFORM=offscreen \
 探针覆盖数据安全、导入与哈希、书架不变量、标注/笔记持久化、外部修改保护、阅读状态、
 四种旋转与滚动坐标变换、文字选区合并、智能选择与浮动操作、主题与设置取消、四种页面
 布局、缩放模式、搜索/书签/导航、复制粘贴、橡皮连续擦除、滚轮翻页冷却、Shift 两点路径、
-属性栏高度、缩略图缓存与全屏退出；不替代人工 GUI 验收。Phase 3.2.1 见
+属性栏高度、缩略图缓存与全屏退出；不替代人工 GUI 验收。Phase 3.3 见
+[`phase3.3-results.md`](docs/development/log/phase3.3-results.md)，Phase 3.2.1 见
 [`phase3.2.1-results.md`](docs/development/log/phase3.2.1-results.md)，Phase 3.2 见
 [`phase3.2-results.md`](docs/development/log/phase3.2-results.md)，Phase 3.1 见
 [`phase3.1-results.md`](docs/development/log/phase3.1-results.md)，Phase 2.2 见
@@ -248,13 +257,14 @@ PANO_CONFIG_DIR=/tmp/pano-config QT_QPA_PLATFORM=offscreen \
 | `src/pdf/` | Qt PDF 文档封装与异步页面渲染缓存 |
 | `src/reader/` | 分页布局与 PDF 视图 |
 | `src/annotation/` | 标注数据、模型、命令、绘制与命中 |
-| `src/note/` | 独立笔记模型、笔记树、Markdown/公式渲染与预览 |
+| `src/note/` | 独立笔记模型、笔记树、Markdown/公式渲染、报告生成与 ZIP 导出 |
+| `third_party/miniz/` | 固定版本 miniz 3.1.0（ZIP 写入，MIT） |
 | `src/storage/` | JSON 原子写入、书库存储 |
 | `src/settings/` | 本机配置、主题、设置窗口 |
 | `docs/specification/` | 数据格式规范 |
 | `docs/development/` | 阶段需求、结果记录、截图 |
 | `demo/` | Phase 0 归档工程，独立构建 |
-| `tests/` | 八项确定性功能探针（`--build_tests=y`） |
+| `tests/` | 九项确定性功能探针（`--build_tests=y`） |
 | `tools/` | 打开/渲染性能诊断（`--build_tools=y`）与示例 PDF 构建脚本 |
 | `src/buildcfg/` | 按模块拆分的 xmake 目标定义 |
 

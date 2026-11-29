@@ -32,10 +32,10 @@ public:
     explicit NoteEditDialog(DocumentSession *session, QWidget *parent = nullptr);
     ~NoteEditDialog() override;
 
-    void openNewNote(const QString &parentGroupId, const QString &annotationId = QString());
+    bool openNewNote(const QString &parentGroupId, const QString &annotationId = QString());
     void openNewNoteAtPoint(const QString &parentGroupId, int pageIndex, const QPointF &pagePoint,
                             const AnnotationStyle &style);
-    void openExistingNote(const QString &noteId);
+    bool openExistingNote(const QString &noteId);
     QString currentNoteId() const { return m_note.id; }
     bool hasUnsavedChanges() const { return m_dirty; }
     bool commitIfDirty(QString *errorMessage);
@@ -80,6 +80,8 @@ private:
     bool m_closedEmitted = false;
     QSet<QString> m_draftAssets;
     QSet<QString> m_committedAssets;
+    QString m_baselineTitle;
+    QString m_baselineMarkdown;
 
     QLabel *m_headerLabel = nullptr;
     QLabel *m_linkLabel = nullptr;
