@@ -25,8 +25,10 @@ target("pano-note")
     -- on the executable that links it.
     add_includedirs(project_src)
     add_includedirs(miniz_root)
-    add_includedirs(path.join(md4c_root, "include"))
-    add_linkdirs(path.join(md4c_root, "lib"))
+    if os.isdir(path.join(md4c_root, "include")) then
+        add_includedirs(path.join(md4c_root, "include"))
+        add_linkdirs(path.join(md4c_root, "lib"))
+    end
     add_includedirs(path.join(jkqt_root, "include"))
     add_linkdirs(path.join(jkqt_root, "lib"))
     add_links(jkqt_math_lib, jkqt_common_lib, "md4c-html", "md4c")

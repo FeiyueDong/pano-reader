@@ -71,12 +71,13 @@ bool colorFromString(const QString &text, QColor *out)
 bool Annotation::isTextType() const
 {
     return type == AnnotationType::Highlight || type == AnnotationType::Underline
-        || type == AnnotationType::StrikeOut;
+        || type == AnnotationType::StrikeOut || type == AnnotationType::Squiggly;
 }
 
 bool Annotation::isPathType() const
 {
-    return type == AnnotationType::Pencil || type == AnnotationType::Highlighter;
+    return type == AnnotationType::Pencil || type == AnnotationType::Highlighter
+        || type == AnnotationType::Polyline || type == AnnotationType::Polygon;
 }
 
 bool Annotation::isShapeType() const
@@ -84,6 +85,9 @@ bool Annotation::isShapeType() const
     return type == AnnotationType::Line || type == AnnotationType::Rectangle
         || type == AnnotationType::Ellipse;
 }
+
+bool Annotation::isPolyline() const { return type == AnnotationType::Polyline; }
+bool Annotation::isPolygon() const { return type == AnnotationType::Polygon; }
 
 bool Annotation::isMovable() const
 {
@@ -102,6 +106,8 @@ QRectF Annotation::bounds() const
         return QRectF(p1, p2).normalized();
     case AnnotationType::Pencil:
     case AnnotationType::Highlighter:
+    case AnnotationType::Polyline:
+    case AnnotationType::Polygon:
         return pathBounds(path);
     case AnnotationType::NotePoint:
         return QRectF(rect.topLeft(), QSizeF(0.0, 0.0));
@@ -196,6 +202,12 @@ QJsonObject Annotation::toJson() const
     styleObject.insert(QStringLiteral("line_style"), lineStyleName(style.lineStyle));
     if (!style.strokeEnabled)
         styleObject.insert(QStringLiteral("stroke_enabled"), false);
+    if (type == AnnotationType::Line || type == AnnotationType::Polyline) {
+        if (style.startEnding != LineEnding::None)
+            styleObject.insert(QStringLiteral("start_ending"), lineEndingName(style.startEnding));
+        if (style.endEnding != LineEnding::None)
+            styleObject.insert(QStringLiteral("end_ending"), lineEndingName(style.endEnding));
+    }
     root.insert(QStringLiteral("style"), styleObject);
 
     root.insert(QStringLiteral("created_at"), createdAt);
@@ -359,6 +371,14 @@ bool Annotation::fromJson(const QJsonObject &object, Annotation *out, QString *e
     }
     result.style.strokeEnabled =
         styleObject.value(QStringLiteral("stroke_enabled")).toBool(true);
+    const QString startEnding = styleObject.value(QStringLiteral("start_ending")).toString();
+    if (!startEnding.isEmpty()
+        && !lineEndingFromString(startEnding, &result.style.startEnding))
+        return fail(QStringLiteral("标注 %1 的起点样式无效：%2").arg(result.id, startEnding));
+    const QString endEnding = styleObject.value(QStringLiteral("end_ending")).toString();
+    if (!endEnding.isEmpty()
+        && !lineEndingFromString(endEnding, &result.style.endEnding))
+        return fail(QStringLiteral("标注 %1 的终点样式无效：%2").arg(result.id, endEnding));
 
     result.createdAt = object.value(QStringLiteral("created_at")).toString();
     result.modifiedAt = object.value(QStringLiteral("modified_at")).toString();
@@ -381,8 +401,14 @@ QString annotationTypeName(AnnotationType type)
         return QStringLiteral("underline");
     case AnnotationType::StrikeOut:
         return QStringLiteral("strikeout");
+    case AnnotationType::Squiggly:
+        return QStringLiteral("squiggly");
     case AnnotationType::Line:
         return QStringLiteral("line");
+    case AnnotationType::Polyline:
+        return QStringLiteral("polyline");
+    case AnnotationType::Polygon:
+        return QStringLiteral("polygon");
     case AnnotationType::Rectangle:
         return QStringLiteral("rectangle");
     case AnnotationType::Ellipse:
@@ -406,8 +432,14 @@ QString annotationTypeDisplayName(AnnotationType type)
         return QStringLiteral("下划线");
     case AnnotationType::StrikeOut:
         return QStringLiteral("删除线");
+    case AnnotationType::Squiggly:
+        return QStringLiteral("波浪线");
     case AnnotationType::Line:
         return QStringLiteral("直线");
+    case AnnotationType::Polyline:
+        return QStringLiteral("折线");
+    case AnnotationType::Polygon:
+        return QStringLiteral("多边形");
     case AnnotationType::Rectangle:
         return QStringLiteral("矩形");
     case AnnotationType::Ellipse:
@@ -431,8 +463,14 @@ bool annotationTypeFromString(const QString &name, AnnotationType *type)
     else if (name == QLatin1String("text_strikeout") || name == QLatin1String("strikeout")
              || name == QLatin1String("strike_out"))
         *type = AnnotationType::StrikeOut;
+    else if (name == QLatin1String("squiggly"))
+        *type = AnnotationType::Squiggly;
     else if (name == QLatin1String("line"))
         *type = AnnotationType::Line;
+    else if (name == QLatin1String("polyline"))
+        *type = AnnotationType::Polyline;
+    else if (name == QLatin1String("polygon"))
+        *type = AnnotationType::Polygon;
     else if (name == QLatin1String("rectangle") || name == QLatin1String("rect"))
         *type = AnnotationType::Rectangle;
     else if (name == QLatin1String("ellipse"))
@@ -540,6 +578,55 @@ Qt::PenStyle toPenStyle(LineStyle style)
 QString newAnnotationId()
 {
     return QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
+QString lineEndingName(LineEnding ending)
+{
+    switch (ending) {
+    case LineEnding::OpenArrow:
+        return QStringLiteral("open_arrow");
+    case LineEnding::ClosedArrow:
+        return QStringLiteral("closed_arrow");
+    case LineEnding::None:
+        break;
+    }
+    return QStringLiteral("none");
+}
+
+QString lineEndingDisplayName(LineEnding ending)
+{
+    switch (ending) {
+    case LineEnding::OpenArrow:
+        return QStringLiteral("开放箭头");
+    case LineEnding::ClosedArrow:
+        return QStringLiteral("实心箭头");
+    case LineEnding::None:
+        break;
+    }
+    return QStringLiteral("无");
+}
+
+bool lineEndingFromString(const QString &name, LineEnding *ending)
+{
+    if (name == QLatin1String("none"))
+        *ending = LineEnding::None;
+    else if (name == QLatin1String("open_arrow"))
+        *ending = LineEnding::OpenArrow;
+    else if (name == QLatin1String("closed_arrow"))
+        *ending = LineEnding::ClosedArrow;
+    else
+        return false;
+    return true;
+}
+
+bool annotationUsesSchema3(const Annotation &annotation)
+{
+    if (annotation.type == AnnotationType::Squiggly
+        || annotation.type == AnnotationType::Polyline
+        || annotation.type == AnnotationType::Polygon)
+        return true;
+    return annotation.style.startEnding != LineEnding::None
+        || annotation.style.endEnding != LineEnding::None;
 }
 
 } // namespace pano

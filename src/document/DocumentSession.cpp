@@ -187,7 +187,8 @@ bool DocumentSession::load(QString *errorMessage)
     QJsonArray noteObjects;
     QJsonArray treeObjects;
     if (!m_manager->store()->readReadingData(m_book.directory, m_book.id, &annotations,
-                                              &noteObjects, &treeObjects, errorMessage)) {
+                                              &noteObjects, &treeObjects,
+                                              &m_readingSchemaVersion, errorMessage)) {
         view()->closeDocument();
         m_loading = false;
         return false;
@@ -383,8 +384,11 @@ bool DocumentSession::saveNow(QString *errorMessage)
     }
 
     QJsonArray annotations;
+    int schemaVersion = m_readingSchemaVersion;
     const QVector<Annotation> &values = view()->annotations()->annotations();
     for (int index = 0; index < values.size(); ++index) {
+        if (annotationUsesSchema3(values.at(index)))
+            schemaVersion = 3;
         QJsonObject object = values.at(index).toJson();
         object.insert(QStringLiteral("z_order"), index);
         annotations.append(object);
@@ -393,13 +397,14 @@ bool DocumentSession::saveNow(QString *errorMessage)
     for (const Note &note : m_notes.notes())
         notes.append(note.toJson());
     if (!m_manager->store()->writeReadingData(m_book.directory, m_book.id, annotations, notes,
-                                               m_noteTree.toJson(), errorMessage)) {
+                                               m_noteTree.toJson(), schemaVersion, errorMessage)) {
         if (errorMessage)
             emit saveFailed(*errorMessage);
         return false;
     }
 
     m_annotationsFingerprint = annotationsFingerprint();
+    m_readingSchemaVersion = schemaVersion;
     saveReadingState();
     if (m_bookmarkStore.isDirty()) {
         QString bookmarkError;
@@ -832,7 +837,10 @@ bool DocumentSession::commitNoteDraft(const NoteDraft &draft, QString *noteId,
     }
 
     QJsonArray annotations;
+    int candidateSchemaVersion = m_readingSchemaVersion;
     for (int index = 0; index < candidateAnnotations.size(); ++index) {
+        if (annotationUsesSchema3(candidateAnnotations.at(index)))
+            candidateSchemaVersion = 3;
         QJsonObject object = candidateAnnotations.at(index).toJson();
         object.insert(QStringLiteral("z_order"), index);
         annotations.append(object);
@@ -842,7 +850,8 @@ bool DocumentSession::commitNoteDraft(const NoteDraft &draft, QString *noteId,
         notes.append(value.toJson());
     QString writeError;
     if (!m_manager->store()->writeReadingData(m_book.directory, m_book.id, annotations, notes,
-                                               candidateTree.toJson(), &writeError)) {
+                                               candidateTree.toJson(), candidateSchemaVersion,
+                                               &writeError)) {
         if (errorMessage)
             *errorMessage = writeError.isEmpty() ? QStringLiteral("无法写入笔记文件。") : writeError;
         return false;
@@ -853,6 +862,7 @@ bool DocumentSession::commitNoteDraft(const NoteDraft &draft, QString *noteId,
     view()->annotations()->setAnnotations(candidateAnnotations);
     m_notes.setNotes(candidateNotes.notes());
     m_noteTree = candidateTree;
+    m_readingSchemaVersion = candidateSchemaVersion;
     m_restoringReadingData = false;
     m_annotationsFingerprint = annotationsFingerprint();
     if (auto *stack = view()->undoStack()) {

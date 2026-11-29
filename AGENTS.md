@@ -130,3 +130,13 @@ Demo 默认关闭，由两个独立根选项按需包含：
 - 阅读窗口切换范围、刷新报告都采用候选快照；失败时保留旧文档/旧资源。ZIP、目录和
   JSON 导出不得静默覆盖。
 - 报告目录必须带内部 `.pano-report` 归属标记；未标记旧目录不得自动覆盖或删除。
+
+## Phase 4.0.1 阅读工具
+
+- 波浪线、箭头、折线和多边形按需升级 `annotations.json` 到 schema 3；没有新特性时
+  保持 schema 2，禁止自动降级或重写未修改的旧文件。
+- 箭头端点使用 `start_ending` / `end_ending`（`none/open_arrow/closed_arrow`），
+  不复制第二份几何；折线/多边形复用 `path`。
+- 格式面板只修改当前选中标注，不写工具预设；工具快捷颜色按工具保存在 `tools.json`。
+- `pano-phase2-probe` 覆盖多顶点绘制、箭头端点和格式面板截图；`pano-note-probe`
+  覆盖 schema 2→3 升级。涉及标注几何/类型/样式时同时运行两者。

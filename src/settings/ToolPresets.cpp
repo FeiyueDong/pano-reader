@@ -3,6 +3,7 @@
 #include <QColor>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 
@@ -35,10 +36,25 @@ AnnotationStyle styleFor(const QString &id)
     } else if (id == QStringLiteral("strikeout")) {
         style.strokeColor = QColor(QStringLiteral("#D94F4F"));
         style.strokeWidthPt = 1.0;
-    } else if (id == QStringLiteral("line") || id == QStringLiteral("rectangle")
+    } else if (id == QStringLiteral("squiggly")) {
+        style.strokeColor = QColor(QStringLiteral("#D94F4F"));
+        style.strokeWidthPt = 1.0;
+    } else if (id == QStringLiteral("arrow_single")) {
+        style.strokeColor = QColor(QStringLiteral("#D94F4F"));
+        style.strokeWidthPt = 1.5;
+        style.endEnding = LineEnding::OpenArrow;
+    } else if (id == QStringLiteral("arrow_double")) {
+        style.strokeColor = QColor(QStringLiteral("#D94F4F"));
+        style.strokeWidthPt = 1.5;
+        style.startEnding = LineEnding::OpenArrow;
+        style.endEnding = LineEnding::OpenArrow;
+    } else if (id == QStringLiteral("polyline") || id == QStringLiteral("polygon")
+               || id == QStringLiteral("line") || id == QStringLiteral("rectangle")
                || id == QStringLiteral("ellipse")) {
         style.strokeColor = QColor(QStringLiteral("#D94F4F"));
         style.strokeWidthPt = 1.5;
+        if (id == QStringLiteral("polygon"))
+            style.fillColor = QColor(217, 79, 79, 40);
     } else if (id == QStringLiteral("pencil")) {
         style.strokeColor = QColor(QStringLiteral("#344054"));
         style.strokeWidthPt = 1.5;
@@ -54,6 +70,14 @@ AnnotationStyle styleFor(const QString &id)
     return style;
 }
 
+QStringList defaultsForQuickColors()
+{
+    return {QStringLiteral("#D94F4F"), QStringLiteral("#B46ABF"),
+            QStringLiteral("#5965BB"), QStringLiteral("#477EB8"),
+            QStringLiteral("#6AAA65"), QStringLiteral("#FFE066"),
+            QStringLiteral("#252525")};
+}
+
 QJsonObject styleToJson(const AnnotationStyle &style)
 {
     QJsonObject object;
@@ -65,6 +89,10 @@ QJsonObject styleToJson(const AnnotationStyle &style)
     object.insert(QStringLiteral("blend_mode"), blendModeName(style.blend));
     object.insert(QStringLiteral("line_style"), lineStyleName(style.lineStyle));
     object.insert(QStringLiteral("stroke_enabled"), style.strokeEnabled);
+    if (style.startEnding != LineEnding::None)
+        object.insert(QStringLiteral("start_ending"), lineEndingName(style.startEnding));
+    if (style.endEnding != LineEnding::None)
+        object.insert(QStringLiteral("end_ending"), lineEndingName(style.endEnding));
     return object;
 }
 
@@ -87,6 +115,12 @@ bool styleFromJson(const QJsonObject &object, AnnotationStyle *style)
     if (lineStyleFromString(object.value(QStringLiteral("line_style")).toString(), &lineStyle))
         result.lineStyle = lineStyle;
     result.strokeEnabled = object.value(QStringLiteral("stroke_enabled")).toBool(true);
+    LineEnding start = LineEnding::None;
+    if (lineEndingFromString(object.value(QStringLiteral("start_ending")).toString(), &start))
+        result.startEnding = start;
+    LineEnding end = LineEnding::None;
+    if (lineEndingFromString(object.value(QStringLiteral("end_ending")).toString(), &end))
+        result.endEnding = end;
     *style = result;
     return true;
 }
@@ -104,8 +138,11 @@ QStringList ToolPresets::toolIds()
 {
     return {QStringLiteral("select"),        QStringLiteral("text"),
             QStringLiteral("text_highlight"), QStringLiteral("underline"),
-            QStringLiteral("strikeout"),     QStringLiteral("line"),
-            QStringLiteral("rectangle"),     QStringLiteral("ellipse"),
+            QStringLiteral("strikeout"),     QStringLiteral("squiggly"),
+            QStringLiteral("line"),          QStringLiteral("arrow_single"),
+            QStringLiteral("arrow_double"),  QStringLiteral("polyline"),
+            QStringLiteral("polygon"),       QStringLiteral("rectangle"),
+            QStringLiteral("ellipse"),
             QStringLiteral("pencil"),        QStringLiteral("highlighter"),
             QStringLiteral("eraser"),        QStringLiteral("note_point")};
 }
@@ -117,7 +154,12 @@ QString ToolPresets::displayName(const QString &toolId)
     if (toolId == QStringLiteral("text_highlight")) return QStringLiteral("文字高亮");
     if (toolId == QStringLiteral("underline")) return QStringLiteral("下划线");
     if (toolId == QStringLiteral("strikeout")) return QStringLiteral("删除线");
+    if (toolId == QStringLiteral("squiggly")) return QStringLiteral("波浪线");
     if (toolId == QStringLiteral("line")) return QStringLiteral("直线");
+    if (toolId == QStringLiteral("arrow_single")) return QStringLiteral("单向箭头");
+    if (toolId == QStringLiteral("arrow_double")) return QStringLiteral("双向箭头");
+    if (toolId == QStringLiteral("polyline")) return QStringLiteral("折线");
+    if (toolId == QStringLiteral("polygon")) return QStringLiteral("多边形");
     if (toolId == QStringLiteral("rectangle")) return QStringLiteral("矩形");
     if (toolId == QStringLiteral("ellipse")) return QStringLiteral("椭圆");
     if (toolId == QStringLiteral("pencil")) return QStringLiteral("铅笔");
@@ -125,6 +167,17 @@ QString ToolPresets::displayName(const QString &toolId)
     if (toolId == QStringLiteral("eraser")) return QStringLiteral("橡皮");
     if (toolId == QStringLiteral("note_point")) return QStringLiteral("笔记");
     return QStringLiteral("标注");
+}
+
+bool ToolPresets::hasColor(const QString &toolId)
+{
+    return toolId != QStringLiteral("select") && toolId != QStringLiteral("text")
+        && toolId != QStringLiteral("eraser");
+}
+
+QStringList ToolPresets::defaultQuickColors()
+{
+    return defaultsForQuickColors();
 }
 
 bool ToolPresets::isValidToolId(const QString &toolId)
@@ -159,8 +212,37 @@ void ToolPresets::reset(const QString &toolId)
 void ToolPresets::resetAll()
 {
     m_styles.clear();
-    for (const QString &id : toolIds())
+    for (const QString &id : toolIds()) {
         m_styles.insert(id, styleFor(id));
+        m_quickColors.insert(id, defaultsForQuickColors());
+    }
+}
+
+QStringList ToolPresets::quickColors(const QString &toolId) const
+{
+    QStringList colors = m_quickColors.value(toolId);
+    const QStringList defaults = defaultsForQuickColors();
+    while (colors.size() < defaults.size())
+        colors.append(defaults.at(colors.size()));
+    if (colors.size() > defaults.size())
+        colors = colors.mid(0, defaults.size());
+    return colors;
+}
+
+void ToolPresets::setQuickColor(const QString &toolId, int index, const QColor &color)
+{
+    if (!isValidToolId(toolId) || !color.isValid() || index < 0 || index >= 7)
+        return;
+    QStringList colors = quickColors(toolId);
+    colors[index] = color.name(QColor::HexArgb);
+    m_quickColors.insert(toolId, colors);
+}
+
+void ToolPresets::resetQuickColors(const QString &toolId)
+{
+    if (!isValidToolId(toolId))
+        return;
+    m_quickColors.insert(toolId, defaultsForQuickColors());
 }
 
 QString ToolPresets::filePath()
@@ -196,6 +278,19 @@ bool ToolPresets::load(QString *warningMessage)
         if (styleFromJson(it.value().toObject(), &style))
             m_styles.insert(it.key(), style);
     }
+    const QJsonObject quick = object.value(QStringLiteral("quick_colors")).toObject();
+    for (auto it = quick.begin(); it != quick.end(); ++it) {
+        if (!isValidToolId(it.key()) || !it.value().isArray())
+            continue;
+        QStringList colors = defaultsForQuickColors();
+        const QJsonArray array = it.value().toArray();
+        for (int i = 0; i < colors.size() && i < array.size(); ++i) {
+            const QColor color(array.at(i).toString());
+            if (color.isValid())
+                colors[i] = color.name(QColor::HexArgb);
+        }
+        m_quickColors.insert(it.key(), colors);
+    }
     return true;
 }
 
@@ -209,6 +304,14 @@ bool ToolPresets::save(QString *errorMessage) const
     root.insert(QStringLiteral("schema_version"), 1);
     root.insert(QStringLiteral("eraser_radius"), m_eraserRadius);
     root.insert(QStringLiteral("presets"), presets);
+    QJsonObject quick;
+    for (auto it = m_quickColors.begin(); it != m_quickColors.end(); ++it) {
+        QJsonArray colors;
+        for (const QString &color : it.value())
+            colors.append(color);
+        quick.insert(it.key(), colors);
+    }
+    root.insert(QStringLiteral("quick_colors"), quick);
     const QString path = filePath();
     if (!ensureDirectory(QFileInfo(path).absolutePath(), errorMessage))
         return false;

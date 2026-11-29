@@ -146,6 +146,61 @@ int main(int argc, char **argv)
                       || shiftPath->path.first() != shiftPath->path.last(),
                   "shift pencil preserves start/end vertices");
         view->undoStack()->undo();
+
+        // Phase 4 drawing tools: polyline vertices and two-ended arrows.
+        const int beforePolyline = view->annotations()->count();
+        view->setTool(pano::PdfView::Tool::Polyline);
+        const QPoint pl1 = viewPosition(view, 0, QPointF(300, 500));
+        const QPoint pl2 = viewPosition(view, 0, QPointF(380, 540));
+        const QPoint pl3 = viewPosition(view, 0, QPointF(460, 500));
+        sendMouse(view->viewport(), QEvent::MouseButtonPress, pl1, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(view->viewport(), QEvent::MouseButtonRelease, pl1, Qt::LeftButton, Qt::NoButton);
+        sendMouse(view->viewport(), QEvent::MouseButtonPress, pl2, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(view->viewport(), QEvent::MouseButtonRelease, pl2, Qt::LeftButton, Qt::NoButton);
+        sendMouse(view->viewport(), QEvent::MouseButtonPress, pl3, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(view->viewport(), QEvent::MouseButtonRelease, pl3, Qt::LeftButton, Qt::NoButton);
+        sendMouse(view->viewport(), QEvent::MouseButtonDblClick, pl3, Qt::LeftButton, Qt::LeftButton);
+        waitFor(100);
+        const pano::Annotation *polyline = nullptr;
+        for (const pano::Annotation &annotation : view->annotations()->annotations()) {
+            if (annotation.type == pano::AnnotationType::Polyline)
+                polyline = &annotation;
+        }
+        check(view->annotations()->count() == beforePolyline + 1 && polyline,
+              "polyline creates one annotation");
+        check(polyline && polyline->path.size() == 3, "polyline keeps three vertices");
+        view->setTool(pano::PdfView::Tool::ArrowDouble);
+        const int beforeArrow = view->annotations()->count();
+        const QPoint arrowStart = viewPosition(view, 0, QPointF(300, 600));
+        const QPoint arrowEnd = viewPosition(view, 0, QPointF(460, 620));
+        sendMouse(view->viewport(), QEvent::MouseButtonPress, arrowStart,
+                  Qt::LeftButton, Qt::LeftButton);
+        sendMouse(view->viewport(), QEvent::MouseMove, arrowEnd,
+                  Qt::NoButton, Qt::LeftButton);
+        sendMouse(view->viewport(), QEvent::MouseButtonRelease, arrowEnd,
+                  Qt::LeftButton, Qt::NoButton);
+        waitFor(80);
+        const pano::Annotation *arrow = nullptr;
+        for (const pano::Annotation &annotation : view->annotations()->annotations()) {
+            if (annotation.type == pano::AnnotationType::Line
+                && annotation.style.startEnding != pano::LineEnding::None)
+                arrow = &annotation;
+        }
+        check(view->annotations()->count() == beforeArrow + 1 && arrow,
+              "double arrow creates one line");
+        check(arrow && arrow->style.startEnding == pano::LineEnding::OpenArrow
+                  && arrow->style.endEnding == pano::LineEnding::OpenArrow,
+              "double arrow saves both endings");
+        if (arrow) {
+            view->setTool(pano::PdfView::Tool::Select);
+            view->selectAnnotation(arrow->id);
+            if (auto *rightTabs = window->findChild<QTabWidget *>(QStringLiteral("readerRightTabs")))
+                rightTabs->setCurrentIndex(2);
+            waitFor(120);
+            window->grab().save(QStringLiteral("build/probe/phase4-format.png"));
+        }
+        view->undoStack()->undo();
+        view->undoStack()->undo();
         view->setTool(pano::PdfView::Tool::Select);
 
         check(view->layoutMode() == pano::PageLayoutMode::ContinuousSingle,

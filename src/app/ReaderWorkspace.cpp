@@ -371,6 +371,10 @@ void ReaderWorkspace::buildFloatingToolBars()
                [this] { applyTextFloatingAction(1); });
     makeButton(m_textFloat, tr("删除线"), tr("用当前删除线预设创建标注"),
                [this] { applyTextFloatingAction(2); });
+    makeButton(m_textFloat, tr("波浪线"), tr("用当前波浪线预设创建标注"),
+               [this] { applyTextFloatingAction(4); });
+    makeButton(m_textFloat, tr("笔记"), tr("为选中文字创建标注并添加笔记"),
+               [this] { applyTextFloatingAction(5); });
     makeButton(m_textFloat, tr("复制"), tr("复制选中的原文"),
                [this] { applyTextFloatingAction(3); });
     auto *textExcerpt = new QToolButton(m_textFloat);
@@ -632,12 +636,15 @@ void ReaderWorkspace::applyTextFloatingAction(int action)
     } else if (action == 2) {
         type = AnnotationType::StrikeOut;
         preset = QStringLiteral("strikeout");
+    } else if (action == 4 || action == 5) {
+        type = AnnotationType::Squiggly;
+        preset = QStringLiteral("squiggly");
     }
     const AnnotationStyle style = m_session->toolPresets()->style(preset);
     const QString id = m_view->createTextAnnotationFromSelection(type, style);
     if (id.isEmpty())
         return;
-    if (action == 4)
+    if (action == 5)
         onNoteRequested(id);
     else
         showStatus(tr("已在选中文字上创建标注"));
@@ -840,9 +847,23 @@ QToolBar *ReaderWorkspace::buildPrimaryToolBar()
     connect(m_firstPageAloneCheck, &QCheckBox::toggled, this,
             &ReaderWorkspace::onFirstPageAloneChanged);
     bar->addWidget(m_firstPageAloneCheck);
-    auto *rotate = bar->addAction(IconManager::instance()->icon(QStringLiteral("rotate-cw")),
-                                  tr("旋转"));
-    connect(rotate, &QAction::triggered, this, [this] { m_view->rotateBy(90); });
+    auto *rotateButton = new QToolButton(bar);
+    rotateButton->setObjectName(QStringLiteral("readerRotateButton"));
+    rotateButton->setIcon(IconManager::instance()->icon(QStringLiteral("rotate-cw")));
+    rotateButton->setToolTip(tr("顺时针旋转 90° (Ctrl+R)"));
+    rotateButton->setPopupMode(QToolButton::MenuButtonPopup);
+    auto *rotateMenu = new QMenu(rotateButton);
+    QAction *cw = rotateMenu->addAction(tr("顺时针旋转 90°"));
+    QAction *ccw = rotateMenu->addAction(tr("逆时针旋转 90°"));
+    QAction *half = rotateMenu->addAction(tr("旋转 180°"));
+    QAction *reset = rotateMenu->addAction(tr("恢复原始方向"));
+    connect(cw, &QAction::triggered, this, [this] { m_view->rotateBy(90); });
+    connect(ccw, &QAction::triggered, this, [this] { m_view->rotateBy(-90); });
+    connect(half, &QAction::triggered, this, [this] { m_view->rotateBy(180); });
+    connect(reset, &QAction::triggered, this, [this] { m_view->setRotation(0); });
+    rotateButton->setMenu(rotateMenu);
+    connect(rotateButton, &QToolButton::clicked, this, [this] { m_view->rotateBy(90); });
+    bar->addWidget(rotateButton);
     bar->addSeparator();
 
     auto *group = new QActionGroup(this);
@@ -867,8 +888,13 @@ QToolBar *ReaderWorkspace::buildPrimaryToolBar()
     addTool(PdfView::Tool::Highlight, QStringLiteral("highlighter"), tr("文本高亮"));
     addTool(PdfView::Tool::Underline, QStringLiteral("underline"), tr("下划线"));
     addTool(PdfView::Tool::StrikeOut, QStringLiteral("strikethrough"), tr("删除线"));
+    addTool(PdfView::Tool::Squiggly, QStringLiteral("pen-line"), tr("波浪线"));
     bar->addSeparator();
     addTool(PdfView::Tool::Line, QStringLiteral("minus"), tr("直线"));
+    addTool(PdfView::Tool::ArrowSingle, QStringLiteral("chevron-right"), tr("单向箭头"));
+    addTool(PdfView::Tool::ArrowDouble, QStringLiteral("more-horizontal"), tr("双向箭头"));
+    addTool(PdfView::Tool::Polyline, QStringLiteral("list-tree"), tr("折线"));
+    addTool(PdfView::Tool::Polygon, QStringLiteral("square"), tr("多边形"));
     addTool(PdfView::Tool::Rectangle, QStringLiteral("square"), tr("矩形"));
     addTool(PdfView::Tool::Ellipse, QStringLiteral("circle"), tr("椭圆"));
     bar->addSeparator();
@@ -877,6 +903,17 @@ QToolBar *ReaderWorkspace::buildPrimaryToolBar()
     addTool(PdfView::Tool::Eraser, QStringLiteral("eraser"), tr("对象橡皮"));
     bar->addSeparator();
     addTool(PdfView::Tool::Note, QStringLiteral("sticky-note"), tr("附着笔记"));
+    for (auto it = m_toolActions.constBegin(); it != m_toolActions.constEnd(); ++it) {
+        auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(it.key()));
+        if (!button)
+            continue;
+        button->setContextMenuPolicy(Qt::CustomContextMenu);
+        const PdfView::Tool tool = it.value();
+        connect(button, &QWidget::customContextMenuRequested, this,
+                [this, tool, button](const QPoint &pos) {
+                    openQuickColorMenu(tool, button->mapToGlobal(pos));
+                });
+    }
 
     m_captureAction = bar->addAction(IconManager::instance()->icon(QStringLiteral("scan")),
                                      tr("区域摘录"));
@@ -1187,6 +1224,7 @@ QWidget *ReaderWorkspace::buildLeftDock()
 QWidget *ReaderWorkspace::buildRightDock()
 {
     m_rightTabs = new QTabWidget(this);
+    m_rightTabs->setObjectName(QStringLiteral("readerRightTabs"));
     m_rightTabs->setDocumentMode(true);
     m_rightTabs->addTab(buildAnnotationTab(),
                         IconManager::instance()->icon(QStringLiteral("list")), tr("标注"));
@@ -1198,7 +1236,7 @@ QWidget *ReaderWorkspace::buildRightDock()
     detailScroll->setFrameShape(QFrame::NoFrame);
     detailScroll->setWidget(buildDetailPane());
     m_rightTabs->addTab(detailScroll,
-                        IconManager::instance()->icon(QStringLiteral("info")), tr("详情"));
+                        IconManager::instance()->icon(QStringLiteral("settings")), tr("格式"));
     m_rightTabs->setMinimumWidth(260);
     return m_rightTabs;
 }
@@ -1216,7 +1254,12 @@ QWidget *ReaderWorkspace::buildAnnotationTab()
     m_annotationFilter->addItem(tr("文本高亮"), QStringLiteral("text_highlight"));
     m_annotationFilter->addItem(tr("下划线"), QStringLiteral("underline"));
     m_annotationFilter->addItem(tr("删除线"), QStringLiteral("strikeout"));
+    m_annotationFilter->addItem(tr("波浪线"), QStringLiteral("squiggly"));
     m_annotationFilter->addItem(tr("直线"), QStringLiteral("line"));
+    m_annotationFilter->addItem(tr("单向箭头"), QStringLiteral("line"));
+    m_annotationFilter->addItem(tr("双向箭头"), QStringLiteral("line"));
+    m_annotationFilter->addItem(tr("折线"), QStringLiteral("polyline"));
+    m_annotationFilter->addItem(tr("多边形"), QStringLiteral("polygon"));
     m_annotationFilter->addItem(tr("矩形"), QStringLiteral("rectangle"));
     m_annotationFilter->addItem(tr("椭圆"), QStringLiteral("ellipse"));
     m_annotationFilter->addItem(tr("铅笔"), QStringLiteral("pencil"));
@@ -1612,34 +1655,133 @@ QWidget *ReaderWorkspace::buildDetailPane()
     layout->setContentsMargins(12, 10, 12, 10);
     layout->setSpacing(8);
 
-    m_detailTitle = new QLabel(tr("未选择对象"), page);
+    m_detailTitle = new QLabel(tr("选择一个标注以调整格式"), page);
     m_detailTitle->setWordWrap(true);
     QFont titleFont = m_detailTitle->font();
     titleFont.setBold(true);
     titleFont.setPointSizeF(titleFont.pointSizeF() + 1.0);
     m_detailTitle->setFont(titleFont);
     layout->addWidget(m_detailTitle);
-
     m_detailMeta = new QLabel(page);
     m_detailMeta->setWordWrap(true);
     layout->addWidget(m_detailMeta);
 
-    m_detailFields = new QWidget(page);
-    auto *form = new QFormLayout(m_detailFields);
-    form->setContentsMargins(0, 0, 0, 0);
-    m_detailGeometry = new QLabel(m_detailFields);
-    m_detailGeometry->setWordWrap(true);
-    form->addRow(tr("几何"), m_detailGeometry);
-    layout->addWidget(m_detailFields);
-
-    m_detailPlaceholder = new QLabel(tr("在页面或左侧标注列表中选择一个对象，"
-                                       "这里显示类型、页码、时间与几何信息；"
-                                       "样式请使用上方属性栏修改。"),
-                                     page);
+    m_detailPlaceholder = new QLabel(tr("选择一个标注以调整格式"), page);
     m_detailPlaceholder->setWordWrap(true);
     m_detailPlaceholder->setEnabled(false);
     layout->addWidget(m_detailPlaceholder);
+
+    m_detailFields = new QWidget(page);
+    auto *form = new QFormLayout(m_detailFields);
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setRowWrapPolicy(QFormLayout::WrapAllRows);
+
+    m_formatColorButton = new QPushButton(tr("选择颜色…"), m_detailFields);
+    m_formatColorButton->setMaximumWidth(230);
+    form->addRow(tr("颜色"), m_formatColorButton);
+    m_formatWidthSpin = new QDoubleSpinBox(m_detailFields);
+    m_formatWidthSpin->setRange(1, 80);
+    m_formatWidthSpin->setDecimals(1);
+    m_formatWidthSpin->setSuffix(tr(" pt"));
+    m_formatWidthSpin->setMaximumWidth(230);
+    m_formatWidthSpin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    form->addRow(tr("线宽"), m_formatWidthSpin);
+    m_formatLineStyle = new QComboBox(m_detailFields);
+    m_formatLineStyle->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_formatLineStyle->setMinimumContentsLength(8);
+    m_formatLineStyle->setMaximumWidth(230);
+    m_formatLineStyle->addItem(tr("实线"), int(LineStyle::Solid));
+    m_formatLineStyle->addItem(tr("虚线"), int(LineStyle::Dash));
+    m_formatLineStyle->addItem(tr("点线"), int(LineStyle::Dot));
+    m_formatLineStyle->addItem(tr("点划线"), int(LineStyle::DashDot));
+    m_formatLineStyle->addItem(tr("双点划线"), int(LineStyle::DashDotDot));
+    form->addRow(tr("线型"), m_formatLineStyle);
+    m_formatStrokeCheck = new QCheckBox(tr("显示描边"), m_detailFields);
+    form->addRow(QString(), m_formatStrokeCheck);
+    m_formatFillCheck = new QCheckBox(tr("填充"), m_detailFields);
+    m_formatFillButton = new QPushButton(tr("填充颜色…"), m_detailFields);
+    m_formatFillButton->setMaximumWidth(230);
+    auto *fillRow = new QWidget(m_detailFields);
+    auto *fillLayout = new QHBoxLayout(fillRow);
+    fillLayout->setContentsMargins(0, 0, 0, 0);
+    fillLayout->addWidget(m_formatFillCheck);
+    fillLayout->addWidget(m_formatFillButton, 1);
+    form->addRow(tr("填充"), fillRow);
+    m_formatStartEnding = new QComboBox(m_detailFields);
+    m_formatEndEnding = new QComboBox(m_detailFields);
+    for (QComboBox *combo : {m_formatStartEnding, m_formatEndEnding}) {
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        combo->setMinimumContentsLength(8);
+        combo->setMaximumWidth(230);
+        combo->addItem(tr("无"), int(LineEnding::None));
+        combo->addItem(tr("开放箭头"), int(LineEnding::OpenArrow));
+        combo->addItem(tr("实心箭头"), int(LineEnding::ClosedArrow));
+    }
+    form->addRow(tr("起点"), m_formatStartEnding);
+    form->addRow(tr("终点"), m_formatEndEnding);
+    m_formatOpacity = new QSlider(Qt::Horizontal, m_detailFields);
+    m_formatOpacity->setRange(5, 100);
+    m_formatOpacityValue = new QLabel(m_detailFields);
+    auto *opacityRow = new QWidget(m_detailFields);
+    auto *opacityLayout = new QHBoxLayout(opacityRow);
+    opacityLayout->setContentsMargins(0, 0, 0, 0);
+    opacityLayout->addWidget(m_formatOpacity, 1);
+    opacityLayout->addWidget(m_formatOpacityValue);
+    form->addRow(tr("不透明度"), opacityRow);
+    layout->addWidget(m_detailFields);
+    m_formatHint = new QLabel(tr("修改只作用于当前选中标注，不改变工具默认样式。"), page);
+    m_formatHint->setWordWrap(true);
+    m_formatHint->setEnabled(false);
+    layout->addWidget(m_formatHint);
     layout->addStretch(1);
+
+    connect(m_formatColorButton, &QPushButton::clicked, this, [this] {
+        const Annotation *annotation = currentAnnotation();
+        if (!annotation || !m_view)
+            return;
+        const QColor color = QColorDialog::getColor(annotation->style.strokeColor, this,
+                                                    tr("标注颜色"),
+                                                    QColorDialog::ShowAlphaChannel);
+        if (!color.isValid())
+            return;
+        m_formatColorButton->setProperty("panoFormatColor", color);
+        updateColorButton(m_formatColorButton, color);
+        applyFormatPanel();
+    });
+    connect(m_formatFillButton, &QPushButton::clicked, this, [this] {
+        const Annotation *annotation = currentAnnotation();
+        if (!annotation || !m_view)
+            return;
+        const QColor color = QColorDialog::getColor(annotation->style.fillColor.isValid()
+                                                        ? annotation->style.fillColor
+                                                        : annotation->style.strokeColor,
+                                                    this, tr("填充颜色"),
+                                                    QColorDialog::ShowAlphaChannel);
+        if (!color.isValid())
+            return;
+        m_formatFillButton->setProperty("panoFormatFill", color);
+        updateColorButton(m_formatFillButton, color);
+        m_formatFillCheck->setChecked(true);
+        applyFormatPanel();
+    });
+    auto commitWidth = [this] { applyFormatPanel(); };
+    connect(m_formatWidthSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+            [this, commitWidth](double) { if (!m_syncingFormat) commitWidth(); });
+    connect(m_formatLineStyle, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { applyFormatPanel(); });
+    connect(m_formatStartEnding, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { applyFormatPanel(); });
+    connect(m_formatEndEnding, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { applyFormatPanel(); });
+    connect(m_formatStrokeCheck, &QCheckBox::toggled, this, [this](bool) { applyFormatPanel(); });
+    connect(m_formatFillCheck, &QCheckBox::toggled, this, [this](bool) { applyFormatPanel(); });
+    connect(m_formatOpacity, &QSlider::valueChanged, this, [this](int value) {
+        if (m_formatOpacityValue)
+            m_formatOpacityValue->setText(QStringLiteral("%1%").arg(value));
+        if (!m_syncingFormat)
+            applyFormatPanel();
+    });
     return page;
 }
 
@@ -2073,19 +2215,78 @@ void ReaderWorkspace::updateDetailPanel()
     if (!m_detailTitle)
         return;
     if (!has) {
-        m_detailTitle->setText(tr("未选择对象"));
+        m_detailTitle->setText(tr("选择一个标注以调整格式"));
         m_detailMeta->clear();
         return;
     }
-    const Note *note = m_session ? m_session->noteForAnnotation(annotation->id) : nullptr;
-    m_detailTitle->setText(note ? note->displayTitle()
-                                : annotationTypeDisplayName(annotation->type));
-    m_detailMeta->setText(tr("%1 · 第 %2 页\n创建：%3\n修改：%4")
-                              .arg(annotationTypeDisplayName(annotation->type))
-                              .arg(annotation->pageIndex + 1)
-                              .arg(annotation->createdAt)
-                              .arg(annotation->modifiedAt));
-    m_detailGeometry->setText(geometryText(*annotation));
+    m_detailTitle->setText(tr("%1 · 第 %2 页")
+                               .arg(annotationTypeDisplayName(annotation->type))
+                               .arg(annotation->pageIndex + 1));
+    m_detailMeta->setText(m_session && m_session->hasLinkedNote(annotation->id)
+                              ? tr("已关联笔记；修改仅影响当前标注。")
+                              : tr("修改仅影响当前标注，不改变工具默认样式。"));
+
+    const AnnotationStyle &style = annotation->style;
+    m_syncingFormat = true;
+    updateColorButton(m_formatColorButton, style.strokeColor);
+    m_formatColorButton->setProperty("panoFormatColor", style.strokeColor);
+    m_formatWidthSpin->setValue(style.strokeWidthPt);
+    m_formatLineStyle->setCurrentIndex(qMax(0, m_formatLineStyle->findData(int(style.lineStyle))));
+    m_formatStartEnding->setCurrentIndex(qMax(0, m_formatStartEnding->findData(int(style.startEnding))));
+    m_formatEndEnding->setCurrentIndex(qMax(0, m_formatEndEnding->findData(int(style.endEnding))));
+    m_formatStrokeCheck->setChecked(style.strokeEnabled);
+    m_formatFillCheck->setChecked(style.hasFill());
+    updateColorButton(m_formatFillButton,
+                      style.hasFill() ? style.fillColor : safeColor(style.strokeColor, QColor(0x47, 0x7E, 0xB8)));
+    m_formatFillButton->setProperty("panoFormatFill",
+                                    style.hasFill() ? style.fillColor : style.strokeColor);
+    m_formatOpacity->setValue(qBound(5, qRound(style.opacity * 100.0), 100));
+    m_formatOpacityValue->setText(QStringLiteral("%1%").arg(m_formatOpacity->value()));
+
+    const bool lineLike = annotation->type == AnnotationType::Line
+        || annotation->type == AnnotationType::Polyline;
+    const bool fillable = annotation->type == AnnotationType::Rectangle
+        || annotation->type == AnnotationType::Ellipse
+        || annotation->type == AnnotationType::Polygon;
+    const bool textMark = annotation->isTextType();
+    m_formatLineStyle->setEnabled(!textMark || annotation->type == AnnotationType::Squiggly);
+    m_formatWidthSpin->setEnabled(!textMark || annotation->type == AnnotationType::Squiggly);
+    m_formatStrokeCheck->setEnabled(fillable);
+    m_formatFillCheck->setEnabled(fillable);
+    m_formatFillButton->setEnabled(fillable);
+    m_formatStartEnding->setEnabled(lineLike);
+    m_formatEndEnding->setEnabled(lineLike);
+    m_formatStartEnding->setVisible(lineLike);
+    m_formatEndEnding->setVisible(lineLike);
+    m_formatOpacity->setEnabled(true);
+    m_syncingFormat = false;
+}
+
+void ReaderWorkspace::applyFormatPanel()
+{
+    if (m_syncingFormat || !m_view)
+        return;
+    const Annotation *annotation = currentAnnotation();
+    if (!annotation)
+        return;
+    AnnotationStyle style = annotation->style;
+    const QColor color = m_formatColorButton->property("panoFormatColor").value<QColor>();
+    if (color.isValid())
+        style.strokeColor = color;
+    style.strokeWidthPt = qBound(0.25, m_formatWidthSpin->value(), 80.0);
+    style.lineStyle = static_cast<LineStyle>(m_formatLineStyle->currentData().toInt());
+    style.strokeEnabled = m_formatStrokeCheck->isChecked();
+    if (m_formatFillCheck->isChecked()) {
+        const QColor fill = m_formatFillButton->property("panoFormatFill").value<QColor>();
+        if (fill.isValid())
+            style.fillColor = fill;
+    } else {
+        style.fillColor = QColor();
+    }
+    style.startEnding = static_cast<LineEnding>(m_formatStartEnding->currentData().toInt());
+    style.endEnding = static_cast<LineEnding>(m_formatEndEnding->currentData().toInt());
+    style.opacity = qBound(0.05, m_formatOpacity->value() / 100.0, 1.0);
+    m_view->applyStyleToAnnotation(annotation->id, style);
 }
 
 void ReaderWorkspace::updateNotePanel()
@@ -3000,6 +3201,66 @@ void ReaderWorkspace::updateToolActions()
     m_syncingTool = false;
 }
 
+void ReaderWorkspace::openQuickColorMenu(PdfView::Tool tool, const QPoint &globalPos)
+{
+    if (!m_session || !m_session->toolPresets())
+        return;
+    const QString id = presetIdFor(tool);
+    if (id.isEmpty() || !ToolPresets::hasColor(id))
+        return;
+    ToolPresets *presets = m_session->toolPresets();
+    QMenu menu(this);
+    menu.setToolTipsVisible(true);
+    const QStringList colors = presets->quickColors(id);
+    for (int i = 0; i < colors.size(); ++i) {
+        const QColor color(colors.at(i));
+        QPixmap swatch(18, 18);
+        swatch.fill(color);
+        QAction *action = menu.addAction(QIcon(swatch), QString());
+        action->setToolTip(color.name(QColor::HexArgb));
+        connect(action, &QAction::triggered, this, [this, tool, id, color] {
+            ToolPresets *store = m_session ? m_session->toolPresets() : nullptr;
+            if (!store)
+                return;
+            AnnotationStyle style = store->style(id);
+            style.strokeColor = color;
+            store->setStyle(id, style);
+            QString error;
+            if (!store->save(&error) && !error.isEmpty())
+                showStatus(error);
+            m_view->setTool(tool);
+            m_view->setDefaultStyle(style);
+            updateStylePanel();
+            updateContextToolBar();
+        });
+    }
+    menu.addSeparator();
+    QAction *edit = menu.addAction(tr("编辑快捷颜色…"));
+    connect(edit, &QAction::triggered, this, [this, tool, id] {
+        ToolPresets *store = m_session ? m_session->toolPresets() : nullptr;
+        if (!store)
+            return;
+        QStringList colors = store->quickColors(id);
+        bool ok = false;
+        const QString choice = QInputDialog::getItem(this, tr("编辑快捷颜色"),
+                                                     tr("选择要修改的槽"),
+                                                     colors, 0, false, &ok);
+        if (!ok)
+            return;
+        const int index = colors.indexOf(choice);
+        const QColor picked = QColorDialog::getColor(QColor(choice), this,
+                                                     tr("快捷颜色"),
+                                                     QColorDialog::ShowAlphaChannel);
+        if (!picked.isValid() || index < 0)
+            return;
+        store->setQuickColor(id, index, picked);
+        QString error;
+        if (!store->save(&error) && !error.isEmpty())
+            showStatus(error);
+    });
+    menu.exec(globalPos);
+}
+
 QString ReaderWorkspace::presetIdFor(PdfView::Tool tool) const
 {
     switch (tool) {
@@ -3015,8 +3276,18 @@ QString ReaderWorkspace::presetIdFor(PdfView::Tool tool) const
         return QStringLiteral("underline");
     case PdfView::Tool::StrikeOut:
         return QStringLiteral("strikeout");
+    case PdfView::Tool::Squiggly:
+        return QStringLiteral("squiggly");
     case PdfView::Tool::Line:
         return QStringLiteral("line");
+    case PdfView::Tool::ArrowSingle:
+        return QStringLiteral("arrow_single");
+    case PdfView::Tool::ArrowDouble:
+        return QStringLiteral("arrow_double");
+    case PdfView::Tool::Polyline:
+        return QStringLiteral("polyline");
+    case PdfView::Tool::Polygon:
+        return QStringLiteral("polygon");
     case PdfView::Tool::Rectangle:
         return QStringLiteral("rectangle");
     case PdfView::Tool::Ellipse:
@@ -3287,8 +3558,10 @@ void ReaderWorkspace::updateContextToolBar()
         opacity = true;
         blend = true;
     } else if (tool == PdfView::Tool::Underline || tool == PdfView::Tool::StrikeOut
+               || tool == PdfView::Tool::Squiggly
                || (objectMode && (annotation->type == AnnotationType::Underline
-                                  || annotation->type == AnnotationType::StrikeOut))) {
+                                  || annotation->type == AnnotationType::StrikeOut
+                                  || annotation->type == AnnotationType::Squiggly))) {
         hint = PdfView::toolDisplayName(tool);
         color = true;
         width = true;
@@ -3301,8 +3574,10 @@ void ReaderWorkspace::updateContextToolBar()
         opacity = true;
         blend = true;
     } else if (tool == PdfView::Tool::Rectangle || tool == PdfView::Tool::Ellipse
+               || tool == PdfView::Tool::Polygon
                || (objectMode && (annotation->type == AnnotationType::Rectangle
-                                  || annotation->type == AnnotationType::Ellipse))) {
+                                  || annotation->type == AnnotationType::Ellipse
+                                  || annotation->type == AnnotationType::Polygon))) {
         hint = objectMode ? tr("编辑选中形状") : tr("拖动绘制形状");
         color = true;
         fill = true;
@@ -3311,7 +3586,10 @@ void ReaderWorkspace::updateContextToolBar()
         opacity = true;
         blend = true;
     } else if (tool == PdfView::Tool::Line
-               || (objectMode && annotation->type == AnnotationType::Line)) {
+               || tool == PdfView::Tool::ArrowSingle || tool == PdfView::Tool::ArrowDouble
+               || tool == PdfView::Tool::Polyline
+               || (objectMode && (annotation->type == AnnotationType::Line
+                                  || annotation->type == AnnotationType::Polyline))) {
         hint = objectMode ? tr("编辑选中直线") : tr("拖动绘制直线");
         color = true;
         width = true;

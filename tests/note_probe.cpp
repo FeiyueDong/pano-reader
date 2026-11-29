@@ -614,6 +614,35 @@ int main(int argc, char **argv)
               "json export format");
         check(exportError.isEmpty(), "json export no error");
     }
+    // New Phase 4 annotation types upgrade the file to schema 3 on save.
+    {
+        pano::Annotation squiggly;
+        squiggly.id = pano::newAnnotationId();
+        squiggly.pageIndex = 0;
+        squiggly.type = pano::AnnotationType::Squiggly;
+        squiggly.polygons = {QPolygonF(QRectF(100, 100, 120, 14))};
+        squiggly.rect = QRectF(100, 100, 120, 14);
+        squiggly.text = QStringLiteral("squiggly test");
+        squiggly.style.strokeColor = QColor(QStringLiteral("#d94f4f"));
+        view->annotations()->insertAt(view->annotations()->count(), squiggly);
+        check(session.saveNow(&error), "save schema 3 annotation");
+        QFile schemaFile(annotationsPath);
+        check(schemaFile.open(QIODevice::ReadOnly), "read schema 3 file");
+        const QJsonObject schemaRoot = QJsonDocument::fromJson(schemaFile.readAll()).object();
+        check(schemaRoot.value(QStringLiteral("schema_version")).toInt() == 3,
+              "new annotation upgrades schema to 3");
+        const QJsonArray savedAnnotations =
+            schemaRoot.value(QStringLiteral("annotations")).toArray();
+        bool foundSquiggly = false;
+        for (const QJsonValue &value : savedAnnotations) {
+            if (value.toObject().value(QStringLiteral("type")).toString()
+                == QStringLiteral("squiggly")) {
+                foundSquiggly = true;
+            }
+        }
+        check(foundSquiggly, "squiggly annotation persisted with schema 3 type");
+    }
+
     workspace->close();
     waitFor(100);
     session.flush();

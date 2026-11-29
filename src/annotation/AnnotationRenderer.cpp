@@ -6,6 +6,7 @@
 #include <QLineF>
 #include <QPainterPathStroker>
 #include <QtMath>
+#include <numbers>
 
 namespace pano {
 namespace AnnotationRenderer {
@@ -26,7 +27,8 @@ QVector<QPolygonF> effectivePolygons(const Annotation &annotation)
 {
     if (annotation.type == AnnotationType::Highlight
         || annotation.type == AnnotationType::Underline
-        || annotation.type == AnnotationType::StrikeOut) {
+        || annotation.type == AnnotationType::StrikeOut
+        || annotation.type == AnnotationType::Squiggly) {
         return TextSelectionGeometry::normalize(annotation.polygons);
     }
     return annotation.polygons;
@@ -122,6 +124,14 @@ QPainterPath geometryPath(const Annotation &annotation)
     switch (annotation.type) {
     case AnnotationType::Line:
         return pathFromPoints({annotation.p1, annotation.p2});
+    case AnnotationType::Polyline:
+        return pathFromPoints(annotation.path);
+    case AnnotationType::Polygon: {
+        QPainterPath path = pathFromPoints(annotation.path);
+        if (annotation.path.size() >= 2)
+            path.closeSubpath();
+        return path;
+    }
     case AnnotationType::Pencil:
     case AnnotationType::Highlighter:
         return pathFromPoints(annotation.path);
@@ -138,6 +148,7 @@ QPainterPath geometryPath(const Annotation &annotation)
     case AnnotationType::Highlight:
     case AnnotationType::Underline:
     case AnnotationType::StrikeOut:
+    case AnnotationType::Squiggly:
         return polygonPath(annotation);
     case AnnotationType::NotePoint:
         return QPainterPath();
@@ -161,6 +172,15 @@ QPainterPath hitPath(const Annotation &annotation, qreal tolerancePt)
     }
     case AnnotationType::Line:
         return strokedPath(geometryPath(annotation), strokeWidth + tolerance * 2.0);
+    case AnnotationType::Polyline:
+        return strokedPath(geometryPath(annotation), strokeWidth + tolerance * 2.0);
+    case AnnotationType::Polygon: {
+        QPainterPath path = geometryPath(annotation);
+        QPainterPath result = strokedPath(path, strokeWidth + tolerance * 2.0);
+        if (annotation.style.hasFill())
+            result.addPath(path);
+        return result;
+    }
     case AnnotationType::Pencil:
         return strokedPath(geometryPath(annotation), strokeWidth + tolerance * 2.0);
     case AnnotationType::Highlighter:
@@ -168,7 +188,8 @@ QPainterPath hitPath(const Annotation &annotation, qreal tolerancePt)
                            qMax(strokeWidth, 8.0) + tolerance * 2.0);
     case AnnotationType::Highlight:
     case AnnotationType::Underline:
-    case AnnotationType::StrikeOut: {
+    case AnnotationType::StrikeOut:
+    case AnnotationType::Squiggly: {
         QPainterPath path = polygonPath(annotation);
         QPainterPath result = path;
         for (const QPolygonF &polygon : effectivePolygons(annotation)) {
@@ -195,6 +216,61 @@ bool hitTest(const Annotation &annotation, const QPointF &pagePoint, qreal toler
     if (hit.isEmpty())
         return false;
     return hit.contains(pagePoint);
+}
+
+void paintArrowHead(QPainter &painter, const QPointF &tip, const QPointF &toward,
+                    LineEnding ending, const QPen &pen)
+{
+    if (ending == LineEnding::None || !pen.style())
+        return;
+    QLineF axis(toward, tip);
+    if (axis.length() < 0.01)
+        return;
+    const qreal size = qBound<qreal>(3.0, pen.widthF() * 3.2, 12.0);
+    const qreal angle = std::atan2(-axis.dy(), axis.dx());
+    const QPointF back(tip.x() - std::cos(angle) * size,
+                       tip.y() + std::sin(angle) * size);
+    const qreal spread = size * 0.55;
+    const QPointF left(back.x() - std::sin(angle) * spread,
+                       back.y() - std::cos(angle) * spread);
+    const QPointF right(back.x() + std::sin(angle) * spread,
+                        back.y() + std::cos(angle) * spread);
+    QPolygonF head;
+    head << tip << left << right;
+    if (ending == LineEnding::ClosedArrow) {
+        painter.setPen(QPen(pen.color(), 1.0));
+        painter.setBrush(pen.color());
+        painter.drawPolygon(head);
+    } else {
+        painter.setBrush(Qt::NoBrush);
+        painter.drawLine(tip, left);
+        painter.drawLine(tip, right);
+    }
+}
+
+void paintSquiggly(QPainter &painter, const Annotation &annotation)
+{
+    QPen pen(annotation.style.strokeColor);
+    pen.setWidthF(qMax<qreal>(0.5, annotation.style.strokeWidthPt));
+    pen.setCapStyle(Qt::RoundCap);
+    painter.setPen(pen);
+    painter.setBrush(Qt::NoBrush);
+    for (const QPolygonF &polygon : effectivePolygons(annotation)) {
+        const QRectF box = polygon.boundingRect();
+        if (box.width() < 1.0)
+            continue;
+        const qreal amplitude = qBound<qreal>(0.8, box.height() * 0.10, 2.0);
+        const qreal baseY = box.bottom() - amplitude - 0.5;
+        const qreal wavelength = qMax<qreal>(3.0, box.height() * 0.55);
+        QPainterPath wave;
+        wave.moveTo(box.left(), baseY);
+        for (qreal x = box.left(); x <= box.right(); x += 0.75) {
+            const qreal y = baseY + std::sin((x - box.left()) / wavelength
+                                             * 2.0 * std::numbers::pi) * amplitude;
+            wave.lineTo(x, y);
+        }
+        painter.drawPath(wave);
+    }
 }
 
 void paint(QPainter &painter, const Annotation &annotation, const QTransform &pageToView,
@@ -248,9 +324,36 @@ void paint(QPainter &painter, const Annotation &annotation, const QTransform &pa
         break;
     }
     case AnnotationType::Line:
-        if (annotation.style.strokeEnabled)
+        if (annotation.style.strokeEnabled) {
             painter.drawLine(annotation.p1, annotation.p2);
+            paintArrowHead(painter, annotation.p2, annotation.p1,
+                           annotation.style.endEnding, pen);
+            paintArrowHead(painter, annotation.p1, annotation.p2,
+                           annotation.style.startEnding, pen);
+        }
         break;
+    case AnnotationType::Polyline: {
+        if (annotation.style.strokeEnabled) {
+            painter.drawPath(geometryPath(annotation));
+            if (annotation.path.size() >= 2) {
+                const QPointF &first = annotation.path.first();
+                const QPointF &last = annotation.path.last();
+                paintArrowHead(painter, last, annotation.path.at(annotation.path.size() - 2),
+                               annotation.style.endEnding, pen);
+                paintArrowHead(painter, first, annotation.path.at(1),
+                               annotation.style.startEnding, pen);
+            }
+        }
+        break;
+    }
+    case AnnotationType::Polygon: {
+        QPainterPath path = geometryPath(annotation);
+        if (annotation.style.hasFill())
+            painter.fillPath(path, annotation.style.fillColor);
+        if (annotation.style.strokeEnabled)
+            painter.drawPath(path);
+        break;
+    }
     case AnnotationType::Pencil: {
         if (annotation.path.size() == 1) {
             painter.setBrush(annotation.style.strokeColor);
@@ -267,6 +370,10 @@ void paint(QPainter &painter, const Annotation &annotation, const QTransform &pa
         painter.fillPath(path, annotation.style.strokeColor);
         break;
     }
+    case AnnotationType::Squiggly:
+        if (annotation.style.strokeEnabled)
+            paintSquiggly(painter, annotation);
+        break;
     case AnnotationType::Underline:
     case AnnotationType::StrikeOut: {
         const qreal width = qMax<qreal>(0.25, annotation.style.strokeWidthPt);

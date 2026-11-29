@@ -152,7 +152,7 @@ QVector<BookInfo> LibraryManager::books(bool includeDeleted) const
         QJsonArray annotations;
         QJsonArray notes;
         QJsonArray noteTree;
-        if (m_store->readReadingData(record.directory, record.id, &annotations, &notes, &noteTree, nullptr)) {
+        if (m_store->readReadingData(record.directory, record.id, &annotations, &notes, &noteTree, nullptr, nullptr)) {
             info.annotationCount = annotations.size();
             info.noteCount = notes.size();
         }

@@ -19,11 +19,17 @@ public:
     static QString displayName(const QString &toolId);
     static AnnotationStyle defaultStyle(const QString &toolId);
     static bool isValidToolId(const QString &toolId);
+    static QStringList defaultQuickColors();
+    static bool hasColor(const QString &toolId);
 
     AnnotationStyle style(const QString &toolId) const;
     void setStyle(const QString &toolId, const AnnotationStyle &style);
     void reset(const QString &toolId);
     void resetAll();
+    QStringList quickColors(const QString &toolId) const;
+    void setQuickColor(const QString &toolId, int index, const QColor &color);
+    void resetQuickColors(const QString &toolId);
+
     int eraserRadius() const { return m_eraserRadius; }
     void setEraserRadius(int radius);
 
@@ -33,6 +39,7 @@ public:
 
 private:
     QHash<QString, AnnotationStyle> m_styles;
+    QHash<QString, QStringList> m_quickColors;
     int m_eraserRadius = 12;
 };
 

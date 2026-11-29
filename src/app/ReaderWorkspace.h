@@ -81,6 +81,7 @@ public:
     void exportNoteMarkdown(const QString &noteId, const QString &path, QString *error);
     void exportBookMarkdown(const QString &directory, QString *error);
     void exportBookJson(const QString &path, QString *error);
+    void openNoteReview();
 
 signals:
     void statusMessage(const QString &message);
@@ -100,6 +101,7 @@ private slots:
     void updateStylePanel();
     void updateNotePanel();
     void updateDetailPanel();
+    void applyFormatPanel();
     void finishCapture(const QRect &rect);
     void refreshOutline();
     void refreshThumbnails();
@@ -171,13 +173,13 @@ private:
     void applyToolPreset(PdfView::Tool tool);
     QString presetIdFor(PdfView::Tool tool) const;
     void updateToolActions();
+    void openQuickColorMenu(PdfView::Tool tool, const QPoint &globalPos);
     void updateContextToolBar();
     void updateContextBarHeight();
     void refreshNoteTree();
     void updateNotePreview();
     void openNoteForAnnotation(const QString &annotationId);
     void openNoteEditor(const QString &noteId);
-    void openNoteReview();
     void showExcerptTargets(bool regionSelection, QToolButton *anchor);
     void insertTextExcerpt(int target);
     void insertRegionExcerpt(int target);
@@ -243,9 +245,20 @@ private:
 
     QLabel *m_detailTitle = nullptr;
     QLabel *m_detailMeta = nullptr;
-    QLabel *m_detailGeometry = nullptr;
     QLabel *m_detailPlaceholder = nullptr;
     QWidget *m_detailFields = nullptr;
+    QPushButton *m_formatColorButton = nullptr;
+    QDoubleSpinBox *m_formatWidthSpin = nullptr;
+    QComboBox *m_formatLineStyle = nullptr;
+    QComboBox *m_formatStartEnding = nullptr;
+    QComboBox *m_formatEndEnding = nullptr;
+    QCheckBox *m_formatStrokeCheck = nullptr;
+    QCheckBox *m_formatFillCheck = nullptr;
+    QPushButton *m_formatFillButton = nullptr;
+    QSlider *m_formatOpacity = nullptr;
+    QLabel *m_formatOpacityValue = nullptr;
+    QLabel *m_formatHint = nullptr;
+    bool m_syncingFormat = false;
 
     QListWidget *m_toolList = nullptr; // unused placeholder for legacy code
     QToolButton *m_leftToggle = nullptr;

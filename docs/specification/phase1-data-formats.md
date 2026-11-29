@@ -126,7 +126,7 @@
 - 删除书架只删除书架及其成员关系，不删除书籍文件或书籍索引；子书架上移到被删书架
   的父级。
 
-## 6. `annotations.json`（schema 2）
+## 6. `annotations.json`（schema 2 / 3）
 
 Phase 3.1 起，标注与笔记分开存储：标注只描述页面几何与样式，笔记是拥有稳定 ID 的独立
 对象，可放在书库根或笔记树分组下，并可选地关联一个标注。一个标注最多关联一条笔记，
@@ -185,7 +185,10 @@ Phase 3.1 起，标注与笔记分开存储：标注只描述页面几何与样�
 | `text_highlight` | 文本高亮 | `polygons`, `text_start`, `text_end`, `text` |
 | `underline` | 文本下划线 | 同上 |
 | `strikeout` | 文本删除线 | 同上 |
-| `line` | 直线 | `start`, `end` |
+| `squiggly` | 文本波浪线 | 同上 |
+| `line` | 直线或箭头 | `start`, `end` |
+| `polyline` | 折线 | `points`（至少 2 个顶点） |
+| `polygon` | 多边形 | `points`（至少 3 个顶点，闭合） |
 | `rectangle` | 矩形 | `x`, `y`, `width`, `height` |
 | `ellipse` | 椭圆 | `x`, `y`, `width`, `height` |
 | `pencil` | 铅笔路径 | `points` |
@@ -214,6 +217,8 @@ Phase 3.1 起，标注与笔记分开存储：标注只描述页面几何与样�
   旧文件缺省按 `solid` 读取。
 - `stroke_enabled`：可选布尔值，默认 `true`；仅当为 `false` 时写入，表示不描边
   （填充仍可保留）。
+- `start_ending` / `end_ending`：仅 `line`、`polyline` 可选，值为 `none`（默认）、
+  `open_arrow`、`closed_arrow`；用于单向/双向箭头，不写重复几何。
 
 `z_order` 为同页绘制顺序，数组顺序与创建顺序一致；缺少时按 0 读取。
 
@@ -250,11 +255,13 @@ Phase 3.1 起，标注与笔记分开存储：标注只描述页面几何与样�
 
 ### 6.6 校验与兼容
 
-- 打开时校验 `format`、`schema_version == 2`、`book_id`、标注 ID 唯一、笔记 ID 唯一、
+- 打开时校验 `format`、`schema_version` 为 2 或 3、`book_id`、标注 ID 唯一、笔记 ID 唯一、
   笔记关联目标存在且一对一、树引用存在且无重复/循环、每条笔记恰好出现一次。
 - 任一校验失败必须拒绝本次加载并保留原文件，不得写回空模型或部分数据。
-- `schema_version` 为 1 或未知值时拒绝读取，错误信息说明需要 `schema_version 2`；
-  不自动迁移、不写兼容字段。旧书库需在新测试书库中重新建立数据。
+- 不含 `squiggly`、`polyline`、`polygon` 或非 `none` 箭头端点的书仍以 schema 2 保存；
+  首次保存上述特性时升级为 schema 3。只升不降，不自动迁移、不写兼容字段。
+- `schema_version` 为 1 或未知值时拒绝读取，错误信息说明需要 schema 2 或 3。
+  旧书库需在新测试书库中重新建立数据。
 - 笔记、树、关联的修改与标注修改共用同一保存事务：外部修改指纹不一致时拒绝覆盖；
   `QSaveFile` 原子写入失败时保留内存中的未保存状态。
 - 书库统计的 `note_count` 取 `notes` 数组长度，`annotation_count` 取 `annotations`

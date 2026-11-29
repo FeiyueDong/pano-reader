@@ -51,5 +51,5 @@
         <file>icons/x.svg</file>
         <file>icons/zoom-in.svg</file>
         <file>icons/zoom-out.svg</file>
-    </qresource>
+              </qresource>
 </RCC>

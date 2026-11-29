@@ -248,6 +248,9 @@ void PdfView::setTool(Tool tool)
     m_wheelLastDirection = 0;
     m_wheelCooldown.invalidate();
     m_textHitValid = false;
+    m_multiActive = false;
+    m_multiPoints.clear();
+    m_multiPage = -1;
     applyToolPreset(tool);
 
     Qt::CursorShape shape = Qt::ArrowCursor;
@@ -286,8 +289,18 @@ QString PdfView::toolDisplayName(Tool tool)
         return tr("下划线");
     case Tool::StrikeOut:
         return tr("删除线");
+    case Tool::Squiggly:
+        return tr("波浪线");
     case Tool::Line:
         return tr("直线");
+    case Tool::ArrowSingle:
+        return tr("单向箭头");
+    case Tool::ArrowDouble:
+        return tr("双向箭头");
+    case Tool::Polyline:
+        return tr("折线");
+    case Tool::Polygon:
+        return tr("多边形");
     case Tool::Rectangle:
         return tr("矩形");
     case Tool::Ellipse:
@@ -338,12 +351,17 @@ void PdfView::applyToolPreset(Tool tool)
         break;
     case Tool::Underline:
     case Tool::StrikeOut:
+    case Tool::Squiggly:
         style.strokeWidthPt = 1.5;
         style.opacity = 1.0;
         style.blend = BlendMode::Normal;
         style.fillColor = QColor();
         break;
     case Tool::Line:
+    case Tool::ArrowSingle:
+    case Tool::ArrowDouble:
+    case Tool::Polyline:
+    case Tool::Polygon:
     case Tool::Rectangle:
     case Tool::Ellipse:
     case Tool::Pencil:
@@ -351,6 +369,16 @@ void PdfView::applyToolPreset(Tool tool)
         style.opacity = 1.0;
         style.blend = BlendMode::Normal;
         style.fillColor = QColor();
+        style.startEnding = LineEnding::None;
+        style.endEnding = LineEnding::None;
+        if (tool == Tool::ArrowSingle)
+            style.endEnding = LineEnding::OpenArrow;
+        else if (tool == Tool::ArrowDouble) {
+            style.startEnding = LineEnding::OpenArrow;
+            style.endEnding = LineEnding::OpenArrow;
+        }
+        if (tool == Tool::Polygon)
+            style.fillColor = QColor(0xD9, 0x4F, 0x4F, 40);
         break;
     case Tool::Select:
     case Tool::Hand:
@@ -1492,6 +1520,27 @@ void PdfView::keyPressEvent(QKeyEvent *event)
         return;
     }
 
+    if (m_multiActive && event->key() == Qt::Key_Return) {
+        finishMultiPoint();
+        event->accept();
+        return;
+    }
+    if (m_multiActive && event->key() == Qt::Key_Backspace) {
+        if (!m_multiPoints.isEmpty())
+            m_multiPoints.removeLast();
+        if (m_multiPoints.isEmpty()) {
+            m_multiActive = false;
+            m_multiPage = -1;
+            m_draft = Annotation();
+            m_dragMode = DragMode::None;
+        } else {
+            m_draft.path = m_multiPoints;
+            m_draft.rect = pathBounds(m_multiPoints);
+        }
+        viewport()->update();
+        event->accept();
+        return;
+    }
     if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
         if (m_tool == Tool::Select) {
             deleteSelected();
@@ -1579,6 +1628,34 @@ void PdfView::mousePressEvent(QMouseEvent *event)
         return;
     }
 
+    if (m_tool == Tool::Polyline || m_tool == Tool::Polygon) {
+        if (!m_multiActive) {
+            m_multiActive = true;
+            m_multiPage = pageIndex;
+            const AnnotationType type = m_tool == Tool::Polyline
+                ? AnnotationType::Polyline : AnnotationType::Polygon;
+            m_draft = makeBaseAnnotation(type, pageIndex);
+            m_draft.style = m_defaultStyle;
+            m_multiPoints = {clampToPage(pagePoint, pageIndex)};
+            m_draft.path = m_multiPoints;
+            m_draft.rect = pathBounds(m_multiPoints);
+            m_dragPage = pageIndex;
+            m_dragMode = DragMode::DrawMultiPoint;
+            emit statusMessage(tr("单击添加顶点，双击或 Enter 完成，Backspace 撤销上一点，Esc 取消。"));
+        } else if (pageIndex != m_multiPage) {
+            emit statusMessage(tr("一次绘制的顶点必须位于同一页。"));
+        } else {
+            const QPointF point = clampToPage(pagePoint, pageIndex);
+            if (m_multiPoints.isEmpty()
+                || QLineF(m_multiPoints.last(), point).length() >= 0.5)
+                m_multiPoints.append(point);
+            m_draft.path = m_multiPoints;
+            m_draft.rect = pathBounds(m_multiPoints);
+        }
+        viewport()->update();
+        return;
+    }
+
     if (m_tool == Tool::Note) {
         // R04: a click only proposes a location. No NotePoint enters the formal
         // AnnotationModel until the editor draft is saved successfully.
@@ -1649,7 +1726,7 @@ void PdfView::mousePressEvent(QMouseEvent *event)
     }
 
     if (m_tool == Tool::TextSelect || m_tool == Tool::Highlight || m_tool == Tool::Underline
-        || m_tool == Tool::StrikeOut) {
+        || m_tool == Tool::StrikeOut || m_tool == Tool::Squiggly) {
         m_dragPage = pageIndex;
         m_dragStartPage = clampToPage(pagePoint, pageIndex);
         m_dragCurrentPage = m_dragStartPage;
@@ -1699,6 +1776,7 @@ void PdfView::mouseMoveEvent(QMouseEvent *event)
         break;
     case DragMode::DrawShape:
     case DragMode::DrawPath:
+    case DragMode::DrawMultiPoint:
         updateDraw(m_dragPage, viewToPage(viewPos, m_dragPage));
         break;
     case DragMode::DragAnnotation:
@@ -1797,6 +1875,8 @@ void PdfView::mouseReleaseEvent(QMouseEvent *event)
         updateDraw(m_dragPage, viewToPage(event->position(), m_dragPage));
         finishDraw();
         break;
+    case DragMode::DrawMultiPoint:
+        break;
     case DragMode::DragAnnotation:
     case DragMode::ResizeAnnotation:
         updateAnnotationDrag(event->position());
@@ -1812,6 +1892,13 @@ void PdfView::mouseReleaseEvent(QMouseEvent *event)
 
 void PdfView::mouseDoubleClickEvent(QMouseEvent *event)
 {
+    if (event->button() == Qt::LeftButton && hasDocument()
+        && (m_tool == Tool::Polyline || m_tool == Tool::Polygon)
+        && m_multiActive) {
+        finishMultiPoint();
+        event->accept();
+        return;
+    }
     if (event->button() == Qt::LeftButton && hasDocument() && m_tool == Tool::Select) {
         const QString hit = annotationAt(event->position());
         if (!hit.isEmpty()) {
@@ -1876,6 +1963,9 @@ QVector<QPointF> PdfView::handlePointsInPage(const Annotation &annotation) const
 {
     if (annotation.type == AnnotationType::Line)
         return {annotation.p1, annotation.p2};
+    if (annotation.type == AnnotationType::Polyline
+        || annotation.type == AnnotationType::Polygon)
+        return annotation.path;
     if ((annotation.type == AnnotationType::Pencil
          || annotation.type == AnnotationType::Highlighter)
         && annotation.path.size() == 2)
@@ -2207,6 +2297,9 @@ bool PdfView::handleEscape()
     }
     if (m_dragMode != DragMode::None) {
         m_dragMode = DragMode::None;
+        m_multiActive = false;
+        m_multiPoints.clear();
+        m_multiPage = -1;
         m_draft = Annotation();
         m_editId.clear();
         m_resizeHandle = -1;
@@ -2407,7 +2500,15 @@ void PdfView::beginDraw(int pageIndex, const QPointF &pagePoint)
     AnnotationType type = AnnotationType::Pencil;
     switch (m_tool) {
     case Tool::Line:
+    case Tool::ArrowSingle:
+    case Tool::ArrowDouble:
         type = AnnotationType::Line;
+        break;
+    case Tool::Polyline:
+        type = AnnotationType::Polyline;
+        break;
+    case Tool::Polygon:
+        type = AnnotationType::Polygon;
         break;
     case Tool::Rectangle:
         type = AnnotationType::Rectangle;
@@ -2477,6 +2578,19 @@ void PdfView::updateDraw(int pageIndex, const QPointF &pagePoint)
         m_draft.rect = QRectF(m_dragStartPage, end).normalized();
         break;
     }
+    case AnnotationType::Polyline:
+    case AnnotationType::Polygon: {
+        if (m_multiPoints.isEmpty())
+            break;
+        QVector<QPointF> points = m_multiPoints;
+        if (points.last() != point)
+            points.append(point);
+        m_draft.path = points;
+        const QRectF bounds = pathBounds(points);
+        const qreal pad = m_draft.style.strokeWidthPt / 2.0;
+        m_draft.rect = bounds.adjusted(-pad, -pad, pad, pad);
+        break;
+    }
     case AnnotationType::Pencil:
     case AnnotationType::Highlighter: {
         // Keep every raw freehand point even while Shift is held. Shift only
@@ -2509,6 +2623,10 @@ void PdfView::finishDraw()
 {
     if (m_draft.pageIndex < 0)
         return;
+    if (m_draft.type == AnnotationType::Polyline || m_draft.type == AnnotationType::Polygon) {
+        finishMultiPoint();
+        return;
+    }
     bool valid = false;
     if (m_draft.type == AnnotationType::Pencil || m_draft.type == AnnotationType::Highlighter) {
         if (!m_drawRawPath.isEmpty()) {
@@ -2544,6 +2662,57 @@ void PdfView::finishDraw()
         m_draft.modifiedAt = m_draft.createdAt;
         addAnnotation(m_draft, true);
     }
+    m_draft = Annotation();
+    m_dragPage = -1;
+    m_dragMode = DragMode::None;
+    viewport()->update();
+}
+
+void PdfView::finishMultiPoint()
+{
+    if (!m_multiActive || m_multiPage < 0) {
+        m_multiActive = false;
+        m_multiPoints.clear();
+        m_draft = Annotation();
+        m_dragMode = DragMode::None;
+        return;
+    }
+    QVector<QPointF> points = m_multiPoints;
+    if (points.size() >= 2) {
+        QVector<QPointF> unique;
+        for (const QPointF &point : points) {
+            if (unique.isEmpty() || QLineF(unique.last(), point).length() >= 0.5)
+                unique.append(point);
+        }
+        points = unique;
+    }
+    bool valid = false;
+    if (m_draft.type == AnnotationType::Polyline)
+        valid = points.size() >= 2;
+    else if (m_draft.type == AnnotationType::Polygon) {
+        valid = points.size() >= 3;
+        if (valid) {
+            const QPointF a = points.at(0);
+            const QPointF b = points.at(1);
+            qreal maxArea = 0.0;
+            for (int i = 2; i < points.size(); ++i) {
+                const QPointF c = points.at(i);
+                maxArea = qMax(maxArea, std::abs((b.x() - a.x()) * (c.y() - a.y())
+                                                 - (b.y() - a.y()) * (c.x() - a.x())));
+            }
+            valid = maxArea > 0.5;
+        }
+    }
+    if (valid) {
+        m_draft.path = points;
+        m_draft.id = newAnnotationId();
+        m_draft.createdAt = nowIsoUtc();
+        m_draft.modifiedAt = m_draft.createdAt;
+        addAnnotation(m_draft, true);
+    }
+    m_multiActive = false;
+    m_multiPoints.clear();
+    m_multiPage = -1;
     m_draft = Annotation();
     m_dragPage = -1;
     m_dragMode = DragMode::None;
@@ -2613,6 +2782,18 @@ void PdfView::updateAnnotationDrag(const QPointF &viewPos)
             viewport()->update();
             return;
         }
+        if ((m_editOriginal.type == AnnotationType::Polyline
+             || m_editOriginal.type == AnnotationType::Polygon)
+            && m_resizeHandle >= 0
+            && m_resizeHandle < m_editOriginal.path.size()) {
+            m_draft = m_editOriginal;
+            m_draft.path[m_resizeHandle] = point;
+            m_draft.rect = pathBounds(m_draft.path);
+            m_draft.modifiedAt = nowIsoUtc();
+            m_dragMoved = true;
+            viewport()->update();
+            return;
+        }
         if ((m_editOriginal.type == AnnotationType::Pencil
              || m_editOriginal.type == AnnotationType::Highlighter)
             && m_editOriginal.path.size() == 2 && m_resizeHandle < 2) {
@@ -2675,6 +2856,8 @@ void PdfView::createTextAnnotation(const QPdfSelection &selection, int pageIndex
         type = AnnotationType::Underline;
     else if (m_tool == Tool::StrikeOut)
         type = AnnotationType::StrikeOut;
+    else if (m_tool == Tool::Squiggly)
+        type = AnnotationType::Squiggly;
     addTextAnnotation(selection, pageIndex, type, m_defaultStyle);
 }
 

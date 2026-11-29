@@ -272,7 +272,12 @@ void MainWindow::buildActions()
         {PdfView::Tool::Highlight, "高亮", "H"},
         {PdfView::Tool::Underline, "下划线", "U"},
         {PdfView::Tool::StrikeOut, "删除线", "S"},
+        {PdfView::Tool::Squiggly, "波浪线", ""},
         {PdfView::Tool::Line, "直线", "L"},
+        {PdfView::Tool::ArrowSingle, "单向箭头", ""},
+        {PdfView::Tool::ArrowDouble, "双向箭头", ""},
+        {PdfView::Tool::Polyline, "折线", ""},
+        {PdfView::Tool::Polygon, "多边形", ""},
         {PdfView::Tool::Rectangle, "矩形", "R"},
         {PdfView::Tool::Ellipse, "椭圆", "O"},
         {PdfView::Tool::Pencil, "铅笔", "P"},
@@ -325,7 +330,20 @@ void MainWindow::buildMenus()
     viewMenu->addAction(m_fitWidthAction);
     viewMenu->addAction(m_fitPageAction);
     viewMenu->addSeparator();
-    viewMenu->addAction(m_rotateAction);
+    QMenu *rotateMenu = viewMenu->addMenu(tr("整体旋转"));
+    rotateMenu->addAction(m_rotateAction);
+    QAction *ccw = rotateMenu->addAction(tr("逆时针旋转 90°"));
+    QAction *half = rotateMenu->addAction(tr("旋转 180°"));
+    QAction *reset = rotateMenu->addAction(tr("恢复原始方向"));
+    connect(ccw, &QAction::triggered, this, [this] {
+        if (currentSession()) currentSession()->view()->rotateBy(-90);
+    });
+    connect(half, &QAction::triggered, this, [this] {
+        if (currentSession()) currentSession()->view()->rotateBy(180);
+    });
+    connect(reset, &QAction::triggered, this, [this] {
+        if (currentSession()) currentSession()->view()->setRotation(0);
+    });
     viewMenu->addSeparator();
     viewMenu->addAction(m_fullscreenAction);
 
@@ -336,6 +354,12 @@ void MainWindow::buildMenus()
     annotationMenu->addAction(m_editNoteAction);
     annotationMenu->addAction(m_deleteAction);
 
+    QMenu *notesMenu = menuBar()->addMenu(tr("笔记"));
+    QAction *reviewAction = notesMenu->addAction(tr("阅读笔记 / 笔记总览"));
+    connect(reviewAction, &QAction::triggered, this, [this] {
+        if (ReaderWorkspace *workspace = currentWorkspace())
+            workspace->openNoteReview();
+    });
     QMenu *settingsMenu = menuBar()->addMenu(tr("设置"));
     settingsMenu->addAction(m_settingsAction);
 

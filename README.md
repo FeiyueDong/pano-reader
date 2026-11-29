@@ -3,11 +3,16 @@
 PANO 是一款本地优先的 PDF 阅读与标注工作区。它把 PDF 视为只读源文件，在独立的书库
 目录中保存标注、阅读状态和 Markdown 笔记；不依赖账号、云端或网络。
 
-当前版本是 Phase 3.3.1 报告与摘录稳定化版本。正式程序采用模块化静态库构建；
+当前版本是 Phase 4.0.1 阅读工具与交互改进版本。正式程序采用模块化静态库构建；
 笔记编辑器使用 MD4C + JKQTMathText 渲染 Markdown/公式，提供两栏预览、格式工具栏、
 查找、字号持久化和笔记/树导出；笔记可以生成连续阅读文档并通过 ZIP 携带真实图片。
 阅读器继续使用独立 `Note` 模型、`NoteTree` 和
-`annotations.json` schema 2。旧 schema 1 数据会被明确拒绝，不做自动迁移。
+`annotations.json` schema 2/3。旧 schema 1 数据会被明确拒绝，不做自动迁移。
+
+Phase 4.0.1 在阅读器中加入文本波浪线、单向/双向箭头、折线和多边形，新增可编辑的
+“格式”面板、工具快捷颜色、整书旋转菜单和笔记菜单。新标注类型首次保存时把
+`annotations.json` 从 schema 2 升级为 schema 3；只读旧文件不会升级，保存后不降级。
+格式面板修改只作用于当前选中对象，不改变工具默认样式。
 
 Phase 3.3.1 进一步修复了报告与摘录的目标安全问题：文本/区域摘录只有在目标笔记确认
 后才写入草稿和附件；编辑器在保存后按稳定 ID 重新同步；报告来源页改为正确的 0-based
@@ -256,7 +261,9 @@ PANO_CONFIG_DIR=/tmp/pano-config QT_QPA_PLATFORM=offscreen \
 四种旋转与滚动坐标变换、文字选区合并、智能选择与浮动操作、主题与设置取消、四种页面
 布局、缩放模式、搜索/书签/导航、复制粘贴、橡皮连续擦除、滚轮翻页冷却、Shift 两点路径、
 属性栏高度、缩略图缓存与全屏退出；报告探针覆盖深层标题、来源页、报告归属标记、
-旧报告拒绝和 ZIP 不覆盖；不替代人工 GUI 验收。Phase 3.3.1 见
+旧报告拒绝和 ZIP 不覆盖；Phase 2 探针还覆盖波浪线/折线/箭头与格式面板截图。
+不替代人工 GUI 验收。Phase 4.0.1 见
+[`phase4.0.1-results.md`](docs/development/log/phase4.0.1-results.md)，Phase 3.3.1 见
 [`phase3.3.1-results.md`](docs/development/log/phase3.3.1-results.md)，Phase 3.3 见
 [`phase3.3-results.md`](docs/development/log/phase3.3-results.md)，Phase 3.2.1 见
 [`phase3.2.1-results.md`](docs/development/log/phase3.2.1-results.md)，Phase 3.2 见

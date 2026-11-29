@@ -156,6 +156,7 @@ private:
     ZoomMode m_zoomMode = ZoomMode::Fixed;
     int m_autosaveDelayMs = 2000;
     QByteArray m_annotationsFingerprint;
+    int m_readingSchemaVersion = 2;
     BookmarkStore m_bookmarkStore;
     NoteModel m_notes;
     NoteTree m_noteTree;

@@ -34,7 +34,12 @@ public:
         Highlight,
         Underline,
         StrikeOut,
+        Squiggly,
         Line,
+        ArrowSingle,
+        ArrowDouble,
+        Polyline,
+        Polygon,
         Rectangle,
         Ellipse,
         Pencil,
@@ -204,6 +209,7 @@ private:
         ResizeAnnotation,
         DrawShape,
         DrawPath,
+        DrawMultiPoint,
         Erase
     };
 
@@ -241,6 +247,7 @@ private:
     void updateTextSelection(const QPointF &viewPos);
     void finishTextSelection();
     void beginDraw(int pageIndex, const QPointF &pagePoint);
+    void finishMultiPoint();
     void updateDraw(int pageIndex, const QPointF &pagePoint);
     void finishDraw();
     void beginAnnotationDrag(const QString &annotationId, const QPointF &viewPos);
@@ -288,6 +295,9 @@ private:
     int m_resizeHandle = -1;
     bool m_dragMoved = false;
     Annotation m_draft;
+    QVector<QPointF> m_multiPoints;
+    int m_multiPage = -1;
+    bool m_multiActive = false;
     Annotation m_editOriginal;
     QString m_editId;
 

@@ -665,7 +665,8 @@ bool LibraryStore::writeDocument(const QString &bookDirectory, const BookDocumen
 
 bool LibraryStore::readReadingData(const QString &bookDirectory, const QString &bookId,
                                    QJsonArray *annotations, QJsonArray *notes,
-                                   QJsonArray *noteTree, QString *errorMessage) const
+                                   QJsonArray *noteTree, int *schemaVersion,
+                                   QString *errorMessage) const
 {
     if (!annotations || !notes || !noteTree)
         return false;
@@ -678,12 +679,15 @@ bool LibraryStore::readReadingData(const QString &bookDirectory, const QString &
     QJsonObject root;
     if (!readJsonObject(path, &root, errorMessage))
         return false;
+    const int version = root.value(QStringLiteral("schema_version")).toInt(-1);
     if (root.value(QStringLiteral("format")).toString() != QLatin1String("pano-annotations")
-        || root.value(QStringLiteral("schema_version")).toInt(-1) != 2) {
+        || (version != 2 && version != 3)) {
         if (errorMessage)
-            *errorMessage = QStringLiteral("annotations.json 格式或版本无效（需要 schema_version 2）：%1").arg(path);
+            *errorMessage = QStringLiteral("annotations.json 格式或版本无效（需要 schema_version 2 或 3）：%1").arg(path);
         return false;
     }
+    if (schemaVersion)
+        *schemaVersion = version;
     if (root.value(QStringLiteral("book_id")).toString() != bookId) {
         if (errorMessage)
             *errorMessage = QStringLiteral("annotations.json 的 book_id 与书籍不一致：%1").arg(path);
@@ -705,11 +709,12 @@ bool LibraryStore::readReadingData(const QString &bookDirectory, const QString &
 
 bool LibraryStore::writeReadingData(const QString &bookDirectory, const QString &bookId,
                                     const QJsonArray &annotations, const QJsonArray &notes,
-                                    const QJsonArray &noteTree, QString *errorMessage)
+                                    const QJsonArray &noteTree, int schemaVersion,
+                                    QString *errorMessage)
 {
     QJsonObject root;
     root.insert(QStringLiteral("format"), QStringLiteral("pano-annotations"));
-    root.insert(QStringLiteral("schema_version"), 2);
+    root.insert(QStringLiteral("schema_version"), schemaVersion == 3 ? 3 : 2);
     root.insert(QStringLiteral("book_id"), bookId);
     root.insert(QStringLiteral("annotations"), annotations);
     root.insert(QStringLiteral("notes"), notes);

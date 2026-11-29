@@ -21,7 +21,10 @@ enum class AnnotationType {
     Highlight,
     Underline,
     StrikeOut,
+    Squiggly,
     Line,
+    Polyline,
+    Polygon,
     Rectangle,
     Ellipse,
     Pencil,
@@ -42,6 +45,12 @@ enum class LineStyle {
     DashDotDot
 };
 
+enum class LineEnding {
+    None,
+    OpenArrow,
+    ClosedArrow
+};
+
 struct AnnotationStyle {
     QColor strokeColor = QColor(0xD9, 0x4F, 0x4F);
     qreal strokeWidthPt = 1.5;
@@ -49,6 +58,8 @@ struct AnnotationStyle {
     qreal opacity = 1.0;
     BlendMode blend = BlendMode::Normal;
     LineStyle lineStyle = LineStyle::Solid;
+    LineEnding startEnding = LineEnding::None;
+    LineEnding endEnding = LineEnding::None;
     bool strokeEnabled = true;
 
     bool hasFill() const { return fillColor.isValid(); }
@@ -77,6 +88,8 @@ struct Annotation {
     bool isTextType() const;
     bool isPathType() const;
     bool isShapeType() const;
+    bool isPolyline() const;
+    bool isPolygon() const;
     bool isMovable() const;
     bool isResizable() const;
 
@@ -100,6 +113,12 @@ QString lineStyleDisplayName(LineStyle style);
 bool lineStyleFromString(const QString &name, LineStyle *style);
 Qt::PenStyle toPenStyle(LineStyle style);
 
+QString lineEndingName(LineEnding ending);
+QString lineEndingDisplayName(LineEnding ending);
+bool lineEndingFromString(const QString &name, LineEnding *ending);
+
 QString newAnnotationId();
+
+bool annotationUsesSchema3(const Annotation &annotation);
 
 } // namespace pano
