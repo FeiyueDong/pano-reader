@@ -232,7 +232,8 @@ NoteDocumentResult NoteDocumentBuilder::build(const NoteTree &tree, const NoteMo
         if (options.showSourcePage) {
             const auto page = notePages.constFind(note->id);
             if (page != notePages.cend() && page.value() >= 0)
-                lines.append(QStringLiteral("*原文：第 %1 页*").arg(page.value() + 1));
+                lines.append(heading.contentIndent
+                             + QStringLiteral("*原文：第 %1 页*").arg(page.value() + 1));
         }
         const QString body = options.adjustHeadings ? adjustBody(note->markdown, level, &result.warnings)
                                                     : note->markdown;

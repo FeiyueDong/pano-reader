@@ -251,6 +251,12 @@ int main(int argc, char **argv)
         check(reopened.notes()->size() == 2, "reopen notes count");
         check(reopened.noteTree().nodes().size() == 4, "reopen tree nodes");
         check(reopened.noteForAnnotation(annotation.id) != nullptr, "reopen link");
+        auto *noteTree = reopened.workspace()->findChild<QTreeWidget *>(QStringLiteral("noteTree"));
+        check(noteTree && noteTree->topLevelItemCount() == 1,
+              "reopen note tree is populated without manual refresh");
+        check(noteTree && noteTree->topLevelItem(0)->childCount() == 1,
+              "reopen note tree keeps group children");
+        check(!reopened.isDirty(), "reopen session stays clean after tree refresh");
     }
 
     // R02: a note draft is written before any model is published, and a failed

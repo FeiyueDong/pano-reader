@@ -307,8 +307,13 @@ bool NoteReviewWindow::refreshReport(bool userInitiated)
         m_preview->verticalScrollBar()->setValue(
             qRound(double(oldScroll) / oldScrollMax * m_preview->verticalScrollBar()->maximum()));
     updateStatus();
-    if (!previousTemporary.isEmpty() && previousTemporary != m_temporaryDirectory)
-        QDir(previousTemporary).removeRecursively();
+    if (!previousTemporary.isEmpty() && previousTemporary != m_temporaryDirectory) {
+        QString cleanupError;
+        pano::NoteDocumentExporter::removeTemporaryReport(m_session->bookDirectory(),
+                                                          previousTemporary, &cleanupError);
+        if (!cleanupError.isEmpty())
+            emit statusMessage(cleanupError);
+    }
     return true;
 }
 
@@ -393,16 +398,7 @@ void NoteReviewWindow::exportZip()
         return;
     if (!target.endsWith(QStringLiteral(".zip"), Qt::CaseInsensitive))
         target += QStringLiteral(".zip");
-    if (QFileInfo::exists(target)) {
-        if (QMessageBox::question(this, tr("导出阅读笔记"),
-                                  tr("目标文件已存在，是否覆盖？\n%1").arg(target))
-            != QMessageBox::Yes)
-            return;
-        if (!QFile::remove(target)) {
-            QMessageBox::warning(this, tr("导出阅读笔记"), tr("无法覆盖已有文件。"));
-            return;
-        }
-    }
+    // Existence and destination checks are owned by NoteDocumentExporter.
     QString error;
     if (!NoteDocumentExporter::writeZip(m_reportDirectory, target, zipRootName(), &error)) {
         QMessageBox::warning(this, tr("导出阅读笔记"), error);
@@ -418,7 +414,10 @@ void NoteReviewWindow::cleanupTemporaryReport()
         return;
     if (m_session) {
         QString error;
-        NoteDocumentExporter::removeTemporaryReport(m_session->bookDirectory(), m_temporaryDirectory, &error);
+        NoteDocumentExporter::removeTemporaryReport(m_session->bookDirectory(),
+                                                    m_temporaryDirectory, &error);
+        if (!error.isEmpty())
+            emit statusMessage(error);
     }
     m_temporaryDirectory.clear();
 }

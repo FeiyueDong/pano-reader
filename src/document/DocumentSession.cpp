@@ -343,6 +343,10 @@ bool DocumentSession::load(QString *errorMessage)
     m_loading = false;
     m_dirty = false;
     emit dirtyChanged(false);
+    // Formal reading data is now fully loaded.  This is a notification only:
+    // rebuilding the note tree must never mark the freshly opened session dirty
+    // or write back to annotations.json.
+    emit readingDataChanged();
     m_manager->recordHistory(m_book.id);
     emit statusMessage(QStringLiteral("已打开：%1").arg(m_book.title));
     return true;

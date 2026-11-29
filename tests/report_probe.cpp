@@ -147,12 +147,17 @@ int main()
     NoteModel deepModel;
     deepModel.insert(makeNote(QStringLiteral("n1"), QStringLiteral("Deep"), QStringLiteral("正文\n")), &error);
     deepTree.addNote(d7, QStringLiteral("n1"), &error);
+    QHash<QString, int> deepPages;
+    deepPages.insert(QStringLiteral("n1"), 0);
     const NoteDocumentResult deep = NoteDocumentBuilder::build(
-        deepTree, deepModel, NoteDocumentRange(), NoteDocumentOptions(), QStringLiteral("深书"));
+        deepTree, deepModel, NoteDocumentRange(), NoteDocumentOptions(), QStringLiteral("深书"),
+        deepPages);
     check(deep.ok && deep.markdown.contains(QStringLiteral("- **G7**")),
           "level seven heading becomes list item");
     check(deep.markdown.contains(QStringLiteral("  - **Deep**")),
           "deep note heading is indented list item");
+    check(deep.markdown.contains(QStringLiteral("    *原文：第 1 页*")),
+          "deep note source line follows list container indent");
 
     const bool missing = NoteDocumentExporter::publishReport(
         bookDir, QStringLiteral("![missing](assets/nope.png)\n"), &reportDir, &error);

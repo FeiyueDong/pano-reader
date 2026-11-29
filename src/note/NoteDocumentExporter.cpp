@@ -216,13 +216,27 @@ bool publishPrepared(const QString &prepared, const QString &target, QString *er
         return false;
     }
     if (!QDir().rename(prepared, target)) {
-        if (hadTarget)
-            QDir().rename(backup, target);
-        if (error) *error = QStringLiteral("无法发布新报告，已保留旧报告。");
+        if (hadTarget) {
+            if (!QDir().rename(backup, target)) {
+                if (error) {
+                    *error = QStringLiteral(
+                        "无法发布新报告，且旧报告恢复失败。旧报告备份保留在：%1").arg(backup);
+                }
+                return false;
+            }
+            if (error) *error = QStringLiteral("无法发布新报告，已恢复旧报告。");
+        } else if (error) {
+            *error = QStringLiteral("无法发布新报告。");
+        }
         return false;
     }
-    if (hadTarget)
-        QDir(backup).removeRecursively();
+    if (hadTarget && !QDir(backup).removeRecursively()) {
+        // The new report is published; keep the backup rather than deleting
+        // user data on a failed cleanup.
+        if (error)
+            *error = QStringLiteral("新报告已发布，但旧报告备份未能清理：%1").arg(backup);
+        return true;
+    }
     return true;
 }
 
@@ -387,9 +401,14 @@ bool NoteDocumentExporter::createTemporaryReport(const QString &bookDirectory,
 bool NoteDocumentExporter::removeTemporaryReport(const QString &bookDirectory,
                                                    const QString &directory, QString *error)
 {
-    const QString exportRoot = QDir(bookDirectory).filePath(QStringLiteral("export"));
-    const QString clean = QDir::cleanPath(QFileInfo(directory).absoluteFilePath());
-    if (!isInside(exportRoot, clean) || !QFileInfo(clean).fileName().startsWith(QStringLiteral(".review-"))) {
+    const QString exportRoot = canonicalForExisting(
+        QDir(bookDirectory).filePath(QStringLiteral("export")));
+    const QString clean = canonicalForExisting(directory);
+    QString markerKind;
+    if (exportRoot.isEmpty() || clean.isEmpty() || !isInside(exportRoot, clean)
+        || clean == exportRoot
+        || !QFileInfo(clean).fileName().startsWith(QStringLiteral(".review-"))
+        || !validReportMarker(clean, &markerKind) || markerKind != QStringLiteral("review")) {
         if (error) *error = QStringLiteral("拒绝删除未知目录。");
         return false;
     }

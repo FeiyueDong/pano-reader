@@ -1450,6 +1450,7 @@ QWidget *ReaderWorkspace::buildNoteTab()
     layout->addWidget(m_noteFilterCount);
 
     m_noteTreeWidget = new QTreeWidget(page);
+    m_noteTreeWidget->setObjectName(QStringLiteral("noteTree"));
     m_noteTreeWidget->setHeaderHidden(true);
     m_noteTreeWidget->setContextMenuPolicy(Qt::CustomContextMenu);
     m_noteTreeWidget->setMinimumHeight(120);
