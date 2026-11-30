@@ -152,9 +152,14 @@ QVector<BookInfo> LibraryManager::books(bool includeDeleted) const
         QJsonArray annotations;
         QJsonArray notes;
         QJsonArray noteTree;
-        if (m_store->readReadingData(record.directory, record.id, &annotations, &notes, &noteTree, nullptr, nullptr)) {
+        QString readingError;
+        if (m_store->readReadingData(record.directory, record.id, &annotations, &notes, &noteTree,
+                                      &readingError)) {
             info.annotationCount = annotations.size();
             info.noteCount = notes.size();
+        } else {
+            info.readingDataError = readingError.isEmpty()
+                ? QStringLiteral("标注与笔记数据无法读取。") : readingError;
         }
         result.append(info);
     }

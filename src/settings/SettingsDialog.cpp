@@ -228,7 +228,7 @@ QWidget *SettingsDialog::buildAnnotationTab()
     form->addRow(QString(), m_presetStrokeCheck);
 
     m_widthSpin = new QDoubleSpinBox(box);
-    m_widthSpin->setRange(0.25, 20.0);
+    m_widthSpin->setRange(0.25, 200.0);
     m_widthSpin->setSingleStep(0.25);
     m_widthSpin->setSuffix(tr(" pt"));
     form->addRow(tr("线宽"), m_widthSpin);

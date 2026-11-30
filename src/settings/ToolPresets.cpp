@@ -104,7 +104,7 @@ bool styleFromJson(const QJsonObject &object, AnnotationStyle *style)
     if (object.contains(QStringLiteral("stroke_color")))
         result.strokeColor = colorFromName(object.value(QStringLiteral("stroke_color")).toString(),
                                            QColor(QStringLiteral("#D94F4F")));
-    result.strokeWidthPt = qBound(0.25, object.value(QStringLiteral("stroke_width_pt")).toDouble(1.5), 40.0);
+    result.strokeWidthPt = qBound(0.25, object.value(QStringLiteral("stroke_width_pt")).toDouble(1.5), 200.0);
     if (object.value(QStringLiteral("fill_color")).isString())
         result.fillColor = QColor(object.value(QStringLiteral("fill_color")).toString());
     result.opacity = qBound(0.05, object.value(QStringLiteral("opacity")).toDouble(1.0), 1.0);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QColor>
+#include <cmath>
 #include <QJsonObject>
 #include <QList>
 #include <QPointF>
@@ -63,6 +64,19 @@ struct AnnotationStyle {
     bool strokeEnabled = true;
 
     bool hasFill() const { return fillColor.isValid(); }
+
+    bool equals(const AnnotationStyle &other) const
+    {
+        return strokeColor == other.strokeColor
+            && std::abs(strokeWidthPt - other.strokeWidthPt) < 1e-6
+            && fillColor == other.fillColor
+            && std::abs(opacity - other.opacity) < 1e-6
+            && blend == other.blend
+            && lineStyle == other.lineStyle
+            && startEnding == other.startEnding
+            && endEnding == other.endEnding
+            && strokeEnabled == other.strokeEnabled;
+    }
 };
 
 struct Annotation {
@@ -101,6 +115,9 @@ struct Annotation {
     static bool fromJson(const QJsonObject &object, Annotation *out, QString *error);
 };
 
+bool isValidPathGeometry(AnnotationType type, const QVector<QPointF> &points,
+                         QString *errorMessage = nullptr);
+
 QString annotationTypeName(AnnotationType type);
 QString annotationTypeDisplayName(AnnotationType type);
 bool annotationTypeFromString(const QString &name, AnnotationType *type);
@@ -119,6 +136,5 @@ bool lineEndingFromString(const QString &name, LineEnding *ending);
 
 QString newAnnotationId();
 
-bool annotationUsesSchema3(const Annotation &annotation);
 
 } // namespace pano

@@ -68,7 +68,7 @@ Demo 默认关闭，由两个独立根选项按需包含：
 
 ## Phase 3 探针
 
-- `pano-note-probe` 覆盖笔记 schema 2、一对一关联、笔记树、跨模型撤销、旧 schema
+- `pano-note-probe` 覆盖笔记 schema 3、一对一关联、笔记树、跨模型撤销、旧 schema
   拒绝、编辑器目标绑定，以及正式 MD4C + JKQTMathText 的矩阵/分段公式渲染。
 
 ## Phase 2 探针
@@ -83,8 +83,8 @@ Demo 默认关闭，由两个独立根选项按需包含：
 
 ## Phase 3.1 笔记模型
 
-- `annotations.json` 为 `schema_version: 2`，同时保存 `annotations`、`notes`、`note_tree`。
-  旧 schema 1 必须拒绝读取并保持文件不变，不做自动迁移。
+- `annotations.json` 为 `schema_version: 3`，同时保存 `annotations`、`notes`、`note_tree`。
+  旧 schema 1/2 必须拒绝读取并保持文件不变，不做自动迁移。
 - 涉及笔记模型、笔记树、关联、撤销或书库统计时运行 `pano-note-probe`；涉及阅读器/标注
   回归时同时运行 Phase 1/2 探针。
 - 新版笔记协议不兼容 `~/Documents/pano` 中已有旧数据；不要直接向用户书库写入新格式。
@@ -133,10 +133,21 @@ Demo 默认关闭，由两个独立根选项按需包含：
 
 ## Phase 4.0.1 阅读工具
 
-- 波浪线、箭头、折线和多边形按需升级 `annotations.json` 到 schema 3；没有新特性时
-  保持 schema 2，禁止自动降级或重写未修改的旧文件。
+- `annotations.json` 只读写 schema 3；schema 1/2 或未知版本拒绝读取，不自动迁移、
+  不降级、不重写未修改的旧文件。
 - 箭头端点使用 `start_ending` / `end_ending`（`none/open_arrow/closed_arrow`），
   不复制第二份几何；折线/多边形复用 `path`。
 - 格式面板只修改当前选中标注，不写工具预设；工具快捷颜色按工具保存在 `tools.json`。
-- `pano-phase2-probe` 覆盖多顶点绘制、箭头端点和格式面板截图；`pano-note-probe`
-  覆盖 schema 2→3 升级。涉及标注几何/类型/样式时同时运行两者。
+- `pano-phase2-probe` 覆盖多顶点绘制的中间状态、箭头端点即时更新和格式面板截图；
+  `pano-note-probe` 覆盖 schema 3 读写及旧协议拒绝。涉及标注几何/类型/样式时同时运行两者。
+
+## Phase 4.0.1.1 标注工具稳定化
+
+- 折线/多边形草稿只在双击、Enter、数字键盘 Enter 时提交；Backspace 撤销最后顶点，
+  Esc/工具切换/旋转/关闭取消。释放鼠标不得清空草稿，所有顶点限定同一页。
+- 新建、顶点拖动和 JSON 读取共用 `Annotation::isValidPathGeometry()`：折线至少
+  2 点、多边形至少 3 点、拒绝非有限/相邻重复点/近零面积多边形。
+- 格式面板按标注类型显示属性，只提交可见字段；修改端点、颜色等字段时保留未显示
+  字段的精确值，描边和填充不得同时关闭。面板修改不写工具预设。
+- 快捷颜色编辑按槽位编号进行，允许槽位颜色重复；仍按工具分别保存。
+- `annotations.json` 只接受 schema 3；旧 schema 1/2 拒绝读取且文件不变。

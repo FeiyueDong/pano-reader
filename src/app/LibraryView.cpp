@@ -751,10 +751,13 @@ void LibraryView::refreshInfo()
         m_source->setText(tr("源文件：不可用\n%1")
                               .arg(book.sourceError.isEmpty() ? book.pdfPath : book.sourceError));
     }
-    m_counts->setText(tr("标注：%1 个\n笔记：%2 个\nSHA-256：%3")
+    QString counts = tr("标注：%1 个\n笔记：%2 个\nSHA-256：%3")
                           .arg(book.annotationCount)
                           .arg(book.noteCount)
-                          .arg(book.sha256.left(16) + QStringLiteral("…")));
+                          .arg(book.sha256.left(16) + QStringLiteral("…"));
+    if (!book.readingDataError.isEmpty())
+        counts += tr("\n数据警告：%1").arg(book.readingDataError);
+    m_counts->setText(counts);
 
     const bool deleted = book.deleted;
     m_openButton->setEnabled(!deleted && book.sourceAvailable);

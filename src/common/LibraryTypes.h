@@ -86,6 +86,7 @@ struct BookInfo {
 
     int annotationCount = 0; // lazily filled from annotations.json
     int noteCount = 0;
+    QString readingDataError;
 };
 
 struct LibraryData {

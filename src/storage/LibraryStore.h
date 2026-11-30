@@ -45,11 +45,10 @@ public:
 
     bool readReadingData(const QString &bookDirectory, const QString &bookId,
                          QJsonArray *annotations, QJsonArray *notes, QJsonArray *noteTree,
-                         int *schemaVersion, QString *errorMessage) const;
+                         QString *errorMessage) const;
     bool writeReadingData(const QString &bookDirectory, const QString &bookId,
                           const QJsonArray &annotations, const QJsonArray &notes,
-                          const QJsonArray &noteTree, int schemaVersion,
-                          QString *errorMessage);
+                          const QJsonArray &noteTree, QString *errorMessage);
 
     QString absoluteBookDirectory(const QString &bookDirectory) const;
     bool isManagedBookDirectory(const QString &absolutePath) const;

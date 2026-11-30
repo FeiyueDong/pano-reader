@@ -13,6 +13,7 @@ class QAction;
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QFormLayout;
 class QLabel;
 class QIntValidator;
 class QLineEdit;
@@ -252,6 +253,9 @@ private:
     QComboBox *m_formatLineStyle = nullptr;
     QComboBox *m_formatStartEnding = nullptr;
     QComboBox *m_formatEndEnding = nullptr;
+    QComboBox *m_formatBlend = nullptr;
+    QFormLayout *m_formatForm = nullptr;
+    QWidget *m_formatFillRow = nullptr;
     QCheckBox *m_formatStrokeCheck = nullptr;
     QCheckBox *m_formatFillCheck = nullptr;
     QPushButton *m_formatFillButton = nullptr;

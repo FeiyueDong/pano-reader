@@ -3,6 +3,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QJsonObject>
@@ -27,6 +28,7 @@
 #include "library/LibraryManager.h"
 #include "reader/PageLayout.h"
 #include "reader/PdfView.h"
+#include "settings/ToolPresets.h"
 
 namespace {
 
@@ -155,10 +157,18 @@ int main(int argc, char **argv)
         const QPoint pl3 = viewPosition(view, 0, QPointF(460, 500));
         sendMouse(view->viewport(), QEvent::MouseButtonPress, pl1, Qt::LeftButton, Qt::LeftButton);
         sendMouse(view->viewport(), QEvent::MouseButtonRelease, pl1, Qt::LeftButton, Qt::NoButton);
+        sendMouse(view->viewport(), QEvent::MouseMove, pl2, Qt::NoButton, Qt::NoButton);
+        waitFor(30);
+        check(view->annotations()->count() == beforePolyline,
+              "polyline release and hover keep the draft uncommitted");
         sendMouse(view->viewport(), QEvent::MouseButtonPress, pl2, Qt::LeftButton, Qt::LeftButton);
         sendMouse(view->viewport(), QEvent::MouseButtonRelease, pl2, Qt::LeftButton, Qt::NoButton);
+        waitFor(80);
+        window->grab().save(QStringLiteral("build/probe/phase4.0.1.1-polyline-preview.png"));
         sendMouse(view->viewport(), QEvent::MouseButtonPress, pl3, Qt::LeftButton, Qt::LeftButton);
         sendMouse(view->viewport(), QEvent::MouseButtonRelease, pl3, Qt::LeftButton, Qt::NoButton);
+        check(view->annotations()->count() == beforePolyline,
+              "polyline click sequence does not commit early");
         sendMouse(view->viewport(), QEvent::MouseButtonDblClick, pl3, Qt::LeftButton, Qt::LeftButton);
         waitFor(100);
         const pano::Annotation *polyline = nullptr;
@@ -169,6 +179,39 @@ int main(int argc, char **argv)
         check(view->annotations()->count() == beforePolyline + 1 && polyline,
               "polyline creates one annotation");
         check(polyline && polyline->path.size() == 3, "polyline keeps three vertices");
+        view->undoStack()->undo();
+
+        const int beforePolygon = view->annotations()->count();
+        view->setTool(pano::PdfView::Tool::Polygon);
+        const QPoint pg1 = viewPosition(view, 0, QPointF(300, 650));
+        const QPoint pg2 = viewPosition(view, 0, QPointF(420, 650));
+        const QPoint pg3 = viewPosition(view, 0, QPointF(360, 740));
+        for (const QPoint &point : {pg1, pg2, pg3}) {
+            sendMouse(view->viewport(), QEvent::MouseButtonPress, point, Qt::LeftButton, Qt::LeftButton);
+            sendMouse(view->viewport(), QEvent::MouseButtonRelease, point, Qt::LeftButton, Qt::NoButton);
+        }
+        QKeyEvent polygonEnter(QEvent::KeyPress, Qt::Key_Enter, Qt::NoModifier);
+        QApplication::sendEvent(view, &polygonEnter);
+        waitFor(60);
+        const pano::Annotation *polygon = nullptr;
+        for (const pano::Annotation &annotation : view->annotations()->annotations()) {
+            if (annotation.type == pano::AnnotationType::Polygon)
+                polygon = &annotation;
+        }
+        check(view->annotations()->count() == beforePolygon + 1 && polygon,
+              "polygon numeric Enter creates one annotation");
+        check(polygon && polygon->path.size() == 3, "polygon keeps three vertices");
+        view->undoStack()->undo();
+
+        const int beforeCancel = view->annotations()->count();
+        sendMouse(view->viewport(), QEvent::MouseButtonPress, pg1, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(view->viewport(), QEvent::MouseButtonRelease, pg1, Qt::LeftButton, Qt::NoButton);
+        QKeyEvent backspace(QEvent::KeyPress, Qt::Key_Backspace, Qt::NoModifier);
+        QApplication::sendEvent(view, &backspace);
+        QKeyEvent cancelEscape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(view, &cancelEscape);
+        check(view->annotations()->count() == beforeCancel,
+              "Backspace/Esc cancel a multipoint draft without committing");
         view->setTool(pano::PdfView::Tool::ArrowDouble);
         const int beforeArrow = view->annotations()->count();
         const QPoint arrowStart = viewPosition(view, 0, QPointF(300, 600));
@@ -192,6 +235,23 @@ int main(int argc, char **argv)
                   && arrow->style.endEnding == pano::LineEnding::OpenArrow,
               "double arrow saves both endings");
         if (arrow) {
+            const QString arrowId = arrow->id;
+            const pano::AnnotationStyle arrowBase = arrow->style;
+            pano::AnnotationStyle changed = arrowBase;
+            changed.startEnding = pano::LineEnding::ClosedArrow;
+            const int undoBefore = view->undoStack()->count();
+            view->applyStyleToAnnotation(arrowId, changed);
+            const pano::Annotation *updated = view->annotations()->find(arrowId);
+            check(updated && updated->style.startEnding == pano::LineEnding::ClosedArrow,
+                  "single arrow endpoint change applies immediately");
+            check(view->undoStack()->count() == undoBefore + 1,
+                  "single arrow endpoint change creates one undo step");
+            view->undoStack()->undo();
+            updated = view->annotations()->find(arrowId);
+            check(updated && updated->style.startEnding == pano::LineEnding::OpenArrow,
+                  "arrow endpoint undo restores the previous ending");
+        }
+        if (arrow) {
             view->setTool(pano::PdfView::Tool::Select);
             view->selectAnnotation(arrow->id);
             if (auto *rightTabs = window->findChild<QTabWidget *>(QStringLiteral("readerRightTabs")))
@@ -202,6 +262,32 @@ int main(int argc, char **argv)
         view->undoStack()->undo();
         view->undoStack()->undo();
         view->setTool(pano::PdfView::Tool::Select);
+
+        {
+            QJsonObject invalid;
+            invalid.insert(QStringLiteral("id"), QStringLiteral("bad-polygon"));
+            invalid.insert(QStringLiteral("page_index"), 0);
+            invalid.insert(QStringLiteral("type"), QStringLiteral("polygon"));
+            invalid.insert(QStringLiteral("geometry"), QJsonObject{
+                {QStringLiteral("points"), QJsonArray{
+                    QJsonArray{10, 10}, QJsonArray{20, 20}, QJsonArray{30, 30}}}});
+            pano::Annotation parsed;
+            QString parseError;
+            check(!pano::Annotation::fromJson(invalid, &parsed, &parseError),
+                  "collinear polygon JSON is rejected");
+        }
+
+        {
+            pano::ToolPresets presets;
+            presets.setQuickColor(QStringLiteral("line"), 0, QColor(QStringLiteral("#112233")));
+            presets.setQuickColor(QStringLiteral("line"), 1, QColor(QStringLiteral("#112233")));
+            presets.setQuickColor(QStringLiteral("line"), 1, QColor(QStringLiteral("#445566")));
+            const QStringList colorSlots = presets.quickColors(QStringLiteral("line"));
+            check(colorSlots.size() == 7
+                      && colorSlots.at(0) == QColor(QStringLiteral("#112233")).name(QColor::HexArgb)
+                      && colorSlots.at(1) == QColor(QStringLiteral("#445566")).name(QColor::HexArgb),
+                  "quick color slot edits use the chosen index");
+        }
 
         check(view->layoutMode() == pano::PageLayoutMode::ContinuousSingle,
               "default continuous single layout");

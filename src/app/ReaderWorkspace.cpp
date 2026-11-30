@@ -1012,7 +1012,7 @@ QToolBar *ReaderWorkspace::buildContextToolBar()
     widthLayout->setSpacing(4);
     widthLayout->addWidget(new QLabel(tr("线宽"), m_widthWidget));
     m_widthSpin = new QDoubleSpinBox(m_widthWidget);
-    m_widthSpin->setRange(0.25, 20.0);
+    m_widthSpin->setRange(0.25, 200.0);
     m_widthSpin->setSingleStep(0.25);
     m_widthSpin->setDecimals(2);
     m_widthSpin->setSuffix(tr(" pt"));
@@ -1684,6 +1684,9 @@ QWidget *ReaderWorkspace::buildDetailPane()
     m_formatWidthSpin->setRange(1, 80);
     m_formatWidthSpin->setDecimals(1);
     m_formatWidthSpin->setSuffix(tr(" pt"));
+    m_formatWidthSpin->setRange(0.25, 200.0);
+    m_formatWidthSpin->setDecimals(2);
+    m_formatWidthSpin->setSingleStep(0.25);
     m_formatWidthSpin->setMaximumWidth(230);
     m_formatWidthSpin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     form->addRow(tr("线宽"), m_formatWidthSpin);
@@ -1703,6 +1706,7 @@ QWidget *ReaderWorkspace::buildDetailPane()
     m_formatFillButton = new QPushButton(tr("填充颜色…"), m_detailFields);
     m_formatFillButton->setMaximumWidth(230);
     auto *fillRow = new QWidget(m_detailFields);
+    m_formatFillRow = fillRow;
     auto *fillLayout = new QHBoxLayout(fillRow);
     fillLayout->setContentsMargins(0, 0, 0, 0);
     fillLayout->addWidget(m_formatFillCheck);
@@ -1729,6 +1733,12 @@ QWidget *ReaderWorkspace::buildDetailPane()
     opacityLayout->addWidget(m_formatOpacity, 1);
     opacityLayout->addWidget(m_formatOpacityValue);
     form->addRow(tr("不透明度"), opacityRow);
+    m_formatBlend = new QComboBox(m_detailFields);
+    m_formatBlend->addItem(tr("正常"), int(BlendMode::Normal));
+    m_formatBlend->addItem(tr("正片叠底"), int(BlendMode::Multiply));
+    m_formatBlend->setMaximumWidth(230);
+    form->addRow(tr("混合模式"), m_formatBlend);
+    m_formatForm = form;
     layout->addWidget(m_detailFields);
     m_formatHint = new QLabel(tr("修改只作用于当前选中标注，不改变工具默认样式。"), page);
     m_formatHint->setWordWrap(true);
@@ -1776,6 +1786,8 @@ QWidget *ReaderWorkspace::buildDetailPane()
             [this](int) { applyFormatPanel(); });
     connect(m_formatStrokeCheck, &QCheckBox::toggled, this, [this](bool) { applyFormatPanel(); });
     connect(m_formatFillCheck, &QCheckBox::toggled, this, [this](bool) { applyFormatPanel(); });
+    connect(m_formatBlend, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { applyFormatPanel(); });
     connect(m_formatOpacity, &QSlider::valueChanged, this, [this](int value) {
         if (m_formatOpacityValue)
             m_formatOpacityValue->setText(QStringLiteral("%1%").arg(value));
@@ -2242,23 +2254,50 @@ void ReaderWorkspace::updateDetailPanel()
                                     style.hasFill() ? style.fillColor : style.strokeColor);
     m_formatOpacity->setValue(qBound(5, qRound(style.opacity * 100.0), 100));
     m_formatOpacityValue->setText(QStringLiteral("%1%").arg(m_formatOpacity->value()));
+    m_formatBlend->setCurrentIndex(qMax(0, m_formatBlend->findData(int(style.blend))));
 
-    const bool lineLike = annotation->type == AnnotationType::Line
-        || annotation->type == AnnotationType::Polyline;
-    const bool fillable = annotation->type == AnnotationType::Rectangle
-        || annotation->type == AnnotationType::Ellipse
-        || annotation->type == AnnotationType::Polygon;
-    const bool textMark = annotation->isTextType();
-    m_formatLineStyle->setEnabled(!textMark || annotation->type == AnnotationType::Squiggly);
-    m_formatWidthSpin->setEnabled(!textMark || annotation->type == AnnotationType::Squiggly);
-    m_formatStrokeCheck->setEnabled(fillable);
-    m_formatFillCheck->setEnabled(fillable);
-    m_formatFillButton->setEnabled(fillable);
-    m_formatStartEnding->setEnabled(lineLike);
-    m_formatEndEnding->setEnabled(lineLike);
-    m_formatStartEnding->setVisible(lineLike);
-    m_formatEndEnding->setVisible(lineLike);
-    m_formatOpacity->setEnabled(true);
+    const AnnotationType type = annotation->type;
+    const bool highlight = type == AnnotationType::Highlight;
+    const bool underlineLike = type == AnnotationType::Underline
+        || type == AnnotationType::StrikeOut;
+    const bool squiggly = type == AnnotationType::Squiggly;
+    const bool lineLike = type == AnnotationType::Line || type == AnnotationType::Polyline;
+    const bool fillable = type == AnnotationType::Rectangle || type == AnnotationType::Ellipse
+        || type == AnnotationType::Polygon;
+    const bool pencil = type == AnnotationType::Pencil;
+    const bool highlighter = type == AnnotationType::Highlighter;
+    const bool notePoint = type == AnnotationType::NotePoint;
+
+    const bool showColor = true;
+    const bool showWidth = underlineLike || squiggly || lineLike || fillable || pencil || highlighter;
+    const bool showLineStyle = underlineLike || lineLike || fillable || pencil;
+    const bool showStroke = fillable;
+    const bool showFill = fillable;
+    const bool showEndings = lineLike;
+    const bool showBlend = !notePoint;
+    const bool showOpacity = true;
+
+    auto showRow = [this](QWidget *field, bool visible) {
+        if (!field)
+            return;
+        field->setVisible(visible);
+        field->setEnabled(visible);
+        if (m_formatForm) {
+            if (QWidget *label = m_formatForm->labelForField(field))
+                label->setVisible(visible);
+        }
+    };
+    Q_UNUSED(highlight);
+    showRow(m_formatColorButton, showColor);
+    showRow(m_formatWidthSpin, showWidth);
+    showRow(m_formatLineStyle, showLineStyle);
+    showRow(m_formatStrokeCheck, showStroke);
+    showRow(m_formatFillRow, showFill);
+    showRow(m_formatStartEnding, showEndings);
+    showRow(m_formatEndEnding, showEndings);
+    showRow(m_formatOpacity, showOpacity);
+    showRow(m_formatBlend, showBlend);
+    m_formatFillButton->setEnabled(showFill && m_formatFillCheck->isChecked());
     m_syncingFormat = false;
 }
 
@@ -2269,23 +2308,61 @@ void ReaderWorkspace::applyFormatPanel()
     const Annotation *annotation = currentAnnotation();
     if (!annotation)
         return;
-    AnnotationStyle style = annotation->style;
-    const QColor color = m_formatColorButton->property("panoFormatColor").value<QColor>();
-    if (color.isValid())
-        style.strokeColor = color;
-    style.strokeWidthPt = qBound(0.25, m_formatWidthSpin->value(), 80.0);
-    style.lineStyle = static_cast<LineStyle>(m_formatLineStyle->currentData().toInt());
-    style.strokeEnabled = m_formatStrokeCheck->isChecked();
-    if (m_formatFillCheck->isChecked()) {
-        const QColor fill = m_formatFillButton->property("panoFormatFill").value<QColor>();
-        if (fill.isValid())
-            style.fillColor = fill;
-    } else {
-        style.fillColor = QColor();
+    const AnnotationStyle &base = annotation->style;
+    AnnotationStyle style = base;
+    if (m_formatColorButton->isVisible()) {
+        const QColor color = m_formatColorButton->property("panoFormatColor").value<QColor>();
+        if (color.isValid())
+            style.strokeColor = color;
     }
-    style.startEnding = static_cast<LineEnding>(m_formatStartEnding->currentData().toInt());
-    style.endEnding = static_cast<LineEnding>(m_formatEndEnding->currentData().toInt());
-    style.opacity = qBound(0.05, m_formatOpacity->value() / 100.0, 1.0);
+    if (m_formatWidthSpin->isVisible()) {
+        const qreal value = m_formatWidthSpin->value();
+        if (std::abs(value - base.strokeWidthPt) > 0.001)
+            style.strokeWidthPt = value;
+    }
+    if (m_formatLineStyle->isVisible()) {
+        const LineStyle value = static_cast<LineStyle>(m_formatLineStyle->currentData().toInt());
+        if (value != base.lineStyle)
+            style.lineStyle = value;
+    }
+    if (m_formatStrokeCheck->isVisible())
+        style.strokeEnabled = m_formatStrokeCheck->isChecked();
+    if (m_formatFillCheck->isVisible()) {
+        if (m_formatFillCheck->isChecked()) {
+            const QColor fill = m_formatFillButton->property("panoFormatFill").value<QColor>();
+            if (fill.isValid())
+                style.fillColor = fill;
+        } else {
+            style.fillColor = QColor();
+        }
+    }
+    if (m_formatStartEnding->isVisible()) {
+        const LineEnding value = static_cast<LineEnding>(m_formatStartEnding->currentData().toInt());
+        if (value != base.startEnding)
+            style.startEnding = value;
+    }
+    if (m_formatEndEnding->isVisible()) {
+        const LineEnding value = static_cast<LineEnding>(m_formatEndEnding->currentData().toInt());
+        if (value != base.endEnding)
+            style.endEnding = value;
+    }
+    if (m_formatBlend->isVisible()) {
+        const BlendMode value = static_cast<BlendMode>(m_formatBlend->currentData().toInt());
+        if (value != base.blend)
+            style.blend = value;
+    }
+    if (m_formatOpacity->isVisible()) {
+        const int quantized = qBound(5, qRound(base.opacity * 100.0), 100);
+        if (m_formatOpacity->value() != quantized)
+            style.opacity = qBound(0.05, m_formatOpacity->value() / 100.0, 1.0);
+    }
+    if ((annotation->type == AnnotationType::Rectangle
+         || annotation->type == AnnotationType::Ellipse
+         || annotation->type == AnnotationType::Polygon)
+        && !style.strokeEnabled && !style.hasFill()) {
+        showStatus(tr("形状的描边和填充不能同时关闭。"));
+        return;
+    }
     m_view->applyStyleToAnnotation(annotation->id, style);
 }
 
@@ -3216,7 +3293,7 @@ void ReaderWorkspace::openQuickColorMenu(PdfView::Tool tool, const QPoint &globa
         const QColor color(colors.at(i));
         QPixmap swatch(18, 18);
         swatch.fill(color);
-        QAction *action = menu.addAction(QIcon(swatch), QString());
+        QAction *action = menu.addAction(QIcon(swatch), tr("槽 %1").arg(i + 1));
         action->setToolTip(color.name(QColor::HexArgb));
         connect(action, &QAction::triggered, this, [this, tool, id, color] {
             ToolPresets *store = m_session ? m_session->toolPresets() : nullptr;
@@ -3240,18 +3317,20 @@ void ReaderWorkspace::openQuickColorMenu(PdfView::Tool tool, const QPoint &globa
         ToolPresets *store = m_session ? m_session->toolPresets() : nullptr;
         if (!store)
             return;
-        QStringList colors = store->quickColors(id);
+        const QStringList colors = store->quickColors(id);
+        if (colors.isEmpty())
+            return;
         bool ok = false;
-        const QString choice = QInputDialog::getItem(this, tr("编辑快捷颜色"),
-                                                     tr("选择要修改的槽"),
-                                                     colors, 0, false, &ok);
+        const int slot = QInputDialog::getInt(this, tr("编辑快捷颜色"),
+                                              tr("要修改的槽（1–%1）：").arg(colors.size()),
+                                              1, 1, colors.size(), 1, &ok);
         if (!ok)
             return;
-        const int index = colors.indexOf(choice);
-        const QColor picked = QColorDialog::getColor(QColor(choice), this,
+        const int index = slot - 1;
+        const QColor picked = QColorDialog::getColor(QColor(colors.at(index)), this,
                                                      tr("快捷颜色"),
                                                      QColorDialog::ShowAlphaChannel);
-        if (!picked.isValid() || index < 0)
+        if (!picked.isValid())
             return;
         store->setQuickColor(id, index, picked);
         QString error;
@@ -3358,7 +3437,7 @@ void ReaderWorkspace::setControlsFromStyle(const AnnotationStyle &style)
         updateColorButton(m_fillButton,
                           safeColor(style.fillColor, QColor(0xFF, 0xE0, 0x66)));
     if (m_widthSpin)
-        m_widthSpin->setValue(qBound(0.25, style.strokeWidthPt, 20.0));
+        m_widthSpin->setValue(qBound(0.25, style.strokeWidthPt, 200.0));
     if (m_opacitySlider) {
         m_opacitySlider->setValue(qBound(5, qRound(style.opacity * 100.0), 100));
         if (m_opacityValue)
@@ -3578,7 +3657,10 @@ void ReaderWorkspace::updateContextToolBar()
                || (objectMode && (annotation->type == AnnotationType::Rectangle
                                   || annotation->type == AnnotationType::Ellipse
                                   || annotation->type == AnnotationType::Polygon))) {
-        hint = objectMode ? tr("编辑选中形状") : tr("拖动绘制形状");
+        hint = objectMode ? tr("编辑选中形状")
+                          : (tool == PdfView::Tool::Polygon
+                                 ? tr("单击添加顶点，双击或 Enter 完成")
+                                 : tr("拖动绘制形状"));
         color = true;
         fill = true;
         width = true;
@@ -3590,7 +3672,10 @@ void ReaderWorkspace::updateContextToolBar()
                || tool == PdfView::Tool::Polyline
                || (objectMode && (annotation->type == AnnotationType::Line
                                   || annotation->type == AnnotationType::Polyline))) {
-        hint = objectMode ? tr("编辑选中直线") : tr("拖动绘制直线");
+        hint = objectMode ? tr("编辑选中直线")
+                          : (tool == PdfView::Tool::Polyline
+                                 ? tr("单击添加顶点，双击或 Enter 完成")
+                                 : tr("拖动绘制直线"));
         color = true;
         width = true;
         lineStyle = true;

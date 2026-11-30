@@ -4,6 +4,7 @@
 
 #include <QDateTime>
 #include <QJsonArray>
+#include <QLineF>
 #include <QJsonValue>
 #include <QUuid>
 
@@ -216,6 +217,41 @@ QJsonObject Annotation::toJson() const
     return root;
 }
 
+bool isValidPathGeometry(AnnotationType type, const QVector<QPointF> &points,
+                         QString *errorMessage)
+{
+    const auto reject = [errorMessage](const QString &message) {
+        if (errorMessage)
+            *errorMessage = message;
+        return false;
+    };
+    if (type != AnnotationType::Polyline && type != AnnotationType::Polygon)
+        return true;
+    if (points.size() < (type == AnnotationType::Polygon ? 3 : 2))
+        return reject(type == AnnotationType::Polygon
+                          ? QStringLiteral("多边形至少需要三个顶点。")
+                          : QStringLiteral("折线至少需要两个顶点。"));
+    for (const QPointF &point : points) {
+        if (!std::isfinite(point.x()) || !std::isfinite(point.y()))
+            return reject(QStringLiteral("顶点坐标必须是有限数值。"));
+    }
+    for (int index = 1; index < points.size(); ++index) {
+        if (QLineF(points.at(index - 1), points.at(index)).length() < 1e-4)
+            return reject(QStringLiteral("相邻顶点不能重合。"));
+    }
+    if (type == AnnotationType::Polyline)
+        return true;
+    double area2 = 0.0;
+    for (int index = 0; index < points.size(); ++index) {
+        const QPointF &a = points.at(index);
+        const QPointF &b = points.at((index + 1) % points.size());
+        area2 += a.x() * b.y() - b.x() * a.y();
+    }
+    if (std::abs(area2) < 1.0)
+        return reject(QStringLiteral("多边形顶点不能共线。"));
+    return true;
+}
+
 bool Annotation::fromJson(const QJsonObject &object, Annotation *out, QString *error)
 {
     const auto fail = [error](const QString &message) {
@@ -324,6 +360,12 @@ bool Annotation::fromJson(const QJsonObject &object, Annotation *out, QString *e
             result.path.append(point);
         }
         result.rect = pathBounds(result.path);
+        if ((result.type == AnnotationType::Polyline
+             || result.type == AnnotationType::Polygon)) {
+            QString geometryError;
+            if (!isValidPathGeometry(result.type, result.path, &geometryError))
+                return fail(QStringLiteral("标注 %1：%2").arg(result.id, geometryError));
+        }
     } else if (!readRect(&result.rect)) {
         return fail(QStringLiteral("标注 %1 的几何矩形无效").arg(result.id));
     }
@@ -619,14 +661,5 @@ bool lineEndingFromString(const QString &name, LineEnding *ending)
     return true;
 }
 
-bool annotationUsesSchema3(const Annotation &annotation)
-{
-    if (annotation.type == AnnotationType::Squiggly
-        || annotation.type == AnnotationType::Polyline
-        || annotation.type == AnnotationType::Polygon)
-        return true;
-    return annotation.style.startEnding != LineEnding::None
-        || annotation.style.endEnding != LineEnding::None;
-}
 
 } // namespace pano

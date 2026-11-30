@@ -248,6 +248,9 @@ private:
     void finishTextSelection();
     void beginDraw(int pageIndex, const QPointF &pagePoint);
     void finishMultiPoint();
+    void resetMultiPointState();
+    void updateMultiPointPreview(const QPointF &viewPos);
+    void paintMultiPointPreview(QPainter &painter);
     void updateDraw(int pageIndex, const QPointF &pagePoint);
     void finishDraw();
     void beginAnnotationDrag(const QString &annotationId, const QPointF &viewPos);
@@ -298,6 +301,8 @@ private:
     QVector<QPointF> m_multiPoints;
     int m_multiPage = -1;
     bool m_multiActive = false;
+    QPointF m_multiPreviewPage;
+    bool m_multiPreviewValid = false;
     Annotation m_editOriginal;
     QString m_editId;
 

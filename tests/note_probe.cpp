@@ -173,7 +173,7 @@ int main(int argc, char **argv)
     check(session.moveTreeNode(independentId, groupB, &error), "move note into group");
     check(session.moveTreeNodeUp(independentId, &error), "move note up");
 
-    check(session.saveNow(&error), "save schema 2");
+    check(session.saveNow(&error), "save schema 3");
     const QString annotationsPath =
         QDir(root).filePath(QStringLiteral("library/") + book.directory
                             + QStringLiteral("/annotations.json"));
@@ -182,7 +182,7 @@ int main(int argc, char **argv)
     const QByteArray saved = file.readAll();
     file.close();
     const QJsonObject savedRoot = QJsonDocument::fromJson(saved).object();
-    check(savedRoot.value(QStringLiteral("schema_version")).toInt() == 2, "schema version 2");
+    check(savedRoot.value(QStringLiteral("schema_version")).toInt() == 3, "schema version 3");
     check(savedRoot.value(QStringLiteral("notes")).toArray().size() == 2, "two notes persisted");
     check(savedRoot.value(QStringLiteral("note_tree")).toArray().size() >= 1, "tree persisted");
 
@@ -228,18 +228,26 @@ int main(int argc, char **argv)
     check(mutate.open(QIODevice::ReadOnly), "read for old schema");
     QJsonObject oldRoot = QJsonDocument::fromJson(mutate.readAll()).object();
     mutate.close();
-    oldRoot.insert(QStringLiteral("schema_version"), 1);
+    oldRoot.insert(QStringLiteral("schema_version"), 2);
     check(mutate.open(QIODevice::WriteOnly | QIODevice::Truncate), "write old schema");
     mutate.write(QJsonDocument(oldRoot).toJson(QJsonDocument::Indented));
     mutate.close();
+    QFile beforeReject(annotationsPath);
+    check(beforeReject.open(QIODevice::ReadOnly), "read old schema bytes");
+    const QByteArray oldBytes = beforeReject.readAll();
+    beforeReject.close();
     {
         pano::DocumentSession reopened(&manager, manager.bookInfo(bookId), &settings);
         QString loadError;
         check(!reopened.load(&loadError), "old schema rejected");
         check(loadError.contains(QStringLiteral("schema_version")), "schema error names version");
     }
+    QFile afterReject(annotationsPath);
+    check(afterReject.open(QIODevice::ReadOnly), "read old schema after rejection");
+    check(afterReject.readAll() == oldBytes, "old schema file remains unchanged");
+    afterReject.close();
     QFile restore(annotationsPath);
-    check(restore.open(QIODevice::WriteOnly | QIODevice::Truncate), "restore schema 2");
+    check(restore.open(QIODevice::WriteOnly | QIODevice::Truncate), "restore schema 3");
     restore.write(latestSaved);
     restore.close();
 
@@ -247,7 +255,7 @@ int main(int argc, char **argv)
     {
         pano::DocumentSession reopened(&manager, manager.bookInfo(bookId), &settings);
         QString loadError;
-        check(reopened.load(&loadError), "reopen schema 2");
+        check(reopened.load(&loadError), "reopen schema 3");
         check(reopened.notes()->size() == 2, "reopen notes count");
         check(reopened.noteTree().nodes().size() == 4, "reopen tree nodes");
         check(reopened.noteForAnnotation(annotation.id) != nullptr, "reopen link");
