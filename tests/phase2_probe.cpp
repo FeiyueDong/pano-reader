@@ -8,6 +8,7 @@
 #include <QKeyEvent>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QMenu>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QScrollBar>
@@ -116,6 +117,22 @@ int main(int argc, char **argv)
               "context bar height stable across tools");
         check(view->viewport()->height() == viewportHeight,
               "context bar keeps reader viewport height");
+        auto *lineGroup = window->findChild<QToolButton *>(QStringLiteral("toolGroup_line"));
+        auto *textGroup = window->findChild<QToolButton *>(QStringLiteral("toolGroup_text"));
+        check(lineGroup && lineGroup->menu() && lineGroup->menu()->actions().size() == 4,
+              "line tool group exposes four members");
+        check(textGroup && textGroup->menu() && textGroup->menu()->actions().size() == 4,
+              "text tool group exposes four members");
+        if (lineGroup && lineGroup->menu() && lineGroup->menu()->actions().size() == 4) {
+            lineGroup->menu()->actions().at(2)->trigger();
+            waitFor(40);
+            check(view->tool() == pano::PdfView::Tool::ArrowDouble,
+                  "tool group menu selects member");
+            lineGroup->click();
+            waitFor(40);
+            check(view->tool() == pano::PdfView::Tool::ArrowDouble,
+                  "tool group button remembers last member");
+        }
         view->setTool(pano::PdfView::Tool::Select);
 
         view->goToPage(0);

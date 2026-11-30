@@ -297,9 +297,12 @@ private:
     QAction *m_forwardAction = nullptr;
     QAction *m_fullscreenAction = nullptr;
     QHash<QAction *, PdfView::Tool> m_toolActions;
+    QHash<QString, PdfView::Tool> m_toolGroupLast;
+    QHash<QString, QToolButton *> m_toolGroupButtons;
 
     QWidget *m_contextWidget = nullptr;
     QLabel *m_contextHint = nullptr;
+    QToolButton *m_contextFormatButton = nullptr;
     QWidget *m_colorWidget = nullptr;
     QWidget *m_fillWidget = nullptr;
     QWidget *m_widthWidget = nullptr;

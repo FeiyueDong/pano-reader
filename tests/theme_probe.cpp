@@ -61,11 +61,11 @@ int main(int argc, char **argv)
     if (themes) {
         themes->setCurrentTheme(ThemeId::Warm, qApp);
         waitFor(200);
-        check(qApp->styleSheet().contains(QStringLiteral("#f2e9dc")), "warm stylesheet applied");
+        check(qApp->styleSheet().contains(QStringLiteral("#eee6da")), "warm stylesheet applied");
         window->grab().save(QStringLiteral("build/probe/theme-warm-library.png"));
         themes->setCurrentTheme(ThemeId::ModernDark, qApp);
         waitFor(200);
-        check(qApp->styleSheet().contains(QStringLiteral("#1c2027")), "dark stylesheet applied");
+        check(qApp->styleSheet().contains(QStringLiteral("#181c22")), "dark stylesheet applied");
         window->grab().save(QStringLiteral("build/probe/theme-dark-library.png"));
     }
     check(window->openBook(bookId), "open book");
@@ -93,11 +93,11 @@ int main(int argc, char **argv)
         }
     }
     waitFor(80);
-    check(qApp->styleSheet().contains(QStringLiteral("#f2e9dc")), "settings theme preview");
+    check(qApp->styleSheet().contains(QStringLiteral("#eee6da")), "settings theme preview");
     dialog.reject();
     waitFor(80);
     check(dialogSettings.settings().themeKey == originalTheme, "settings cancel restores theme key");
-    check(qApp->styleSheet().contains(QStringLiteral("#f4f6f9")), "settings cancel restores appearance");
+    check(qApp->styleSheet().contains(QStringLiteral("#f3f5f7")), "settings cancel restores appearance");
     if (themes) {
         themes->setCurrentTheme(ThemeId::ModernLight, qApp);
         waitFor(100);

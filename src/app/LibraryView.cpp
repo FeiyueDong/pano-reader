@@ -535,8 +535,8 @@ void LibraryView::applyViewMode(bool cover)
     }
     if (cover) {
         m_books->setViewMode(QListView::IconMode);
-        m_books->setIconSize(QSize(112, 150));
-        m_books->setGridSize(QSize(138, 188));
+        m_books->setIconSize(QSize(126, 168));
+        m_books->setGridSize(QSize(156, 212));
         m_books->setWordWrap(true);
         m_books->setResizeMode(QListView::Adjust);
         m_books->setMovement(QListView::Static);
@@ -632,7 +632,7 @@ void LibraryView::refreshBooks()
             IconManager::instance()->icon(QStringLiteral("folder")), shelf.name);
         item->setData(Qt::UserRole, QStringLiteral("shelf"));
         item->setData(Qt::UserRole + 1, shelf.id);
-        item->setSizeHint(m_coverMode ? QSize(138, 76) : QSize(0, 52));
+        item->setSizeHint(m_coverMode ? QSize(156, 212) : QSize(0, 52));
         item->setToolTip(tr("打开书架：%1").arg(shelf.name));
         m_books->addItem(item);
     }
@@ -642,12 +642,12 @@ void LibraryView::refreshBooks()
                                              book.author.isEmpty() ? tr("未知作者") : book.author)
             : QStringLiteral("%1 — %2").arg(book.title,
                                               book.author.isEmpty() ? tr("未知作者") : book.author);
-        auto *item = new QListWidgetItem(coverIcon(book, m_coverMode ? QSize(112, 150) : QSize(44, 58)), text);
+        auto *item = new QListWidgetItem(coverIcon(book, m_coverMode ? QSize(126, 168) : QSize(44, 58)), text);
         item->setData(Qt::UserRole, QStringLiteral("book"));
         item->setData(Qt::UserRole + 1, book.id);
         item->setData(Qt::UserRole + 2, book.deleted);
-        item->setSizeHint(m_coverMode ? QSize(138, 188) : QSize(0, 66));
-        item->setToolTip(book.pdfPath);
+        item->setSizeHint(m_coverMode ? QSize(156, 212) : QSize(0, 66));
+        item->setToolTip(QStringLiteral("%1\n%2\n%3").arg(book.title, book.author, book.pdfPath));
         if (book.deleted)
             item->setText(text + QStringLiteral("\n") + tr("（回收站）"));
         m_books->addItem(item);

@@ -58,6 +58,8 @@ private:
     QTabWidget *m_tabs = nullptr;
     QComboBox *m_themeCombo = nullptr;
     QSpinBox *m_fontSpin = nullptr;
+    QSpinBox *m_editorFontSpin = nullptr;
+    QSpinBox *m_readFontSpin = nullptr;
     QLabel *m_libraryPath = nullptr;
     QCheckBox *m_restoreTabs = nullptr;
     QCheckBox *m_restoreLibrary = nullptr;

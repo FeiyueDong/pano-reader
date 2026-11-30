@@ -1,4 +1,6 @@
 #include "app/MainWindow.h"
+#include "app/NoteEditDialog.h"
+#include "note/MarkdownPreview.h"
 
 #include <QAction>
 #include <QAbstractSpinBox>
@@ -442,7 +444,20 @@ void MainWindow::applyThemeFromSettings()
     ThemeId id = ThemeId::ModernLight;
     if (!ThemeManager::fromKey(m_settings->settings().themeKey, &id))
         id = ThemeId::ModernLight;
-    m_themes->applyAppearance(id, m_settings->settings().uiFontSize, qApp);
+    const int uiPt = m_settings->settings().uiFontSize;
+    qApp->setProperty("panoEditorFontPt", m_settings->settings().editorFontSize);
+    qApp->setProperty("panoReadFontPt", m_settings->settings().readFontSize);
+    m_themes->applyAppearance(id, uiPt, qApp);
+    const QList<QWidget *> widgets = qApp->allWidgets();
+    for (QWidget *widget : widgets) {
+        if (auto *dialog = qobject_cast<NoteEditDialog *>(widget))
+            dialog->applyFontRoles();
+        else if (auto *preview = qobject_cast<MarkdownPreview *>(widget)) {
+            QFont font = preview->font();
+            font.setPointSize(m_settings->settings().readFontSize);
+            preview->setFont(font);
+        }
+    }
 
     for (const Anchor &anchor : std::as_const(anchors)) {
         if (anchor.session->view()->hasDocument())

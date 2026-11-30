@@ -7,6 +7,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QFontDatabase>
 #include <QFormLayout>
 #include <QImage>
 #include <QKeyEvent>
@@ -253,6 +254,7 @@ NoteEditDialog::NoteEditDialog(DocumentSession *session, QWidget *parent)
     layout->addWidget(m_splitter, 1);
     m_highlighter = new MarkdownHighlighter(m_editor->document());
     editor->onImagePasted = [this](const QImage &image) { insertImageData(image); };
+    applyFontRoles();
 
     m_renderStatus = new QLabel(this);
     m_renderStatus->setWordWrap(true);
@@ -457,6 +459,23 @@ bool NoteEditDialog::openExistingNote(const QString &noteId)
     activateWindow();
     m_editor->setFocus();
     return true;
+}
+
+void NoteEditDialog::applyFontRoles()
+{
+    const int editorPt = qApp->property("panoEditorFontPt").toInt();
+    if (m_editor) {
+        QFont editorFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        if (editorPt > 0)
+            editorFont.setPointSize(editorPt);
+        m_editor->setFont(editorFont);
+    }
+    const int readPt = qApp->property("panoReadFontPt").toInt();
+    if (m_preview && readPt > 0) {
+        QFont previewFont = m_preview->font();
+        previewFont.setPointSize(readPt);
+        m_preview->setFont(previewFont);
+    }
 }
 
 void NoteEditDialog::updateHeader()

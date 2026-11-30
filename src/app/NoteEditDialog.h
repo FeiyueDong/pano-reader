@@ -43,6 +43,7 @@ public:
     void insertMarkdown(const QString &text);
     void insertAssetMarkdown(const QString &relativePath, const QString &altText);
     DocumentSession *session() const { return m_session; }
+    void applyFontRoles();
 
 signals:
     void saved(const QString &noteId);

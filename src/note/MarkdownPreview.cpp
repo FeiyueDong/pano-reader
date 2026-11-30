@@ -6,6 +6,7 @@
 #include <QPalette>
 #include <QScrollBar>
 #include <QTextCursor>
+#include <QApplication>
 #include <QTextDocument>
 
 namespace pano {
@@ -13,6 +14,12 @@ namespace pano {
 MarkdownPreview::MarkdownPreview(QWidget *parent)
     : QTextBrowser(parent)
 {
+    const int readPt = qApp->property("panoReadFontPt").toInt();
+    if (readPt > 0) {
+        QFont f = font();
+        f.setPointSize(readPt);
+        setFont(f);
+    }
     setReadOnly(true);
     setFrameShape(QFrame::NoFrame);
     setOpenExternalLinks(false);

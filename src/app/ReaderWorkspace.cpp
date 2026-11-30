@@ -11,6 +11,8 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QEvent>
@@ -18,6 +20,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -44,6 +47,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSettings>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -58,6 +62,7 @@
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 
 #include "annotation/AnnotationRenderer.h"
 #include "common/TimeUtils.h"
@@ -78,6 +83,177 @@
 namespace pano {
 
 namespace {
+
+QString toolIconName(PdfView::Tool tool)
+{
+    switch (tool) {
+    case PdfView::Tool::Select: return QStringLiteral("mouse-pointer-2");
+    case PdfView::Tool::Hand: return QStringLiteral("hand");
+    case PdfView::Tool::RegionSelect: return QStringLiteral("scan");
+    case PdfView::Tool::Highlight: return QStringLiteral("highlighter");
+    case PdfView::Tool::Underline: return QStringLiteral("underline");
+    case PdfView::Tool::StrikeOut: return QStringLiteral("strikethrough");
+    case PdfView::Tool::Squiggly: return QStringLiteral("pen-line");
+    case PdfView::Tool::Line: return QStringLiteral("minus");
+    case PdfView::Tool::ArrowSingle: return QStringLiteral("chevron-right");
+    case PdfView::Tool::ArrowDouble: return QStringLiteral("more-horizontal");
+    case PdfView::Tool::Polyline: return QStringLiteral("list-tree");
+    case PdfView::Tool::Polygon: return QStringLiteral("pentagon");
+    case PdfView::Tool::Rectangle: return QStringLiteral("square");
+    case PdfView::Tool::Ellipse: return QStringLiteral("circle");
+    case PdfView::Tool::Pencil: return QStringLiteral("pencil");
+    case PdfView::Tool::Highlighter: return QStringLiteral("highlighter");
+    case PdfView::Tool::Eraser: return QStringLiteral("eraser");
+    case PdfView::Tool::Note: return QStringLiteral("sticky-note");
+    default: return QStringLiteral("mouse-pointer-2");
+    }
+}
+
+QString toolStableId(PdfView::Tool tool)
+{
+    switch (tool) {
+    case PdfView::Tool::Select: return QStringLiteral("select");
+    case PdfView::Tool::Hand: return QStringLiteral("hand");
+    case PdfView::Tool::RegionSelect: return QStringLiteral("region");
+    case PdfView::Tool::Highlight: return QStringLiteral("text_highlight");
+    case PdfView::Tool::Underline: return QStringLiteral("underline");
+    case PdfView::Tool::StrikeOut: return QStringLiteral("strikeout");
+    case PdfView::Tool::Squiggly: return QStringLiteral("squiggly");
+    case PdfView::Tool::Line: return QStringLiteral("line");
+    case PdfView::Tool::ArrowSingle: return QStringLiteral("arrow_single");
+    case PdfView::Tool::ArrowDouble: return QStringLiteral("arrow_double");
+    case PdfView::Tool::Polyline: return QStringLiteral("polyline");
+    case PdfView::Tool::Polygon: return QStringLiteral("polygon");
+    case PdfView::Tool::Rectangle: return QStringLiteral("rectangle");
+    case PdfView::Tool::Ellipse: return QStringLiteral("ellipse");
+    case PdfView::Tool::Pencil: return QStringLiteral("pencil");
+    case PdfView::Tool::Highlighter: return QStringLiteral("highlighter");
+    case PdfView::Tool::Eraser: return QStringLiteral("eraser");
+    case PdfView::Tool::Note: return QStringLiteral("note_point");
+    default: return QString();
+    }
+}
+
+QString toolGroupForTool(PdfView::Tool tool)
+{
+    switch (tool) {
+    case PdfView::Tool::Highlight:
+    case PdfView::Tool::Underline:
+    case PdfView::Tool::StrikeOut:
+    case PdfView::Tool::Squiggly:
+        return QStringLiteral("text");
+    case PdfView::Tool::Line:
+    case PdfView::Tool::ArrowSingle:
+    case PdfView::Tool::ArrowDouble:
+    case PdfView::Tool::Polyline:
+        return QStringLiteral("line");
+    case PdfView::Tool::Rectangle:
+    case PdfView::Tool::Ellipse:
+    case PdfView::Tool::Polygon:
+        return QStringLiteral("shape");
+    case PdfView::Tool::Pencil:
+    case PdfView::Tool::Highlighter:
+        return QStringLiteral("brush");
+    default:
+        return QString();
+    }
+}
+
+QString toolGroupLabel(const QString &group)
+{
+    if (group == QStringLiteral("text"))
+        return QObject::tr("文本标注");
+    if (group == QStringLiteral("line"))
+        return QObject::tr("线与箭头");
+    if (group == QStringLiteral("shape"))
+        return QObject::tr("形状");
+    if (group == QStringLiteral("brush"))
+        return QObject::tr("画笔");
+    return QString();
+}
+
+QPixmap quickColorPreview(PdfView::Tool tool, const QColor &color)
+{
+    QPixmap pixmap(48, 30);
+    pixmap.fill(QColor(QStringLiteral("#F8F9FB")));
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(QColor(QStringLiteral("#D5DBE3")), 1));
+    painter.drawRoundedRect(QRectF(0.5, 0.5, 47, 29), 3, 3);
+    painter.setPen(QPen(color, 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(color);
+    switch (tool) {
+    case PdfView::Tool::Highlight:
+    case PdfView::Tool::Underline:
+    case PdfView::Tool::StrikeOut:
+    case PdfView::Tool::Squiggly: {
+        const QRectF band(8, 11, 32, 8);
+        QColor fill = color;
+        fill.setAlpha(90);
+        painter.fillRect(band, fill);
+        if (tool == PdfView::Tool::Underline)
+            painter.drawLine(QPointF(8, 21), QPointF(40, 21));
+        else if (tool == PdfView::Tool::StrikeOut)
+            painter.drawLine(QPointF(8, 15), QPointF(40, 15));
+        else if (tool == PdfView::Tool::Squiggly) {
+            QPainterPath wave;
+            wave.moveTo(8, 22);
+            for (int x = 9; x <= 40; ++x)
+                wave.lineTo(x, 22 + ((x / 2) % 2 ? -1.2 : 1.2));
+            painter.drawPath(wave);
+        }
+        break;
+    }
+    case PdfView::Tool::ArrowSingle:
+        painter.drawLine(QPointF(9, 22), QPointF(38, 8));
+        painter.drawLine(QPointF(38, 8), QPointF(30, 9));
+        painter.drawLine(QPointF(38, 8), QPointF(35, 16));
+        break;
+    case PdfView::Tool::ArrowDouble:
+        painter.drawLine(QPointF(9, 22), QPointF(38, 8));
+        painter.drawLine(QPointF(38, 8), QPointF(30, 9));
+        painter.drawLine(QPointF(38, 8), QPointF(35, 16));
+        painter.drawLine(QPointF(9, 22), QPointF(17, 21));
+        painter.drawLine(QPointF(9, 22), QPointF(12, 14));
+        break;
+    case PdfView::Tool::Line:
+    case PdfView::Tool::Polyline:
+        painter.drawLine(QPointF(8, 22), QPointF(24, 10));
+        painter.drawLine(QPointF(24, 10), QPointF(40, 20));
+        break;
+    case PdfView::Tool::Rectangle:
+        painter.drawRoundedRect(QRectF(9, 7, 30, 17), 2, 2);
+        break;
+    case PdfView::Tool::Ellipse:
+        painter.drawEllipse(QRectF(9, 7, 30, 17));
+        break;
+    case PdfView::Tool::Polygon: {
+        QPolygonF poly;
+        poly << QPointF(10, 22) << QPointF(18, 7) << QPointF(36, 9) << QPointF(39, 22);
+        painter.drawPolygon(poly);
+        break;
+    }
+    case PdfView::Tool::Pencil:
+    case PdfView::Tool::Highlighter: {
+        QPainterPath path;
+        path.moveTo(8, 21);
+        path.cubicTo(17, 4, 26, 27, 40, 10);
+        painter.drawPath(path);
+        break;
+    }
+    case PdfView::Tool::Eraser:
+        painter.drawEllipse(QPointF(24, 15), 8, 8);
+        break;
+    case PdfView::Tool::Note:
+        painter.drawEllipse(QPointF(24, 11), 5, 5);
+        painter.drawLine(QPointF(24, 16), QPointF(24, 23));
+        break;
+    default:
+        painter.drawLine(QPointF(9, 15), QPointF(39, 15));
+        break;
+    }
+    return pixmap;
+}
 
 QString annotationExcerpt(const Annotation &annotation, int maxLength = 42)
 {
@@ -881,25 +1057,73 @@ QToolBar *ReaderWorkspace::buildPrimaryToolBar()
         });
         return action;
     };
+    auto addToolGroup = [&](const QString &groupId, PdfView::Tool defaultTool,
+                            const QVector<QPair<PdfView::Tool, QString>> &members) {
+        auto *button = new QToolButton(bar);
+        button->setObjectName(QStringLiteral("toolGroup_") + groupId);
+        button->setPopupMode(QToolButton::MenuButtonPopup);
+        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        button->setAutoRaise(true);
+        button->setCheckable(true);
+        button->setIcon(IconManager::instance()->icon(toolIconName(defaultTool)));
+        button->setToolTip(tr("%1（左键使用上次工具，箭头选择）").arg(toolGroupLabel(groupId)));
+        auto *menu = new QMenu(button);
+        menu->setToolTipsVisible(true);
+        for (const auto &member : members) {
+            QAction *action = menu->addAction(IconManager::instance()->icon(toolIconName(member.first)),
+                                              member.second);
+            action->setCheckable(true);
+            m_toolActions.insert(action, member.first);
+            connect(action, &QAction::triggered, this, [this, groupId, button, member] {
+                if (m_syncingTool)
+                    return;
+                m_toolGroupLast.insert(groupId, member.first);
+                QSettings settings;
+                settings.setValue(QStringLiteral("reader/toolGroup/") + groupId,
+                                  toolStableId(member.first));
+                button->setIcon(IconManager::instance()->icon(toolIconName(member.first)));
+                m_view->setTool(member.first);
+            });
+        }
+        button->setMenu(menu);
+        const QSettings settings;
+        const QString stored = settings.value(QStringLiteral("reader/toolGroup/") + groupId).toString();
+        PdfView::Tool last = defaultTool;
+        for (const auto &member : members) {
+            if (toolStableId(member.first) == stored)
+                last = member.first;
+        }
+        m_toolGroupLast.insert(groupId, last);
+        m_toolGroupButtons.insert(groupId, button);
+        button->setIcon(IconManager::instance()->icon(toolIconName(last)));
+        connect(button, &QToolButton::clicked, this, [this, groupId] {
+            if (m_syncingTool)
+                return;
+            m_view->setTool(m_toolGroupLast.value(groupId, PdfView::Tool::Select));
+        });
+        bar->addWidget(button);
+    };
     addTool(PdfView::Tool::Select, QStringLiteral("mouse-pointer-2"), tr("选择/移动"));
     addTool(PdfView::Tool::Hand, QStringLiteral("hand"), tr("抓手"));
     addTool(PdfView::Tool::RegionSelect, QStringLiteral("scan"), tr("框选"));
     bar->addSeparator();
-    addTool(PdfView::Tool::Highlight, QStringLiteral("highlighter"), tr("文本高亮"));
-    addTool(PdfView::Tool::Underline, QStringLiteral("underline"), tr("下划线"));
-    addTool(PdfView::Tool::StrikeOut, QStringLiteral("strikethrough"), tr("删除线"));
-    addTool(PdfView::Tool::Squiggly, QStringLiteral("pen-line"), tr("波浪线"));
-    bar->addSeparator();
-    addTool(PdfView::Tool::Line, QStringLiteral("minus"), tr("直线"));
-    addTool(PdfView::Tool::ArrowSingle, QStringLiteral("chevron-right"), tr("单向箭头"));
-    addTool(PdfView::Tool::ArrowDouble, QStringLiteral("more-horizontal"), tr("双向箭头"));
-    addTool(PdfView::Tool::Polyline, QStringLiteral("list-tree"), tr("折线"));
-    addTool(PdfView::Tool::Polygon, QStringLiteral("square"), tr("多边形"));
-    addTool(PdfView::Tool::Rectangle, QStringLiteral("square"), tr("矩形"));
-    addTool(PdfView::Tool::Ellipse, QStringLiteral("circle"), tr("椭圆"));
-    bar->addSeparator();
-    addTool(PdfView::Tool::Pencil, QStringLiteral("pencil"), tr("铅笔"));
-    addTool(PdfView::Tool::Highlighter, QStringLiteral("highlighter"), tr("荧光笔"));
+    addToolGroup(QStringLiteral("text"), PdfView::Tool::Highlight,
+                 {{PdfView::Tool::Highlight, tr("文本高亮")},
+                  {PdfView::Tool::Underline, tr("下划线")},
+                  {PdfView::Tool::StrikeOut, tr("删除线")},
+                  {PdfView::Tool::Squiggly, tr("波浪线")}});
+    addToolGroup(QStringLiteral("line"), PdfView::Tool::Line,
+                 {{PdfView::Tool::Line, tr("直线")},
+                  {PdfView::Tool::ArrowSingle, tr("单向箭头")},
+                  {PdfView::Tool::ArrowDouble, tr("双向箭头")},
+                  {PdfView::Tool::Polyline, tr("折线")}});
+    addToolGroup(QStringLiteral("shape"), PdfView::Tool::Rectangle,
+                 {{PdfView::Tool::Rectangle, tr("矩形")},
+                  {PdfView::Tool::Ellipse, tr("椭圆")},
+                  {PdfView::Tool::Polygon, tr("多边形")}});
+    addToolGroup(QStringLiteral("brush"), PdfView::Tool::Pencil,
+                 {{PdfView::Tool::Pencil, tr("铅笔")},
+                  {PdfView::Tool::Highlighter, tr("荧光笔")}});
     addTool(PdfView::Tool::Eraser, QStringLiteral("eraser"), tr("对象橡皮"));
     bar->addSeparator();
     addTool(PdfView::Tool::Note, QStringLiteral("sticky-note"), tr("附着笔记"));
@@ -979,6 +1203,17 @@ QToolBar *ReaderWorkspace::buildContextToolBar()
     m_contextHint = new QLabel(tr("选择工具或对象后调整样式"), m_contextWidget);
     m_contextHint->setObjectName(QStringLiteral("readerContextHint"));
     layout->addWidget(m_contextHint);
+    m_contextFormatButton = new QToolButton(m_contextWidget);
+    m_contextFormatButton->setObjectName(QStringLiteral("readerContextFormatButton"));
+    m_contextFormatButton->setText(tr("设置格式"));
+    m_contextFormatButton->setIcon(IconManager::instance()->icon(QStringLiteral("settings")));
+    m_contextFormatButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_contextFormatButton->setVisible(false);
+    connect(m_contextFormatButton, &QToolButton::clicked, this, [this] {
+        if (m_rightTabs)
+            m_rightTabs->setCurrentIndex(2);
+    });
+    layout->addWidget(m_contextFormatButton);
 
     m_colorWidget = new QWidget(m_contextWidget);
     auto *colorLayout = new QHBoxLayout(m_colorWidget);
@@ -3275,6 +3510,14 @@ void ReaderWorkspace::updateToolActions()
     const PdfView::Tool current = m_view->tool();
     for (auto it = m_toolActions.constBegin(); it != m_toolActions.constEnd(); ++it)
         it.key()->setChecked(it.value() == current);
+    const QString activeGroup = toolGroupForTool(current);
+    for (auto it = m_toolGroupButtons.constBegin(); it != m_toolGroupButtons.constEnd(); ++it) {
+        const bool active = (it.key() == activeGroup);
+        QToolButton *button = it.value();
+        button->setChecked(active);
+        const PdfView::Tool shown = active ? current : m_toolGroupLast.value(it.key(), PdfView::Tool::Select);
+        button->setIcon(IconManager::instance()->icon(toolIconName(shown)));
+    }
     m_syncingTool = false;
 }
 
@@ -3288,14 +3531,24 @@ void ReaderWorkspace::openQuickColorMenu(PdfView::Tool tool, const QPoint &globa
     ToolPresets *presets = m_session->toolPresets();
     QMenu menu(this);
     menu.setToolTipsVisible(true);
+
+    auto *panel = new QWidget(&menu);
+    auto *grid = new QGridLayout(panel);
+    grid->setContentsMargins(6, 6, 6, 4);
+    grid->setSpacing(5);
     const QStringList colors = presets->quickColors(id);
-    for (int i = 0; i < colors.size(); ++i) {
+    QColor current = presets->style(id).strokeColor;
+    for (int i = 0; i < colors.size() && i < 7; ++i) {
         const QColor color(colors.at(i));
-        QPixmap swatch(18, 18);
-        swatch.fill(color);
-        QAction *action = menu.addAction(QIcon(swatch), tr("槽 %1").arg(i + 1));
-        action->setToolTip(color.name(QColor::HexArgb));
-        connect(action, &QAction::triggered, this, [this, tool, id, color] {
+        auto *button = new QToolButton(panel);
+        button->setObjectName(QStringLiteral("quickColorButton%1").arg(i + 1));
+        button->setIcon(QIcon(quickColorPreview(tool, color)));
+        button->setIconSize(QSize(48, 30));
+        button->setAutoRaise(true);
+        button->setCheckable(true);
+        button->setChecked(color == current);
+        button->setToolTip(tr("槽 %1 · %2").arg(i + 1).arg(color.name(QColor::HexArgb)));
+        connect(button, &QToolButton::clicked, this, [this, tool, id, color, &menu] {
             ToolPresets *store = m_session ? m_session->toolPresets() : nullptr;
             if (!store)
                 return;
@@ -3309,8 +3562,13 @@ void ReaderWorkspace::openQuickColorMenu(PdfView::Tool tool, const QPoint &globa
             m_view->setDefaultStyle(style);
             updateStylePanel();
             updateContextToolBar();
+            menu.close();
         });
+        grid->addWidget(button, i / 4, i % 4);
     }
+    auto *widgetAction = new QWidgetAction(&menu);
+    widgetAction->setDefaultWidget(panel);
+    menu.addAction(widgetAction);
     menu.addSeparator();
     QAction *edit = menu.addAction(tr("编辑快捷颜色…"));
     connect(edit, &QAction::triggered, this, [this, tool, id] {
@@ -3320,22 +3578,42 @@ void ReaderWorkspace::openQuickColorMenu(PdfView::Tool tool, const QPoint &globa
         const QStringList colors = store->quickColors(id);
         if (colors.isEmpty())
             return;
-        bool ok = false;
-        const int slot = QInputDialog::getInt(this, tr("编辑快捷颜色"),
-                                              tr("要修改的槽（1–%1）：").arg(colors.size()),
-                                              1, 1, colors.size(), 1, &ok);
-        if (!ok)
-            return;
-        const int index = slot - 1;
-        const QColor picked = QColorDialog::getColor(QColor(colors.at(index)), this,
-                                                     tr("快捷颜色"),
-                                                     QColorDialog::ShowAlphaChannel);
-        if (!picked.isValid())
-            return;
-        store->setQuickColor(id, index, picked);
-        QString error;
-        if (!store->save(&error) && !error.isEmpty())
-            showStatus(error);
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("编辑快捷颜色"));
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *hint = new QLabel(tr("按槽位编辑；选择槽位后挑选颜色。允许不同槽位使用相同颜色。"),
+                                &dialog);
+        hint->setWordWrap(true);
+        layout->addWidget(hint);
+        auto *grid = new QGridLayout;
+        for (int i = 0; i < colors.size() && i < 7; ++i) {
+            auto *button = new QToolButton(&dialog);
+            button->setIcon(QIcon(quickColorPreview(tool, QColor(colors.at(i)))));
+            button->setIconSize(QSize(48, 30));
+            button->setText(tr("槽 %1").arg(i + 1));
+            button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+            connect(button, &QToolButton::clicked, &dialog, [this, &dialog, store, id, i, button] {
+                const QColor picked = QColorDialog::getColor(
+                    QColor(store->quickColors(id).value(i)), &dialog, tr("快捷颜色"),
+                    QColorDialog::ShowAlphaChannel);
+                if (!picked.isValid())
+                    return;
+                store->setQuickColor(id, i, picked);
+                button->setIcon(QIcon(quickColorPreview(m_view->tool(), picked)));
+            });
+            grid->addWidget(button, i / 4, i % 4);
+        }
+        layout->addLayout(grid);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel,
+                                             &dialog);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+        if (dialog.exec() == QDialog::Accepted) {
+            QString error;
+            if (!store->save(&error) && !error.isEmpty())
+                showStatus(error);
+        }
     });
     menu.exec(globalPos);
 }
@@ -3604,9 +3882,25 @@ void ReaderWorkspace::updateContextToolBar()
     const PdfView::Tool tool = m_view->tool();
     const Annotation *annotation = currentAnnotation();
     const bool objectMode = tool == PdfView::Tool::Select && annotation;
-    const AnnotationStyle style = objectMode ? annotation->style
-                                             : m_view->defaultStyle();
-    setControlsFromStyle(style);
+    if (m_contextFormatButton)
+        m_contextFormatButton->setVisible(objectMode);
+    if (objectMode) {
+        if (m_contextHint) {
+            m_contextHint->setText(tr("已选择：%1 · 属性在“格式”面板中编辑")
+                                      .arg(annotationTypeDisplayName(annotation->type)));
+            m_contextHint->setVisible(true);
+        }
+        QWidget *const controls[] = {m_colorWidget, m_fillWidget, m_widthWidget,
+                                     m_opacityWidget, m_lineStyleWidget, m_blendWidget,
+                                     m_eraserWidget};
+        for (QWidget *widget : controls)
+            if (widget)
+                widget->setVisible(false);
+        return;
+    }
+    if (m_contextFormatButton)
+        m_contextFormatButton->setVisible(false);
+    setControlsFromStyle(m_view->defaultStyle());
     if (m_eraserRadiusSpin && m_view)
         m_eraserRadiusSpin->setValue(m_view->eraserRadius());
 

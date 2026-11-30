@@ -12,6 +12,8 @@ namespace pano {
 struct AppSettings {
     QString themeKey = QStringLiteral("modern-light");
     int uiFontSize = 11;
+    int editorFontSize = 11;
+    int readFontSize = 12;
     bool restoreLastLibrary = true;
     bool restoreOpenTabs = true;
     QString lastLibraryPath;
@@ -52,6 +54,8 @@ public:
 
     void setThemeKey(const QString &key);
     void setUiFontSize(int points);
+    void setEditorFontSize(int points);
+    void setReadFontSize(int points);
     void setRestoreLastLibrary(bool restore);
     void setRestoreOpenTabs(bool restore);
     void setAutosaveSeconds(int seconds);

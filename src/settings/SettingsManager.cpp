@@ -45,7 +45,9 @@ void SettingsManager::load()
             const QString theme = root.value(QStringLiteral("theme")).toString();
             if (!theme.isEmpty())
                 m_settings.themeKey = theme;
-            m_settings.uiFontSize = qBound(8, root.value(QStringLiteral("ui_font_size")).toInt(11), 18);
+            m_settings.uiFontSize = qBound(8, root.value(QStringLiteral("ui_font_size")).toInt(11), 24);
+            m_settings.editorFontSize = qBound(8, root.value(QStringLiteral("editor_font_size")).toInt(11), 24);
+            m_settings.readFontSize = qBound(8, root.value(QStringLiteral("read_font_size")).toInt(12), 28);
             m_settings.restoreLastLibrary =
                 root.value(QStringLiteral("restore_last_library")).toBool(true);
             m_settings.restoreOpenTabs = root.value(QStringLiteral("restore_open_tabs")).toBool(true);
@@ -117,6 +119,8 @@ bool SettingsManager::save(QString *errorMessage)
     general.insert(QStringLiteral("schema_version"), 1);
     general.insert(QStringLiteral("theme"), m_settings.themeKey);
     general.insert(QStringLiteral("ui_font_size"), m_settings.uiFontSize);
+    general.insert(QStringLiteral("editor_font_size"), m_settings.editorFontSize);
+    general.insert(QStringLiteral("read_font_size"), m_settings.readFontSize);
     general.insert(QStringLiteral("restore_last_library"), m_settings.restoreLastLibrary);
     general.insert(QStringLiteral("restore_open_tabs"), m_settings.restoreOpenTabs);
     general.insert(QStringLiteral("autosave_seconds"), m_settings.autosaveSeconds);
@@ -160,10 +164,28 @@ void SettingsManager::setThemeKey(const QString &key)
 
 void SettingsManager::setUiFontSize(int points)
 {
-    const int bounded = qBound(8, points, 18);
+    const int bounded = qBound(8, points, 24);
     if (m_settings.uiFontSize == bounded)
         return;
     m_settings.uiFontSize = bounded;
+    emit settingsChanged();
+}
+
+void SettingsManager::setEditorFontSize(int points)
+{
+    const int bounded = qBound(8, points, 24);
+    if (m_settings.editorFontSize == bounded)
+        return;
+    m_settings.editorFontSize = bounded;
+    emit settingsChanged();
+}
+
+void SettingsManager::setReadFontSize(int points)
+{
+    const int bounded = qBound(8, points, 28);
+    if (m_settings.readFontSize == bounded)
+        return;
+    m_settings.readFontSize = bounded;
     emit settingsChanged();
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QColor>
 #include <QObject>
 #include <QString>
 #include <QVector>
@@ -22,6 +23,38 @@ struct ThemeInfo {
     QString description;
 };
 
+struct ThemeColors {
+    QColor window;
+    QColor panel;
+    QColor canvas;
+    QColor text;
+    QColor muted;
+    QColor border;
+    QColor accent;
+    QColor accentText;
+    QColor field;
+    QColor fieldFocus;
+    QColor hover;
+    QColor selected;
+    QColor selectedText;
+    QColor disabled;
+    QColor error;
+    QColor warning;
+    QColor codeBackground;
+    QColor quoteBackground;
+};
+
+struct UiMetrics {
+    int controlHeight = 30;
+    int iconSmall = 16;
+    int iconNormal = 20;
+    int iconLarge = 24;
+    int radius = 4;
+    int spacingSmall = 4;
+    int spacingMedium = 8;
+    int spacingLarge = 12;
+};
+
 class ThemeManager : public QObject
 {
     Q_OBJECT
@@ -33,6 +66,8 @@ public:
     static QString keyFor(ThemeId id);
     static bool fromKey(const QString &key, ThemeId *id);
     static QString displayName(ThemeId id);
+    static ThemeColors colors(ThemeId id);
+    static UiMetrics metrics();
     static QString styleSheet(ThemeId id);
 
     ThemeId currentTheme() const { return m_current; }

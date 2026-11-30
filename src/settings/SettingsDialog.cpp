@@ -95,10 +95,22 @@ QWidget *SettingsDialog::buildAppearanceTab()
     form->addRow(tr("主题"), m_themeCombo);
 
     m_fontSpin = new QSpinBox(box);
-    m_fontSpin->setRange(8, 18);
+    m_fontSpin->setRange(8, 24);
     m_fontSpin->setSuffix(tr(" pt"));
     connect(m_fontSpin, &QSpinBox::valueChanged, this, &SettingsDialog::applyLiveSettings);
     form->addRow(tr("界面字号"), m_fontSpin);
+
+    m_editorFontSpin = new QSpinBox(box);
+    m_editorFontSpin->setRange(8, 24);
+    m_editorFontSpin->setSuffix(tr(" pt"));
+    connect(m_editorFontSpin, &QSpinBox::valueChanged, this, &SettingsDialog::applyLiveSettings);
+    form->addRow(tr("编辑器字号"), m_editorFontSpin);
+
+    m_readFontSpin = new QSpinBox(box);
+    m_readFontSpin->setRange(8, 28);
+    m_readFontSpin->setSuffix(tr(" pt"));
+    connect(m_readFontSpin, &QSpinBox::valueChanged, this, &SettingsDialog::applyLiveSettings);
+    form->addRow(tr("阅读字号"), m_readFontSpin);
 
     layout->addWidget(box);
     auto *note = new QLabel(tr("主题和字号会立即应用到所有已打开的阅读标签；PDF 页面和已有标注颜色不受影响。"),
@@ -344,6 +356,10 @@ void SettingsDialog::loadValues()
     if (themeIndex >= 0)
         m_themeCombo->setCurrentIndex(themeIndex);
     m_fontSpin->setValue(settings.uiFontSize);
+    if (m_editorFontSpin)
+        m_editorFontSpin->setValue(settings.editorFontSize);
+    if (m_readFontSpin)
+        m_readFontSpin->setValue(settings.readFontSize);
     m_libraryPath->setText(settings.lastLibraryPath.isEmpty() ? tr("（未打开书库）")
                                                                : settings.lastLibraryPath);
     m_restoreLibrary->setChecked(settings.restoreLastLibrary);
@@ -456,6 +472,10 @@ void SettingsDialog::applyLiveSettings()
         id = ThemeId::ModernLight;
     m_settings->setThemeKey(themeKey);
     m_settings->setUiFontSize(m_fontSpin->value());
+    if (m_editorFontSpin)
+        m_settings->setEditorFontSize(m_editorFontSpin->value());
+    if (m_readFontSpin)
+        m_settings->setReadFontSize(m_readFontSpin->value());
     m_themes->applyAppearance(id, m_fontSpin->value(), qApp);
 }
 
@@ -506,6 +526,8 @@ void SettingsDialog::restoreAppliedSettings()
     if (m_settings) {
         m_settings->setThemeKey(m_appliedSettings.themeKey);
         m_settings->setUiFontSize(m_appliedSettings.uiFontSize);
+        m_settings->setEditorFontSize(m_appliedSettings.editorFontSize);
+        m_settings->setReadFontSize(m_appliedSettings.readFontSize);
         m_settings->setRestoreLastLibrary(m_appliedSettings.restoreLastLibrary);
         m_settings->setRestoreOpenTabs(m_appliedSettings.restoreOpenTabs);
         m_settings->setAutosaveSeconds(m_appliedSettings.autosaveSeconds);
