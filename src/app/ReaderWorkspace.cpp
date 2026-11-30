@@ -90,14 +90,14 @@ QString toolIconName(PdfView::Tool tool)
     case PdfView::Tool::Select: return QStringLiteral("mouse-pointer-2");
     case PdfView::Tool::Hand: return QStringLiteral("hand");
     case PdfView::Tool::RegionSelect: return QStringLiteral("scan");
-    case PdfView::Tool::Highlight: return QStringLiteral("highlighter");
+    case PdfView::Tool::Highlight: return QStringLiteral("annotation-text-highlight");
     case PdfView::Tool::Underline: return QStringLiteral("underline");
     case PdfView::Tool::StrikeOut: return QStringLiteral("strikethrough");
-    case PdfView::Tool::Squiggly: return QStringLiteral("pen-line");
-    case PdfView::Tool::Line: return QStringLiteral("minus");
-    case PdfView::Tool::ArrowSingle: return QStringLiteral("chevron-right");
-    case PdfView::Tool::ArrowDouble: return QStringLiteral("more-horizontal");
-    case PdfView::Tool::Polyline: return QStringLiteral("list-tree");
+    case PdfView::Tool::Squiggly: return QStringLiteral("annotation-squiggly");
+    case PdfView::Tool::Line: return QStringLiteral("annotation-line");
+    case PdfView::Tool::ArrowSingle: return QStringLiteral("arrow-up-right");
+    case PdfView::Tool::ArrowDouble: return QStringLiteral("move-diagonal");
+    case PdfView::Tool::Polyline: return QStringLiteral("annotation-polyline");
     case PdfView::Tool::Polygon: return QStringLiteral("pentagon");
     case PdfView::Tool::Rectangle: return QStringLiteral("square");
     case PdfView::Tool::Ellipse: return QStringLiteral("circle");
@@ -898,7 +898,9 @@ QToolBar *ReaderWorkspace::buildPrimaryToolBar()
     bar->setObjectName(QStringLiteral("readerPrimaryToolBar"));
     bar->setMovable(false);
     bar->setFloatable(false);
-    bar->setIconSize(QSize(18, 18));
+    const int configuredIcon = qApp->property("panoIconSize").toInt();
+    bar->setIconSize(QSize(configuredIcon > 0 ? configuredIcon : 20,
+                           configuredIcon > 0 ? configuredIcon : 20));
     bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
 
     m_saveAction = bar->addAction(IconManager::instance()->icon(QStringLiteral("save")),
@@ -1029,6 +1031,10 @@ QToolBar *ReaderWorkspace::buildPrimaryToolBar()
     rotateButton->setToolTip(tr("顺时针旋转 90° (Ctrl+R)"));
     rotateButton->setPopupMode(QToolButton::MenuButtonPopup);
     auto *rotateMenu = new QMenu(rotateButton);
+    rotateMenu->setObjectName(QStringLiteral("readerRotateMenu"));
+    QAction *angleInfo = rotateMenu->addAction(tr("当前旋转：0°"));
+    angleInfo->setEnabled(false);
+    rotateMenu->addSeparator();
     QAction *cw = rotateMenu->addAction(tr("顺时针旋转 90°"));
     QAction *ccw = rotateMenu->addAction(tr("逆时针旋转 90°"));
     QAction *half = rotateMenu->addAction(tr("旋转 180°"));
@@ -4034,7 +4040,13 @@ void ReaderWorkspace::onZoomChanged(qreal zoom)
 
 void ReaderWorkspace::onRotationChanged(int degrees)
 {
-    Q_UNUSED(degrees);
+    if (auto *button = findChild<QToolButton *>(QStringLiteral("readerRotateButton"))) {
+        button->setToolTip(tr("当前旋转 %1°；左键顺时针旋转 90° (Ctrl+R)").arg(degrees));
+        if (auto *menu = button->menu()) {
+            if (!menu->actions().isEmpty())
+                menu->actions().constFirst()->setText(tr("当前旋转：%1°").arg(degrees));
+        }
+    }
     refreshThumbnails();
     updateBottomStatus();
 }

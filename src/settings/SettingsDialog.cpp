@@ -44,6 +44,7 @@ SettingsDialog::SettingsDialog(SettingsManager *settings, ThemeManager *themes, 
     m_tabs->addTab(buildDataTab(), tr("数据与存储"));
     m_tabs->addTab(buildReadingTab(), tr("阅读"));
     m_tabs->addTab(buildAnnotationTab(), tr("标注"));
+    m_tabs->addTab(buildNoteTab(), tr("笔记"));
     m_tabs->addTab(buildShortcutsTab(), tr("快捷键"));
     layout->addWidget(m_tabs, 1);
 
@@ -111,6 +112,13 @@ QWidget *SettingsDialog::buildAppearanceTab()
     m_readFontSpin->setSuffix(tr(" pt"));
     connect(m_readFontSpin, &QSpinBox::valueChanged, this, &SettingsDialog::applyLiveSettings);
     form->addRow(tr("阅读字号"), m_readFontSpin);
+
+    m_iconSizeCombo = new QComboBox(box);
+    m_iconSizeCombo->addItem(tr("小 (16 px)"), 16);
+    m_iconSizeCombo->addItem(tr("中 (20 px)"), 20);
+    m_iconSizeCombo->addItem(tr("大 (24 px)"), 24);
+    connect(m_iconSizeCombo, &QComboBox::currentIndexChanged, this, &SettingsDialog::applyLiveSettings);
+    form->addRow(tr("工具栏图标大小"), m_iconSizeCombo);
 
     layout->addWidget(box);
     auto *note = new QLabel(tr("主题和字号会立即应用到所有已打开的阅读标签；PDF 页面和已有标注颜色不受影响。"),
@@ -308,6 +316,26 @@ QWidget *SettingsDialog::buildAnnotationTab()
     return widget;
 }
 
+QWidget *SettingsDialog::buildNoteTab()
+{
+    auto *widget = new QWidget(this);
+    auto *layout = new QVBoxLayout(widget);
+    auto *box = new QGroupBox(tr("笔记编辑器"), widget);
+    auto *form = new QFormLayout(box);
+    m_editorModeCombo = new QComboBox(box);
+    m_editorModeCombo->addItem(tr("仅编辑"), 0);
+    m_editorModeCombo->addItem(tr("分栏"), 1);
+    m_editorModeCombo->addItem(tr("仅预览"), 2);
+    connect(m_editorModeCombo, &QComboBox::currentIndexChanged, this, &SettingsDialog::applyLiveSettings);
+    form->addRow(tr("新笔记默认视图"), m_editorModeCombo);
+    layout->addWidget(box);
+    auto *note = new QLabel(tr("编辑器字号与阅读字号在“界面”页设置；窗口和分栏尺寸会按书籍记忆。"), widget);
+    note->setWordWrap(true);
+    layout->addWidget(note);
+    layout->addStretch(1);
+    return widget;
+}
+
 QWidget *SettingsDialog::buildShortcutsTab()
 {
     auto *widget = new QWidget(this);
@@ -360,6 +388,14 @@ void SettingsDialog::loadValues()
         m_editorFontSpin->setValue(settings.editorFontSize);
     if (m_readFontSpin)
         m_readFontSpin->setValue(settings.readFontSize);
+    if (m_iconSizeCombo) {
+        const int idx = m_iconSizeCombo->findData(settings.iconSize);
+        m_iconSizeCombo->setCurrentIndex(idx >= 0 ? idx : 1);
+    }
+    if (m_editorModeCombo) {
+        const int idx = m_editorModeCombo->findData(settings.defaultEditorMode);
+        m_editorModeCombo->setCurrentIndex(idx >= 0 ? idx : 1);
+    }
     m_libraryPath->setText(settings.lastLibraryPath.isEmpty() ? tr("（未打开书库）")
                                                                : settings.lastLibraryPath);
     m_restoreLibrary->setChecked(settings.restoreLastLibrary);
@@ -476,6 +512,10 @@ void SettingsDialog::applyLiveSettings()
         m_settings->setEditorFontSize(m_editorFontSpin->value());
     if (m_readFontSpin)
         m_settings->setReadFontSize(m_readFontSpin->value());
+    if (m_iconSizeCombo)
+        m_settings->setIconSize(m_iconSizeCombo->currentData().toInt());
+    if (m_editorModeCombo)
+        m_settings->setDefaultEditorMode(m_editorModeCombo->currentData().toInt());
     m_themes->applyAppearance(id, m_fontSpin->value(), qApp);
 }
 
@@ -528,6 +568,8 @@ void SettingsDialog::restoreAppliedSettings()
         m_settings->setUiFontSize(m_appliedSettings.uiFontSize);
         m_settings->setEditorFontSize(m_appliedSettings.editorFontSize);
         m_settings->setReadFontSize(m_appliedSettings.readFontSize);
+        m_settings->setIconSize(m_appliedSettings.iconSize);
+        m_settings->setDefaultEditorMode(m_appliedSettings.defaultEditorMode);
         m_settings->setRestoreLastLibrary(m_appliedSettings.restoreLastLibrary);
         m_settings->setRestoreOpenTabs(m_appliedSettings.restoreOpenTabs);
         m_settings->setAutosaveSeconds(m_appliedSettings.autosaveSeconds);

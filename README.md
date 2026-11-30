@@ -263,6 +263,7 @@ xmake -j4                                  # 全部目标
 ./build/linux/x86_64/debug/pano-interaction-probe
 ./build/linux/x86_64/debug/pano-phase2-probe
 ./build/linux/x86_64/debug/pano-note-probe examples/sample-paper.pdf
+./build/linux/x86_64/debug/pano-report-probe
 ./build/linux/x86_64/debug/pano-open-timing "/path/to/book.pdf"
 ./build/linux/x86_64/debug/pano-pdf-timing examples/sample-paper.pdf
 PANO_CONFIG_DIR=/tmp/pano-config QT_QPA_PLATFORM=offscreen \

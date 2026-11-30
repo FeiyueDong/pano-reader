@@ -48,6 +48,8 @@ void SettingsManager::load()
             m_settings.uiFontSize = qBound(8, root.value(QStringLiteral("ui_font_size")).toInt(11), 24);
             m_settings.editorFontSize = qBound(8, root.value(QStringLiteral("editor_font_size")).toInt(11), 24);
             m_settings.readFontSize = qBound(8, root.value(QStringLiteral("read_font_size")).toInt(12), 28);
+            m_settings.iconSize = qBound(14, root.value(QStringLiteral("icon_size")).toInt(20), 32);
+            m_settings.defaultEditorMode = qBound(0, root.value(QStringLiteral("default_editor_mode")).toInt(1), 2);
             m_settings.restoreLastLibrary =
                 root.value(QStringLiteral("restore_last_library")).toBool(true);
             m_settings.restoreOpenTabs = root.value(QStringLiteral("restore_open_tabs")).toBool(true);
@@ -121,6 +123,8 @@ bool SettingsManager::save(QString *errorMessage)
     general.insert(QStringLiteral("ui_font_size"), m_settings.uiFontSize);
     general.insert(QStringLiteral("editor_font_size"), m_settings.editorFontSize);
     general.insert(QStringLiteral("read_font_size"), m_settings.readFontSize);
+    general.insert(QStringLiteral("icon_size"), m_settings.iconSize);
+    general.insert(QStringLiteral("default_editor_mode"), m_settings.defaultEditorMode);
     general.insert(QStringLiteral("restore_last_library"), m_settings.restoreLastLibrary);
     general.insert(QStringLiteral("restore_open_tabs"), m_settings.restoreOpenTabs);
     general.insert(QStringLiteral("autosave_seconds"), m_settings.autosaveSeconds);
@@ -186,6 +190,24 @@ void SettingsManager::setReadFontSize(int points)
     if (m_settings.readFontSize == bounded)
         return;
     m_settings.readFontSize = bounded;
+    emit settingsChanged();
+}
+
+void SettingsManager::setIconSize(int pixels)
+{
+    const int bounded = qBound(14, pixels, 32);
+    if (m_settings.iconSize == bounded)
+        return;
+    m_settings.iconSize = bounded;
+    emit settingsChanged();
+}
+
+void SettingsManager::setDefaultEditorMode(int mode)
+{
+    const int bounded = qBound(0, mode, 2);
+    if (m_settings.defaultEditorMode == bounded)
+        return;
+    m_settings.defaultEditorMode = bounded;
     emit settingsChanged();
 }
 

@@ -9,6 +9,14 @@
 
 namespace pano {
 
+struct MarkdownRenderOptions
+{
+    qreal fontPt = 11.0;
+    QColor textColor = QColor(QStringLiteral("#20242b"));
+    qreal availableWidth = 900.0;
+    qreal dpr = 1.0;
+};
+
 struct MarkdownRenderResult
 {
     QString html;
@@ -28,6 +36,8 @@ public:
     static MarkdownRenderResult render(const QString &markdown, const QString &baseDirectory,
                                        qreal fontPt = 11.0,
                                        const QColor &textColor = QColor(QStringLiteral("#20242b")));
+    static MarkdownRenderResult render(const QString &markdown, const QString &baseDirectory,
+                                       const MarkdownRenderOptions &options);
 };
 
 } // namespace pano

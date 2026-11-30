@@ -171,6 +171,19 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
                                               qreal fontPt,
                                               const QColor &textColor)
 {
+    MarkdownRenderOptions options;
+    options.fontPt = fontPt;
+    options.textColor = textColor;
+    return render(markdown, baseDirectory, options);
+}
+
+MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
+                                              const QString &baseDirectory,
+                                              const MarkdownRenderOptions &options)
+{
+    const qreal fontPt = options.fontPt;
+    const QColor &textColor = options.textColor;
+    const qreal contentWidth = qMax<qreal>(160.0, options.availableWidth - 24.0);
     MarkdownRenderResult result;
     int displayFenceCount = 0;
     for (const QString &line : markdown.split(QLatin1Char('\n'))) {
@@ -233,7 +246,7 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
                 .arg(rendered.error.toHtmlEscaped(), original);
         }
         result.resources.insert(url, rendered.image);
-        const qreal maxWidth = display ? 760.0 : 520.0;
+        const qreal maxWidth = qMin(contentWidth, display ? 760.0 : 520.0);
         qreal logicalWidth = rendered.logicalSize.width();
         qreal logicalHeight = rendered.logicalSize.height();
         if (logicalWidth > maxWidth) {
@@ -330,10 +343,12 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
                         QString tag = match.captured(0);
                         tag.replace(QStringLiteral("src=\"%1\"").arg(src),
                                     QStringLiteral("src=\"%1\"").arg(url.toString()));
-                        if (image.width() > 720) {
+                        const int imageLimit = qMax(120, static_cast<int>(qMin<qreal>(720.0, contentWidth)));
+                        if (image.width() > imageLimit) {
                             tag.insert(tag.size() - 1,
-                                       QStringLiteral(" width=\"720\" height=\"%1\"")
-                                           .arg(image.height() * 720 / image.width()));
+                                       QStringLiteral(" width=\"%1\" height=\"%2\"")
+                                           .arg(imageLimit)
+                                           .arg(image.height() * imageLimit / image.width()));
                         }
                         replaced += tag;
                     }

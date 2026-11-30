@@ -825,7 +825,7 @@ void PdfView::applyStyleToAnnotation(const QString &annotationId, const Annotati
     after.modifiedAt = nowIsoUtc();
     if (after.style.equals(annotation->style))
         return;
-    m_undoStack.push(new ModifyAnnotationCommand(&m_annotations, *annotation, after));
+    m_undoStack.push(new ModifyAnnotationCommand(&m_annotations, *annotation, after, nullptr, true));
     emit statusMessage(tr("已修改批注样式"));
 }
 

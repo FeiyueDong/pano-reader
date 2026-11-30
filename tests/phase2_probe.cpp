@@ -267,6 +267,19 @@ int main(int argc, char **argv)
             updated = view->annotations()->find(arrowId);
             check(updated && updated->style.startEnding == pano::LineEnding::OpenArrow,
                   "arrow endpoint undo restores the previous ending");
+            const int mergedBefore = view->undoStack()->index();
+            pano::AnnotationStyle first = arrowBase;
+            first.strokeWidthPt += 0.5;
+            view->applyStyleToAnnotation(arrowId, first);
+            pano::AnnotationStyle second = first;
+            second.opacity = qBound(0.05, first.opacity - 0.1, 1.0);
+            view->applyStyleToAnnotation(arrowId, second);
+            check(view->undoStack()->index() == mergedBefore + 1,
+                  "consecutive style edits merge into one undo step");
+            view->undoStack()->undo();
+            updated = view->annotations()->find(arrowId);
+            check(updated && std::abs(updated->style.strokeWidthPt - arrowBase.strokeWidthPt) < 0.001,
+                  "merged style undo restores original width");
         }
         if (arrow) {
             view->setTool(pano::PdfView::Tool::Select);
@@ -550,7 +563,14 @@ int main(int argc, char **argv)
         QApplication::sendEvent(window, &normalEscape);
         waitFor(60);
         check(view->tool() == pano::PdfView::Tool::Select, "Esc returns to select in normal mode");
-        window->grab().save(QStringLiteral("build/probe/phase2-layout.png"));
+        window->resize(980, 800);
+    waitFor(180);
+    auto *extension = window->findChild<QToolButton *>(QStringLiteral("qt_toolbar_ext_button"));
+    check(extension && extension->isVisible(), "reader toolbar exposes overflow button on narrow window");
+    window->grab().save(QStringLiteral("build/probe/phase4.0.2-narrow.png"));
+    window->resize(1440, 900);
+    waitFor(120);
+    window->grab().save(QStringLiteral("build/probe/phase2-layout.png"));
         window->grab().save(QStringLiteral("build/probe/phase2-context.png"));
         QMetaObject::invokeMethod(window, "toggleFullscreen");
         waitFor(100);

@@ -60,11 +60,13 @@ void RemoveAnnotationsCommand::redo()
 }
 
 ModifyAnnotationCommand::ModifyAnnotationCommand(AnnotationModel *model, const Annotation &before,
-                                                 const Annotation &after, QUndoCommand *parent)
+                                                 const Annotation &after, QUndoCommand *parent,
+                                                 bool mergeStyleEdits)
     : QUndoCommand(parent)
     , m_model(model)
     , m_before(before)
     , m_after(after)
+    , m_mergeStyleEdits(mergeStyleEdits)
 {
     setText(QStringLiteral("修改%1").arg(annotationTypeDisplayName(after.type)));
 }
@@ -77,6 +79,22 @@ void ModifyAnnotationCommand::undo()
 void ModifyAnnotationCommand::redo()
 {
     m_model->replace(m_after);
+}
+
+int ModifyAnnotationCommand::id() const
+{
+    return m_mergeStyleEdits ? 0x50414e4f : -1;
+}
+
+bool ModifyAnnotationCommand::mergeWith(const QUndoCommand *other)
+{
+    if (!m_mergeStyleEdits)
+        return false;
+    const auto *next = static_cast<const ModifyAnnotationCommand *>(other);
+    if (!next->m_mergeStyleEdits || next->m_after.id != m_after.id)
+        return false;
+    m_after = next->m_after;
+    return true;
 }
 
 } // namespace pano

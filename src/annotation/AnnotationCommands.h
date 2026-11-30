@@ -48,15 +48,19 @@ class ModifyAnnotationCommand : public QUndoCommand
 {
 public:
     ModifyAnnotationCommand(AnnotationModel *model, const Annotation &before,
-                            const Annotation &after, QUndoCommand *parent = nullptr);
+                            const Annotation &after, QUndoCommand *parent = nullptr,
+                            bool mergeStyleEdits = false);
 
     void undo() override;
     void redo() override;
+    int id() const override;
+    bool mergeWith(const QUndoCommand *other) override;
 
 private:
     AnnotationModel *m_model;
     Annotation m_before;
     Annotation m_after;
+    bool m_mergeStyleEdits = false;
 };
 
 } // namespace pano

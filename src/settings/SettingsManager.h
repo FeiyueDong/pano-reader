@@ -14,6 +14,8 @@ struct AppSettings {
     int uiFontSize = 11;
     int editorFontSize = 11;
     int readFontSize = 12;
+    int iconSize = 20;
+    int defaultEditorMode = 1;
     bool restoreLastLibrary = true;
     bool restoreOpenTabs = true;
     QString lastLibraryPath;
@@ -56,6 +58,8 @@ public:
     void setUiFontSize(int points);
     void setEditorFontSize(int points);
     void setReadFontSize(int points);
+    void setIconSize(int pixels);
+    void setDefaultEditorMode(int mode);
     void setRestoreLastLibrary(bool restore);
     void setRestoreOpenTabs(bool restore);
     void setAutosaveSeconds(int seconds);

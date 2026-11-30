@@ -24,6 +24,21 @@ MarkdownPreview::MarkdownPreview(QWidget *parent)
     setFrameShape(QFrame::NoFrame);
     setOpenExternalLinks(false);
     setOpenLinks(false);
+    m_reflowTimer = new QTimer(this);
+    m_reflowTimer->setSingleShot(true);
+    m_reflowTimer->setInterval(180);
+    connect(m_reflowTimer, &QTimer::timeout, this, [this] {
+        if (m_lastMarkdown.isEmpty() || !isVisible())
+            return;
+        const qreal base = font().pointSizeF() > 0.0 ? font().pointSizeF() : 11.0;
+        MarkdownRenderOptions options;
+        options.fontPt = base;
+        options.textColor = palette().color(QPalette::Text);
+        options.availableWidth = viewport()->width();
+        options.dpr = devicePixelRatioF();
+        setRenderedMarkdown(MarkdownRenderer::render(m_lastMarkdown, m_baseDirectory, options),
+                            m_lastMarkdown, m_baseDirectory);
+    });
     setContextMenuPolicy(Qt::DefaultContextMenu);
 
     document()->setDocumentMargin(4);
@@ -83,14 +98,21 @@ void MarkdownPreview::changeEvent(QEvent *event)
 void MarkdownPreview::setNoteMarkdown(const QString &markdown, const QString &baseDirectory)
 {
     const qreal base = font().pointSizeF() > 0.0 ? font().pointSizeF() : 11.0;
-    setRenderedMarkdown(MarkdownRenderer::render(markdown, baseDirectory, base,
-                                                  palette().color(QPalette::Text)),
+    MarkdownRenderOptions options;
+    options.fontPt = base;
+    options.textColor = palette().color(QPalette::Text);
+    options.availableWidth = viewport()->width();
+    options.dpr = devicePixelRatioF();
+    setRenderedMarkdown(MarkdownRenderer::render(markdown, baseDirectory, options),
                         markdown, baseDirectory);
 }
 
 void MarkdownPreview::setRenderedMarkdown(const MarkdownRenderResult &rendered,
                                           const QString &markdown, const QString &baseDirectory)
 {
+    const bool sameContent = (markdown == m_lastMarkdown && baseDirectory == m_baseDirectory);
+    const int oldMax = verticalScrollBar()->maximum();
+    const qreal oldRatio = oldMax > 0 ? qreal(verticalScrollBar()->value()) / oldMax : 0.0;
     m_baseDirectory = baseDirectory;
     m_lastMarkdown = markdown;
     document()->clear();
@@ -103,7 +125,14 @@ void MarkdownPreview::setRenderedMarkdown(const MarkdownRenderResult &rendered,
     else
         setHtml(rendered.html);
 
-    verticalScrollBar()->setValue(0);
+    if (sameContent && oldMax > 0) {
+        QTimer::singleShot(0, this, [this, oldRatio] {
+            const int max = verticalScrollBar()->maximum();
+            verticalScrollBar()->setValue(qRound(oldRatio * max));
+        });
+    } else {
+        verticalScrollBar()->setValue(0);
+    }
     applySearchHighlight();
 }
 
@@ -176,6 +205,17 @@ void MarkdownPreview::applySearchHighlight()
         }
     }
     setExtraSelections(selections);
+}
+
+void MarkdownPreview::resizeEvent(QResizeEvent *event)
+{
+    QTextBrowser::resizeEvent(event);
+    const int width = viewport()->width();
+    if (m_lastMarkdown.isEmpty() || qAbs(width - m_lastReflowWidth) < 24)
+        return;
+    m_lastReflowWidth = width;
+    if (m_reflowTimer)
+        m_reflowTimer->start();
 }
 
 } // namespace pano

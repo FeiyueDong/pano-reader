@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QImage>
+#include <QFile>
 #include <QPainter>
 #include <QPalette>
 #include <QPixmap>
@@ -38,7 +39,11 @@ QIcon IconManager::icon(const QString &name, const QColor &color, int size)
     if (cached != m_cache.constEnd())
         return cached.value();
 
-    QSvgRenderer renderer(QStringLiteral(":/icons/icons/%1.svg").arg(name));
+    QSvgRenderer renderer;
+    if (QFile::exists(QStringLiteral(":/icons/icons/lucide/%1.svg").arg(name)))
+        renderer.load(QStringLiteral(":/icons/icons/lucide/%1.svg").arg(name));
+    else
+        renderer.load(QStringLiteral(":/icons/icons/pano/%1.svg").arg(name));
     if (!renderer.isValid())
         return QIcon();
 

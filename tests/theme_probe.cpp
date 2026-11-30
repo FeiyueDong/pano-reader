@@ -82,6 +82,9 @@ int main(int argc, char **argv)
             tabs->setCurrentIndex(2);
             waitFor(80);
             dialog.grab().save(QStringLiteral("build/probe/settings-dialog-reading.png"));
+            tabs->setCurrentIndex(4);
+            waitFor(80);
+            dialog.grab().save(QStringLiteral("build/probe/settings-dialog-note.png"));
         }
     }
     const QString originalTheme = dialogSettings.settings().themeKey;

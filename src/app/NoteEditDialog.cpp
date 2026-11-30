@@ -1,5 +1,6 @@
 #include "app/NoteEditDialog.h"
 
+#include "app/IconManager.h"
 #include "common/TimeUtils.h"
 
 #include <QApplication>
@@ -29,6 +30,7 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTimer>
+#include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <functional>
@@ -172,25 +174,29 @@ NoteEditDialog::NoteEditDialog(DocumentSession *session, QWidget *parent)
     form->addRow(tr("标题"), m_titleEdit);
     layout->addLayout(form);
 
-    auto *formatRow = new QHBoxLayout;
-    auto addFormatButton = [&](const QString &text, const QString &prefix, const QString &suffix) {
-        auto *button = new QPushButton(text, this);
-        button->setFocusPolicy(Qt::NoFocus);
-        connect(button, &QPushButton::clicked, this, [this, prefix, suffix] {
+    auto *formatBar = new QToolBar(this);
+    formatBar->setObjectName(QStringLiteral("noteFormatToolBar"));
+    formatBar->setIconSize(QSize(18, 18));
+    formatBar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    auto addFormatButton = [&](const QString &text, const QString &iconName,
+                               const QString &prefix, const QString &suffix) {
+        QAction *action = formatBar->addAction(IconManager::instance()->icon(iconName), text);
+        action->setToolTip(text);
+        connect(action, &QAction::triggered, this, [this, prefix, suffix] {
             QTextCursor cursor = m_editor->textCursor();
             const QString selected = cursor.selectedText();
             cursor.insertText(prefix + (selected.isEmpty() ? QStringLiteral("文本") : selected) + suffix);
             m_editor->setTextCursor(cursor);
             m_editor->setFocus();
         });
-        formatRow->addWidget(button);
     };
-    addFormatButton(tr("标题"), QStringLiteral("## "), QString());
-    addFormatButton(tr("加粗"), QStringLiteral("**"), QStringLiteral("**"));
-    addFormatButton(tr("斜体"), QStringLiteral("*"), QStringLiteral("*"));
-    addFormatButton(tr("列表"), QStringLiteral("- "), QString());
-    addFormatButton(tr("代码"), QStringLiteral("`"), QStringLiteral("`"));
-    addFormatButton(tr("公式"), QStringLiteral("$"), QStringLiteral("$"));
+    addFormatButton(tr("标题"), QStringLiteral("heading-1"), QStringLiteral("## "), QString());
+    addFormatButton(tr("加粗"), QStringLiteral("bold"), QStringLiteral("**"), QStringLiteral("**"));
+    addFormatButton(tr("斜体"), QStringLiteral("italic"), QStringLiteral("*"), QStringLiteral("*"));
+    addFormatButton(tr("列表"), QStringLiteral("list"), QStringLiteral("- "), QString());
+    addFormatButton(tr("代码"), QStringLiteral("code"), QStringLiteral("`"), QStringLiteral("`"));
+    formatBar->addSeparator();
+    addFormatButton(tr("公式"), QStringLiteral("sigma"), QStringLiteral("$"), QStringLiteral("$"));
     auto *moreButton = new QToolButton(this);
     moreButton->setText(tr("更多"));
     moreButton->setPopupMode(QToolButton::InstantPopup);
@@ -215,30 +221,44 @@ NoteEditDialog::NoteEditDialog(DocumentSession *session, QWidget *parent)
             QString(), QString());
     addMore(tr("代码块"), QStringLiteral("```\n"), QStringLiteral("\n```"), tr("代码"));
     moreButton->setMenu(moreMenu);
-    formatRow->addWidget(moreButton);
+    formatBar->addWidget(moreButton);
     auto *smallerButton = new QPushButton(QStringLiteral("A-"), this);
     auto *largerButton = new QPushButton(QStringLiteral("A+"), this);
     smallerButton->setFocusPolicy(Qt::NoFocus);
     largerButton->setFocusPolicy(Qt::NoFocus);
-    formatRow->addWidget(smallerButton);
-    formatRow->addWidget(largerButton);
-    formatRow->addStretch(1);
-    layout->addLayout(formatRow);
+    smallerButton->setToolTip(tr("减小编辑与预览字号"));
+    largerButton->setToolTip(tr("增大编辑与预览字号"));
+    formatBar->addSeparator();
+    formatBar->addWidget(smallerButton);
+    formatBar->addWidget(largerButton);
+    layout->addWidget(formatBar);
 
-    auto *toolRow = new QHBoxLayout;
-    auto *imageButton = new QPushButton(tr("插入图片"), this);
-    auto *captureButton = new QPushButton(tr("区域截图"), this);
+    auto *resourceBar = new QToolBar(this);
+    resourceBar->setObjectName(QStringLiteral("noteResourceToolBar"));
+    resourceBar->setIconSize(QSize(18, 18));
+    auto *imageButton = new QToolButton(this);
+    imageButton->setText(tr("插入图片"));
+    imageButton->setIcon(IconManager::instance()->icon(QStringLiteral("image-plus")));
+    imageButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    imageButton->setToolTip(tr("插入本地图片到笔记附件"));
+    auto *captureButton = new QToolButton(this);
+    captureButton->setText(tr("区域截图"));
+    captureButton->setIcon(IconManager::instance()->icon(QStringLiteral("scan")));
+    captureButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    captureButton->setToolTip(tr("截取 PDF 区域并插入"));
+    resourceBar->addWidget(imageButton);
+    resourceBar->addWidget(captureButton);
+    resourceBar->addSeparator();
     m_searchEdit = new QLineEdit(this);
     m_searchEdit->setPlaceholderText(tr("在预览中查找"));
     m_searchEdit->setClearButtonEnabled(true);
-    toolRow->addWidget(imageButton);
-    toolRow->addWidget(captureButton);
-    toolRow->addWidget(m_searchEdit, 1);
+    m_searchEdit->setMaximumWidth(220);
+    resourceBar->addWidget(m_searchEdit);
     m_modeCombo = new QComboBox(this);
     m_modeCombo->addItems({tr("仅编辑"), tr("分栏"), tr("仅预览")});
     m_modeCombo->setObjectName(QStringLiteral("noteModeCombo"));
-    toolRow->addWidget(m_modeCombo);
-    layout->addLayout(toolRow);
+    resourceBar->addWidget(m_modeCombo);
+    layout->addWidget(resourceBar);
 
     m_splitter = new QSplitter(Qt::Horizontal, this);
     auto *editor = new MarkdownPlainTextEdit(m_splitter);
@@ -250,7 +270,14 @@ NoteEditDialog::NoteEditDialog(DocumentSession *session, QWidget *parent)
     m_splitter->addWidget(m_preview);
     m_splitter->setStretchFactor(0, 3);
     m_splitter->setStretchFactor(1, 2);
-    m_splitter->setSizes({560, 420});
+    {
+        QSettings settings;
+        const QByteArray splitterState = settings.value(QStringLiteral("noteEditor/splitter")).toByteArray();
+        if (!splitterState.isEmpty())
+            m_splitter->restoreState(splitterState);
+        else
+            m_splitter->setSizes({560, 420});
+    }
     layout->addWidget(m_splitter, 1);
     m_highlighter = new MarkdownHighlighter(m_editor->document());
     editor->onImagePasted = [this](const QImage &image) { insertImageData(image); };
@@ -331,7 +358,8 @@ NoteEditDialog::NoteEditDialog(DocumentSession *session, QWidget *parent)
             &NoteEditDialog::applyMode);
     {
         QSettings settings;
-        const int mode = settings.value(QStringLiteral("noteEditor/mode"), 1).toInt();
+        const int fallbackMode = qApp->property("panoDefaultEditorMode").toInt();
+        const int mode = settings.value(QStringLiteral("noteEditor/mode"), fallbackMode).toInt();
         m_modeCombo->setCurrentIndex(qBound(0, mode, 2));
     }
     connect(m_titleEdit, &QLineEdit::textChanged, this, [this] { m_dirty = true; });
@@ -722,6 +750,8 @@ void NoteEditDialog::closeEvent(QCloseEvent *event)
 {
     QSettings settings;
     settings.setValue(QStringLiteral("noteEditor/geometry"), saveGeometry());
+    if (m_splitter)
+        settings.setValue(QStringLiteral("noteEditor/splitter"), m_splitter->saveState());
     if (m_closing || (!m_dirty && !m_createNotePoint)) {
         QDialog::closeEvent(event);
         return;
@@ -752,6 +782,8 @@ void NoteEditDialog::done(int result)
 {
     QSettings settings;
     settings.setValue(QStringLiteral("noteEditor/geometry"), saveGeometry());
+    if (m_splitter)
+        settings.setValue(QStringLiteral("noteEditor/splitter"), m_splitter->saveState());
     if (!m_closedEmitted) {
         m_closedEmitted = true;
         if (result != QDialog::Accepted)

@@ -17,6 +17,7 @@
 #include <QDropEvent>
 #include <QMimeData>
 #include <QUrl>
+#include <QSettings>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSysInfo>
@@ -88,6 +89,15 @@ MainWindow::MainWindow(QWidget *parent)
     qApp->installEventFilter(this);
     setWindowTitle(QStringLiteral("PANO"));
     resize(1440, 900);
+    {
+        QSettings settings;
+        const QByteArray geometry = settings.value(QStringLiteral("window/geometry")).toByteArray();
+        if (!geometry.isEmpty())
+            restoreGeometry(geometry);
+        const QByteArray state = settings.value(QStringLiteral("window/state")).toByteArray();
+        if (!state.isEmpty())
+            restoreState(state);
+    }
     m_tabs->setCurrentIndex(0);
     updateLibraryTab();
     updateActions();
@@ -447,9 +457,14 @@ void MainWindow::applyThemeFromSettings()
     const int uiPt = m_settings->settings().uiFontSize;
     qApp->setProperty("panoEditorFontPt", m_settings->settings().editorFontSize);
     qApp->setProperty("panoReadFontPt", m_settings->settings().readFontSize);
+    qApp->setProperty("panoIconSize", m_settings->settings().iconSize);
+    qApp->setProperty("panoDefaultEditorMode", m_settings->settings().defaultEditorMode);
     m_themes->applyAppearance(id, uiPt, qApp);
     const QList<QWidget *> widgets = qApp->allWidgets();
+    const QSize iconSize(m_settings->settings().iconSize, m_settings->settings().iconSize);
     for (QWidget *widget : widgets) {
+        if (auto *toolbar = qobject_cast<QToolBar *>(widget))
+            toolbar->setIconSize(iconSize);
         if (auto *dialog = qobject_cast<NoteEditDialog *>(widget))
             dialog->applyFontRoles();
         else if (auto *preview = qobject_cast<MarkdownPreview *>(widget)) {
@@ -1196,6 +1211,14 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
     QString error;
     m_settings->save(&error);
+    QSettings settings;
+    if (m_fullscreen && !m_savedGeometry.isEmpty()) {
+        settings.setValue(QStringLiteral("window/geometry"), m_savedGeometry);
+        settings.setValue(QStringLiteral("window/state"), m_savedWindowState);
+    } else {
+        settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
+        settings.setValue(QStringLiteral("window/state"), saveState());
+    }
     event->accept();
 }
 

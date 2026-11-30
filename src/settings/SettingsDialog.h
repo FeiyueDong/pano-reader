@@ -46,6 +46,7 @@ private:
     QWidget *buildDataTab();
     QWidget *buildReadingTab();
     QWidget *buildAnnotationTab();
+    QWidget *buildNoteTab();
     QWidget *buildShortcutsTab();
     void loadValues();
     void applyFont();
@@ -60,6 +61,8 @@ private:
     QSpinBox *m_fontSpin = nullptr;
     QSpinBox *m_editorFontSpin = nullptr;
     QSpinBox *m_readFontSpin = nullptr;
+    QComboBox *m_iconSizeCombo = nullptr;
+    QComboBox *m_editorModeCombo = nullptr;
     QLabel *m_libraryPath = nullptr;
     QCheckBox *m_restoreTabs = nullptr;
     QCheckBox *m_restoreLibrary = nullptr;

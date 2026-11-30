@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QTextBrowser>
+#include <QTimer>
 
 #include "note/MarkdownRenderer.h"
 
@@ -27,6 +28,7 @@ public:
 
 protected:
     void changeEvent(QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
     void applyDocumentStyle();
@@ -35,6 +37,8 @@ private:
     QString m_baseDirectory;
     QString m_lastMarkdown;
     QString m_searchQuery;
+    QTimer *m_reflowTimer = nullptr;
+    int m_lastReflowWidth = 0;
 };
 
 } // namespace pano
