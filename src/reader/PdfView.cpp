@@ -383,6 +383,7 @@ void PdfView::applyToolPreset(Tool tool)
         break;
     case Tool::Select:
     case Tool::Hand:
+    case Tool::RegionSelect:
     case Tool::TextSelect:
     case Tool::Eraser:
     case Tool::Note:
@@ -3007,7 +3008,9 @@ void PdfView::contextMenuEvent(QContextMenuEvent *event)
                     image.save(path, "PNG");
             }
         } else if (chosen == rectangle || chosen == highlight || chosen == note) {
-            const QString id = createRegionAnnotation(chosen == highlight, m_defaultStyle);
+            // Region selection has no preset. Keep the context menu's standard style.
+            const AnnotationStyle style = m_tool == Tool::RegionSelect ? AnnotationStyle{} : m_defaultStyle;
+            const QString id = createRegionAnnotation(chosen == highlight, style);
             if (!id.isEmpty() && chosen == note)
                 emit noteRequested(id);
         }

@@ -17,6 +17,7 @@ class QLineEdit;
 class QSlider;
 class QTimer;
 class SARibbonCategory;
+class SARibbonPanel;
 class QStackedWidget;
 class QTabWidget;
 
@@ -162,6 +163,8 @@ private:
     QAction *m_arrowTool = nullptr;
     QAction *m_lastArrowTool = nullptr;
     QAction *m_ribbonFold = nullptr;
+    SARibbonPanel *m_stylePanel = nullptr;
+    SARibbonPanel *m_colorsPanel = nullptr;
     QStackedWidget *m_styleHost = nullptr;
     QStackedWidget *m_colorsHost = nullptr;
     QLabel *m_feedbackLabel = nullptr;

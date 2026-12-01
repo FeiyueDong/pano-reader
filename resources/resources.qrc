@@ -1,15 +1,20 @@
 <RCC>
     <qresource prefix="/icons">
+        <file>icons/lucide/arrow-down.svg</file>
         <file>icons/lucide/arrow-left.svg</file>
         <file>icons/lucide/arrow-right.svg</file>
         <file>icons/lucide/arrow-up-right.svg</file>
+        <file>icons/lucide/arrow-up.svg</file>
         <file>icons/lucide/bold.svg</file>
         <file>icons/lucide/book-open-text.svg</file>
         <file>icons/lucide/book-open.svg</file>
         <file>icons/lucide/bookmark.svg</file>
         <file>icons/lucide/check.svg</file>
         <file>icons/lucide/chevron-down.svg</file>
+        <file>icons/lucide/chevron-left.svg</file>
         <file>icons/lucide/chevron-right.svg</file>
+        <file>icons/lucide/chevrons-left.svg</file>
+        <file>icons/lucide/chevrons-right.svg</file>
         <file>icons/lucide/circle.svg</file>
         <file>icons/lucide/clipboard-paste.svg</file>
         <file>icons/lucide/clock.svg</file>
@@ -84,5 +89,9 @@
         <file>icons/pano/annotation-polyline.svg</file>
         <file>icons/pano/annotation-squiggly.svg</file>
         <file>icons/pano/annotation-text-highlight.svg</file>
+        <file>icons/pano/fit-width.svg</file>
+        <file>icons/pano/rotate-half.svg</file>
+        <file>icons/pano/rotate-reset.svg</file>
+        <file>icons/pano/layout-cover.svg</file>
     </qresource>
 </RCC>

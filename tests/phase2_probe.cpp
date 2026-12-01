@@ -4,6 +4,8 @@
 #include <QToolBar>
 #include <SARibbonBar.h>
 #include <SARibbonCategory.h>
+#include <SARibbonCategoryLayout.h>
+#include <SARibbonSeparatorWidget.h>
 #include <SARibbonTabBar.h>
 #include <QDir>
 #include <QEventLoop>
@@ -121,7 +123,50 @@ int main(int argc, char **argv)
               "formal application registers the static Ribbon resources");
         check(session->workspace()->findChildren<QToolBar *>().isEmpty(),
               "reader has no legacy per-document toolbar");
+        if (auto *navigation = ribbon->categoryByIndex(2)->panelByName(QStringLiteral("页面导航"))) {
+            const auto statusButtons = window->statusBar()->findChildren<QToolButton *>();
+            const QStringList iconIds{QStringLiteral("chevrons-left"), QStringLiteral("chevrons-right"),
+                                      QStringLiteral("chevron-left"), QStringLiteral("chevron-right"),
+                                      QStringLiteral("arrow-left"), QStringLiteral("arrow-right")};
+            bool iconsMatch = true;
+            for (qsizetype i = 0; i < iconIds.size(); ++i) {
+                QAction *command = nullptr;
+                for (auto *action : navigation->actions()) {
+                    if (action->property("panoRibbonIcon").toString() == iconIds.at(i)) {
+                        command = action;
+                        break;
+                    }
+                }
+                iconsMatch &= command && !command->icon().pixmap(16, 16).isNull();
+                if (command && i < 4) {
+                    bool shared = false;
+                    for (auto *button : statusButtons) {
+                        if (button->defaultAction() == command)
+                            shared = button->icon().cacheKey() == command->icon().cacheKey();
+                    }
+                    iconsMatch &= shared;
+                }
+            }
+            check(iconsMatch, "navigation has distinct icons and shares page actions with the status bar");
+        } else {
+            check(false, "reading Ribbon has a navigation panel");
+        }
+
         ribbon->setCurrentIndex(3);
+        waitFor(40);
+        auto *colorsPanel = window->findChild<SARibbonPanel *>(QStringLiteral("ribbonQuickColorsPanel"));
+        auto *stylePanel = window->findChild<SARibbonPanel *>(QStringLiteral("ribbonToolStylePanel"));
+        using Tool = pano::PdfView::Tool;
+        for (Tool tool : {Tool::Select, Tool::Hand, Tool::RegionSelect, Tool::TextSelect,
+                          Tool::Highlight, Tool::Rectangle, Tool::Eraser, Tool::Note}) {
+            view->setTool(tool);
+            const bool colors = tool == Tool::Highlight || tool == Tool::Rectangle || tool == Tool::Note;
+            const bool style = colors || tool == Tool::Eraser;
+            check(colorsPanel && stylePanel && colorsPanel->isVisible() == colors
+                      && stylePanel->isVisible() == style,
+                  qPrintable(QStringLiteral("property panels for %1").arg(pano::PdfView::toolDisplayName(tool))));
+        }
+        view->setTool(Tool::Rectangle);
         waitFor(40);
         QWidget *contextWidget = window->findChild<QWidget *>(QStringLiteral("ribbonToolStyle"));
         const int contextHeight = contextWidget ? contextWidget->height() : -1;
@@ -329,6 +374,10 @@ int main(int argc, char **argv)
 
         {
             pano::ToolPresets presets;
+            check(!pano::ToolPresets::hasColor(QString())
+                      && !pano::ToolPresets::hasColor(QStringLiteral("region_highlight"))
+                      && pano::ToolPresets::hasColor(QStringLiteral("line")),
+                  "color capability accepts only supported preset IDs");
             presets.setQuickColor(QStringLiteral("line"), 0, QColor(QStringLiteral("#112233")));
             presets.setQuickColor(QStringLiteral("line"), 1, QColor(QStringLiteral("#112233")));
             presets.setQuickColor(QStringLiteral("line"), 1, QColor(QStringLiteral("#445566")));
@@ -609,12 +658,27 @@ int main(int argc, char **argv)
         check(view->tool() == pano::PdfView::Tool::Select, "Esc returns to select in normal mode");
         window->ribbonBar()->setCurrentIndex(3);
         window->resize(780, 800);
+        view->setTool(Tool::Pencil);
         waitFor(180);
+        auto *markup = window->ribbonBar()->categoryByIndex(3);
+        auto *categoryLayout = qobject_cast<SARibbonCategoryLayout *>(markup->layout());
         bool visibleScroll = false;
-        for (QToolButton *button : window->ribbonBar()->categoryByIndex(3)->findChildren<QToolButton *>())
-            visibleScroll |= button->inherits("SARibbonCategoryScrollButton") && button->isVisible();
+        for (auto *button : markup->findChildren<SARibbonCategoryScrollButton *>())
+            visibleScroll |= button->isVisible();
         check(visibleScroll, "Ribbon exposes group scrolling on a narrow window");
         window->grab().save(QStringLiteral("build/probe/phase4.0.2-narrow.png"));
+        const int widthWithPresets = categoryLayout ? categoryLayout->categoryTotalWidth() : 0;
+        if (categoryLayout)
+            categoryLayout->setScrollPosition(-widthWithPresets);
+        view->setTool(Tool::Select);
+        waitFor(40);
+        int visibleSeparators = 0;
+        for (auto *separator : markup->findChildren<SARibbonSeparatorWidget *>(QString(), Qt::FindDirectChildrenOnly))
+            visibleSeparators += separator->isVisible() ? 1 : 0;
+        check(categoryLayout && categoryLayout->categoryTotalWidth() < widthWithPresets
+                  && categoryLayout->scrollPosition() >= qMin(0, markup->width() - categoryLayout->categoryTotalWidth())
+                  && visibleSeparators == 3,
+              "hiding property panels removes their space and separators and clamps scrolling");
         window->resize(1440, 900);
         waitFor(120);
         window->grab().save(QStringLiteral("build/probe/phase2-layout.png"));

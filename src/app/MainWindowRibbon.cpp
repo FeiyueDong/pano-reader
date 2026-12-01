@@ -16,6 +16,7 @@
 #include <SARibbonBar.h>
 #include <SARibbonButtonGroupWidget.h>
 #include <SARibbonCategory.h>
+#include <SARibbonCategoryLayout.h>
 #include <SARibbonPanel.h>
 #include <SARibbonTabBar.h>
 #include <SARibbonThemeManager.h>
@@ -270,7 +271,7 @@ void MainWindow::buildReadingRibbon(SARibbonCategory *page)
     auto *zoom = page->addPanel(tr("页面缩放"));
     setCommandIcon(m_zoomInAction, QStringLiteral("zoom-in"));
     setCommandIcon(m_zoomOutAction, QStringLiteral("zoom-out"));
-    setCommandIcon(m_fitWidthAction, QStringLiteral("sliders-horizontal"));
+    setCommandIcon(m_fitWidthAction, QStringLiteral("fit-width"));
     setCommandIcon(m_fitPageAction, QStringLiteral("maximize"));
     m_fitWidthAction->setCheckable(true);
     m_fitPageAction->setCheckable(true);
@@ -281,12 +282,18 @@ void MainWindow::buildReadingRibbon(SARibbonCategory *page)
 
     auto *rotation = page->addPanel(tr("旋转查看"));
     setCommandIcon(m_rotateAction, QStringLiteral("rotate-cw"));
-    addSmallActions(rotation, {
-        m_rotateAction,
-        command(tr("逆时针旋转"), QStringLiteral("rotate-ccw"), [](PdfView *view) { view->rotateBy(-90); }),
-        command(tr("恢复 0°"), QStringLiteral("rotate-cw"), [](PdfView *view) { view->setRotation(0); }),
-        command(tr("旋转 180°"), QStringLiteral("rotate-cw"), [](PdfView *view) { view->rotateBy(180); })
-    });
+    m_rotateAction->setText(tr("顺时针"));
+    auto *rotateLeft = command(tr("逆时针"), QStringLiteral("rotate-ccw"),
+                               [](PdfView *view) { view->rotateBy(-90); });
+    rotateLeft->setToolTip(tr("逆时针旋转 90°"));
+    rotation->addMediumAction(rotateLeft);
+    rotation->addMediumAction(command(tr("旋转 180°"), QStringLiteral("rotate-half"),
+                                      [](PdfView *view) { view->rotateBy(180); }));
+    rotation->addMediumAction(m_rotateAction);
+    auto *resetRotation = command(tr("恢复 0°"), QStringLiteral("rotate-reset"),
+                                  [](PdfView *view) { view->setRotation(0); });
+    resetRotation->setToolTip(tr("恢复至原始方向（0°）"));
+    rotation->addMediumAction(resetRotation);
     if (auto *button = rotation->actionToRibbonToolButton(m_rotateAction))
         button->setObjectName(QStringLiteral("readerRotateButton"));
 
@@ -300,7 +307,7 @@ void MainWindow::buildReadingRibbon(SARibbonCategory *page)
     m_singlePage = command(tr("单页"), QStringLiteral("file-text"), applyLayout);
     m_facingPages = command(tr("双页"), QStringLiteral("book-open"), applyLayout);
     m_continuous = command(tr("连续阅读"), QStringLiteral("list"), applyLayout);
-    m_firstPageAlone = command(tr("首页单独显示"), QStringLiteral("file-text"), [this](PdfView *view) {
+    m_firstPageAlone = command(tr("首页单独显示"), QStringLiteral("layout-cover"), [this](PdfView *view) {
         view->setFirstPageAlone(m_firstPageAlone->isChecked());
     });
     for (auto *action : {m_singlePage, m_facingPages, m_continuous, m_firstPageAlone})
@@ -308,31 +315,35 @@ void MainWindow::buildReadingRibbon(SARibbonCategory *page)
     auto *pageMode = new QActionGroup(this);
     pageMode->addAction(m_singlePage);
     pageMode->addAction(m_facingPages);
-    addSmallActions(layout, {m_singlePage, m_facingPages, m_continuous, m_firstPageAlone});
+    for (auto *action : {m_singlePage, m_facingPages, m_continuous, m_firstPageAlone})
+        layout->addMediumAction(action);
 
     auto *navigation = page->addPanel(tr("页面导航"));
-    m_firstPage = command(tr("首页"), QStringLiteral("arrow-left"), [](PdfView *view) { view->goToPage(0); });
-    m_prevPage = command(tr("上一页"), QStringLiteral("arrow-left"), [](PdfView *view) { view->navigatePageStep(-1, true); });
+    m_firstPage = command(tr("首页"), QStringLiteral("chevrons-left"), [](PdfView *view) { view->goToPage(0); });
+    m_prevPage = command(tr("上一页"), QStringLiteral("chevron-left"), [](PdfView *view) { view->navigatePageStep(-1, true); });
     m_nextPage = command(tr("下一页"), QStringLiteral("chevron-right"), [](PdfView *view) { view->navigatePageStep(1, true); });
-    m_lastPage = command(tr("末页"), QStringLiteral("arrow-right"), [](PdfView *view) { view->goToPage(view->pageCount() - 1); });
-    addSmallActions(navigation, {m_firstPage, m_prevPage, m_nextPage, m_lastPage});
+    m_lastPage = command(tr("末页"), QStringLiteral("chevrons-right"), [](PdfView *view) { view->goToPage(view->pageCount() - 1); });
+    for (auto *action : {m_firstPage, m_lastPage, m_prevPage, m_nextPage})
+        navigation->addMediumAction(action);
     auto *pageInput = new QWidget(navigation);
     auto *pageLayout = new QHBoxLayout(pageInput);
-    pageLayout->setContentsMargins(0, 0, 0, 0);
-    pageLayout->addWidget(addPageField(pageInput));
-    pageLayout->addWidget(m_pageFields.last().total);
-    navigation->addSmallWidget(pageInput);
+    pageLayout->setContentsMargins(6, 0, 6, 0);
+    pageLayout->addWidget(addPageField(pageInput), 0, Qt::AlignVCenter);
+    pageLayout->addWidget(m_pageFields.last().total, 0, Qt::AlignVCenter);
+    navigation->addLargeWidget(pageInput);
+    navigation->addSeparator();
     const auto workspaceAction = [this](const QString &text, const QString &icon, auto run) {
         return ribbonAction(text, icon, true, [this, run] {
             if (auto *workspace = currentWorkspace())
                 std::invoke(run, workspace);
         });
     };
-    m_back = workspaceAction(tr("导航后退"), QStringLiteral("undo-2"), &ReaderWorkspace::navigateBack);
-    m_forward = workspaceAction(tr("导航前进"), QStringLiteral("redo-2"), &ReaderWorkspace::navigateForward);
+    m_back = workspaceAction(tr("导航后退"), QStringLiteral("arrow-left"), &ReaderWorkspace::navigateBack);
+    m_forward = workspaceAction(tr("导航前进"), QStringLiteral("arrow-right"), &ReaderWorkspace::navigateForward);
     m_back->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Left));
     m_forward->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Right));
-    addSmallActions(navigation, {m_back, m_forward});
+    navigation->addMediumAction(m_back);
+    navigation->addMediumAction(m_forward);
 
     auto *aux = page->addPanel(tr("阅读辅助"));
     auto *find = workspaceAction(tr("全文查找"), QStringLiteral("search"), &ReaderWorkspace::openSearchPanel);
@@ -347,8 +358,12 @@ void MainWindow::buildReadingRibbon(SARibbonCategory *page)
     }
     m_workspaceShortcuts = {m_back, m_forward, bookmark};
     addAction(find);
-    setCommandIcon(m_fullscreenAction, QStringLiteral("maximize"));
-    addSmallActions(aux, {find, bookmark, m_fullscreenAction});
+    aux->addMediumAction(find);
+    aux->addMediumAction(bookmark);
+
+    auto *interaction = page->addPanel(tr("交互工具"));
+    addSmallActions(interaction, {toolAction(Tool::Hand), toolAction(Tool::RegionSelect),
+                                  toolAction(Tool::TextSelect)});
 
     auto *workspace = page->addPanel(tr("工作区"));
     m_leftSidebar = workspaceAction(tr("左侧栏"), QStringLiteral("panel-left-close"), [this](ReaderWorkspace *view) {
@@ -359,9 +374,8 @@ void MainWindow::buildReadingRibbon(SARibbonCategory *page)
     });
     m_leftSidebar->setCheckable(true);
     m_rightSidebar->setCheckable(true);
-    addSmallActions(workspace, {m_leftSidebar, m_rightSidebar,
-                               toolAction(Tool::Hand), toolAction(Tool::RegionSelect),
-                               toolAction(Tool::TextSelect)});
+    setCommandIcon(m_fullscreenAction, QStringLiteral("maximize"));
+    addSmallActions(workspace, {m_leftSidebar, m_rightSidebar, m_fullscreenAction});
 }
 
 void MainWindow::buildMarkupRibbon(SARibbonCategory *page)
@@ -419,8 +433,12 @@ void MainWindow::buildMarkupRibbon(SARibbonCategory *page)
     // Hold each group's width while its fields or active document change.
     m_colorsHost->setMinimumWidth(175);
     m_styleHost->setMinimumWidth(390);
-    page->addPanel(tr("快捷颜色"))->addLargeWidget(m_colorsHost);
-    page->addPanel(tr("工具样式"))->addLargeWidget(m_styleHost);
+    m_colorsPanel = page->addPanel(tr("快捷颜色"));
+    m_colorsPanel->setObjectName(QStringLiteral("ribbonQuickColorsPanel"));
+    m_colorsPanel->addLargeWidget(m_colorsHost);
+    m_stylePanel = page->addPanel(tr("工具样式"));
+    m_stylePanel->setObjectName(QStringLiteral("ribbonToolStylePanel"));
+    m_stylePanel->addLargeWidget(m_styleHost);
 }
 
 QAction *MainWindow::toolAction(PdfView::Tool tool) const
@@ -451,8 +469,8 @@ void MainWindow::buildNotesRibbon(SARibbonCategory *page)
     noteAction(manage, N::Delete, tr("删除"), QStringLiteral("trash-2"));
     auto *structure = page->addPanel(tr("结构组织"));
     noteAction(structure, N::Move, tr("移动到…"), QStringLiteral("folder-input"));
-    noteAction(structure, N::Up, tr("上移"), QStringLiteral("arrow-left"));
-    noteAction(structure, N::Down, tr("下移"), QStringLiteral("chevron-down"));
+    noteAction(structure, N::Up, tr("上移"), QStringLiteral("arrow-up"));
+    noteAction(structure, N::Down, tr("下移"), QStringLiteral("arrow-down"));
     auto *link = page->addPanel(tr("关联定位"));
     noteAction(link, N::Link, tr("关联到已有标注"), QStringLiteral("link"));
     noteAction(link, N::Unlink, tr("解除关联"), QStringLiteral("unlink"));
@@ -544,6 +562,20 @@ void MainWindow::updateRibbonState()
             m_toolGroup->setExclusive(exclusive);
         }
     }
+    const bool showColors = workspace && workspace->hasQuickColors();
+    const bool showStyle = workspace && workspace->hasToolStyle();
+    if (m_colorsPanel->isHidden() == showColors || m_stylePanel->isHidden() == showStyle) {
+        m_colorsPanel->setVisible(showColors);
+        m_stylePanel->setVisible(showStyle);
+        auto *markup = ribbonBar()->categoryByIndex(Markup);
+        markup->updateItemGeometry();
+        // Dropping a panel can put the existing scroll offset past the new end.
+        if (auto *layout = qobject_cast<SARibbonCategoryLayout *>(markup->layout())) {
+            layout->setScrollPosition(layout->scrollPosition());
+            layout->doLayout();
+        }
+    }
+
     const auto selectedTool = view ? view->tool() : Tool::Select;
     const bool arrow = selectedTool == Tool::ArrowSingle || selectedTool == Tool::ArrowDouble;
     auto *shownArrow = arrow ? toolAction(selectedTool) : m_lastArrowTool;

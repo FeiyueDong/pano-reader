@@ -217,6 +217,13 @@ int main(int argc, char **argv)
         auto *reader = qobject_cast<pano::ReaderWorkspace *>(tabBar->currentWidget());
         reader->view()->setTool(pano::PdfView::Tool::Rectangle);
         tabs.ribbonBar()->setCurrentIndex(3);
+        const auto *colorsPanel = tabs.findChild<QWidget *>(QStringLiteral("ribbonQuickColorsPanel"));
+        const auto *stylePanel = tabs.findChild<QWidget *>(QStringLiteral("ribbonToolStylePanel"));
+        const auto presetsVisible = [&](bool visible) {
+            return colorsPanel && stylePanel && colorsPanel->isHidden() != visible
+                && stylePanel->isHidden() != visible;
+        };
+        check(presetsVisible(true), "drawing tool shows both property panels");
         auto *width = tabs.findChild<QDoubleSpinBox *>(QStringLiteral("ribbonToolWidth"));
         const qreal presetWidth = width ? width->value() + 0.75 : 0;
         if (width)
@@ -224,14 +231,15 @@ int main(int argc, char **argv)
         check(tabs.openBook(secondBook.value(0))
                   && tabs.ribbonBar()->currentIndex() == 3
                   && qobject_cast<pano::ReaderWorkspace *>(tabBar->currentWidget())->view()->tool()
-                      == pano::PdfView::Tool::Select,
-              "switching books keeps the Ribbon page and uses the new book's tool");
+                      == pano::PdfView::Tool::Select && presetsVisible(false),
+              "switching books keeps the Ribbon page and uses the new book's tool and panels");
         tabBar->setCurrentIndex(0);
-        check(tabs.ribbonBar()->currentIndex() == 1 && !tabs.ribbonBar()->ribbonTabBar()->isTabEnabled(3),
-              "library disables reader Ribbon pages");
+        check(tabs.ribbonBar()->currentIndex() == 1 && !tabs.ribbonBar()->ribbonTabBar()->isTabEnabled(3)
+                  && presetsVisible(false),
+              "library disables reader Ribbon pages and hides the property panels");
         check(tabs.openBook(bookId) && tabs.ribbonBar()->currentIndex() == 3
-                  && reader->view()->tool() == pano::PdfView::Tool::Rectangle,
-              "returning to a book restores its tool and the last reader Ribbon page");
+                  && reader->view()->tool() == pano::PdfView::Tool::Rectangle && presetsVisible(true),
+              "returning to a book restores its tool, panels and the last reader Ribbon page");
         check(width && reader->view()->defaultStyle().strokeWidthPt == presetWidth,
               "a pending tool preset is applied before switching documents");
         check(tabs.close(), "close the workspace normally");

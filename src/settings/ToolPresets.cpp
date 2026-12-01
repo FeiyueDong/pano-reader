@@ -171,8 +171,8 @@ QString ToolPresets::displayName(const QString &toolId)
 
 bool ToolPresets::hasColor(const QString &toolId)
 {
-    return toolId != QStringLiteral("select") && toolId != QStringLiteral("text")
-        && toolId != QStringLiteral("eraser");
+    return isValidToolId(toolId) && toolId != QStringLiteral("select")
+        && toolId != QStringLiteral("text") && toolId != QStringLiteral("eraser");
 }
 
 QStringList ToolPresets::defaultQuickColors()

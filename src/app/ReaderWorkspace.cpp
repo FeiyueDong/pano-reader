@@ -2957,11 +2957,11 @@ void ReaderWorkspace::buildQuickColorsWidget()
         grid->addWidget(button, slot / 4, slot % 4);
         m_quickColorButtons.append(button);
         connect(button, &QToolButton::clicked, this, [this, slot] {
+            if (!hasQuickColors())
+                return;
             flushPendingStyle();
             auto *presets = m_session->toolPresets();
             const QString id = presetIdFor(m_view->tool());
-            if (!presets || id.isEmpty() || !ToolPresets::hasColor(id))
-                return;
             AnnotationStyle style = presets->style(id);
             style.strokeColor = QColor(presets->quickColors(id).value(slot));
             presets->setStyle(id, style);
@@ -2987,7 +2987,7 @@ void ReaderWorkspace::syncQuickColors()
     const PdfView::Tool tool = m_view->tool();
     const QString id = presetIdFor(tool);
     const auto *presets = m_session->toolPresets();
-    const bool enabled = presets && !id.isEmpty() && ToolPresets::hasColor(id);
+    const bool enabled = hasQuickColors();
     const auto colors = enabled ? presets->quickColors(id) : QStringList();
     const QColor current = enabled ? presets->style(id).strokeColor : QColor();
     m_quickColorsWidget->setEnabled(enabled);
@@ -3006,11 +3006,11 @@ void ReaderWorkspace::syncQuickColors()
 
 void ReaderWorkspace::editQuickColors()
 {
+    if (!hasQuickColors())
+        return;
     auto *presets = m_session->toolPresets();
     const PdfView::Tool tool = m_view->tool();
     const QString id = presetIdFor(tool);
-    if (!presets || id.isEmpty() || !ToolPresets::hasColor(id))
-        return;
 
     QStringList colors = presets->quickColors(id);
     QDialog dialog(this);
@@ -3051,8 +3051,6 @@ QString ReaderWorkspace::presetIdFor(PdfView::Tool tool) const
     switch (tool) {
     case PdfView::Tool::Select:
         return QStringLiteral("select");
-    case PdfView::Tool::RegionSelect:
-        return QStringLiteral("region_highlight");
     case PdfView::Tool::TextSelect:
         return QStringLiteral("text");
     case PdfView::Tool::Highlight:
@@ -3086,20 +3084,29 @@ QString ReaderWorkspace::presetIdFor(PdfView::Tool tool) const
     case PdfView::Tool::Note:
         return QStringLiteral("note_point");
     case PdfView::Tool::Hand:
+    case PdfView::Tool::RegionSelect:
         return QString();
     }
     return QString();
 }
 
+bool ReaderWorkspace::hasQuickColors() const
+{
+    return m_session->toolPresets() && ToolPresets::hasColor(presetIdFor(m_view->tool()));
+}
+
+bool ReaderWorkspace::hasToolStyle() const
+{
+    return hasQuickColors()
+        || (m_session->toolPresets() && m_view->tool() == PdfView::Tool::Eraser);
+}
+
 void ReaderWorkspace::applyToolPreset(PdfView::Tool tool)
 {
     const QString id = presetIdFor(tool);
-    if (id.isEmpty() || !m_session || !m_session->toolPresets())
-        return;
-    if (tool == PdfView::Tool::Select || tool == PdfView::Tool::TextSelect
-        || tool == PdfView::Tool::Eraser)
-        return;
-    m_view->setDefaultStyle(m_session->toolPresets()->style(id));
+    const auto *presets = m_session->toolPresets();
+    if (presets && ToolPresets::hasColor(id))
+        m_view->setDefaultStyle(presets->style(id));
 }
 
 AnnotationStyle ReaderWorkspace::styleFromControls() const
@@ -3170,13 +3177,13 @@ void ReaderWorkspace::updateColorButton(QPushButton *button, const QColor &color
 
 void ReaderWorkspace::chooseStrokeColor()
 {
-    const Annotation *annotation = currentAnnotation();
-    const QColor current = annotation && m_view->tool() == PdfView::Tool::Select
-                               ? annotation->style.strokeColor
-                               : m_view->defaultStyle().strokeColor;
+    if (!hasQuickColors())
+        return;
+    const auto tool = m_view->tool();
+    const QColor current = m_view->defaultStyle().strokeColor;
     const QColor picked = QColorDialog::getColor(current, this, tr("选择颜色"),
                                                  QColorDialog::ShowAlphaChannel);
-    if (!picked.isValid())
+    if (!picked.isValid() || m_view->tool() != tool)
         return;
     updateColorButton(m_colorButton, picked);
     scheduleStyleApply();
@@ -3185,14 +3192,14 @@ void ReaderWorkspace::chooseStrokeColor()
 
 void ReaderWorkspace::chooseFillColor()
 {
-    const Annotation *annotation = currentAnnotation();
-    const QColor current = annotation && m_view->tool() == PdfView::Tool::Select
-                               ? annotation->style.fillColor
-                               : m_view->defaultStyle().fillColor;
+    if (!hasQuickColors() || m_fillWidget->isHidden())
+        return;
+    const auto tool = m_view->tool();
+    const QColor current = m_view->defaultStyle().fillColor;
     const QColor picked = QColorDialog::getColor(current.isValid() ? current : QColor(0xFF, 0xE0, 0x66),
                                                  this, tr("选择填充颜色"),
                                                  QColorDialog::ShowAlphaChannel);
-    if (!picked.isValid())
+    if (!picked.isValid() || m_view->tool() != tool)
         return;
     if (m_fillCheck)
         m_fillCheck->setChecked(true);
@@ -3203,11 +3210,9 @@ void ReaderWorkspace::chooseFillColor()
 
 void ReaderWorkspace::scheduleStyleApply()
 {
-    if (m_syncingControls)
+    if (m_syncingControls || !hasQuickColors())
         return;
     m_styleTargetTool = presetIdFor(m_view->tool());
-    if (m_styleTargetTool.isEmpty())
-        return;
     m_styleSnapshot = styleFromControls();
     m_styleTimer->start();
 }
@@ -3246,9 +3251,10 @@ void ReaderWorkspace::flushPendingStyle()
 {
     m_styleTimer->stop();
     const QString target = std::exchange(m_styleTargetTool, QString());
-    if (target.isEmpty() || !m_session->toolPresets())
+    auto *presets = m_session->toolPresets();
+    if (!presets || !ToolPresets::hasColor(target))
         return;
-    m_session->toolPresets()->setStyle(target, m_styleSnapshot);
+    presets->setStyle(target, m_styleSnapshot);
     if (presetIdFor(m_view->tool()) == target) {
         m_view->setDefaultStyle(m_styleSnapshot);
         syncToolControls();
@@ -3263,9 +3269,8 @@ void ReaderWorkspace::syncToolControls()
         || tool == PdfView::Tool::ArrowDouble || tool == PdfView::Tool::Polyline;
     const bool shape = tool == PdfView::Tool::Rectangle || tool == PdfView::Tool::Ellipse
         || tool == PdfView::Tool::Polygon;
-    const QString id = presetIdFor(tool);
-    const bool colored = !id.isEmpty() && ToolPresets::hasColor(id);
-    const bool eraser = tool == PdfView::Tool::Eraser;
+    const bool colored = hasQuickColors();
+    const bool eraser = tool == PdfView::Tool::Eraser && hasToolStyle();
     setControlsFromStyle(m_view->defaultStyle());
     const QSignalBlocker eraserBlocker(m_eraserRadiusSpin);
     m_eraserRadiusSpin->setValue(m_view->eraserRadius());
@@ -3278,7 +3283,7 @@ void ReaderWorkspace::syncToolControls()
     m_blendWidget->setVisible(line || shape || tool == PdfView::Tool::Highlight
         || tool == PdfView::Tool::Highlighter || tool == PdfView::Tool::Pencil);
     m_eraserWidget->setVisible(eraser);
-    m_contextWidget->setEnabled(colored || eraser);
+    m_contextWidget->setEnabled(hasToolStyle());
     syncQuickColors();
 }
 

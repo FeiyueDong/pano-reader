@@ -69,6 +69,8 @@ public:
     void leaveWorkspace();
     QWidget *toolStyleWidget() const { return m_contextWidget; }
     QWidget *quickColorsWidget() const { return m_quickColorsWidget; }
+    bool hasQuickColors() const;
+    bool hasToolStyle() const;
     bool sidebarVisible(bool left) const;
     void setSidebarVisible(bool left, bool visible);
     void showFormatPanel();
