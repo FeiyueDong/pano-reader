@@ -197,7 +197,7 @@ void MainWindow::buildRibbon()
     management->addLargeAction(m_openLibraryAction);
     management->addLargeAction(m_importAction);
     m_closeLibraryAction = ribbonAction(tr("关闭书库"), QStringLiteral("x"), false, [this] {
-        if (!m_manager->isOpen() || !closeAllSessions(true))
+        if (!m_manager->isOpen() || m_libraryView->isBusy() || !closeAllSessions(true))
             return;
         m_manager->closeLibrary();
         m_settings->setLastLibraryPath({});
@@ -222,7 +222,7 @@ void MainWindow::buildRibbon()
         return action;
     };
     libraryAction(books, L::NewShelf, tr("新建书架"), QStringLiteral("folder-plus"));
-    libraryAction(books, L::Favorite, tr("切换收藏"), QStringLiteral("star"));
+    libraryAction(books, L::Favorite, tr("收藏"), QStringLiteral("star"));
     libraryAction(books, L::Trash, tr("移入回收站"), QStringLiteral("trash-2"));
     libraryAction(books, L::Restore, tr("恢复书籍"), QStringLiteral("undo-2"));
     auto *mode = new QActionGroup(this);
@@ -539,7 +539,7 @@ void MainWindow::updateRibbonState()
     auto *view = workspace ? workspace->view() : nullptr;
     const bool libraryOpen = m_manager->isOpen();
     const int scene = view ? Reading : (libraryOpen ? Library : File);
-    m_closeLibraryAction->setEnabled(libraryOpen);
+    m_closeLibraryAction->setEnabled(libraryOpen && !m_libraryView->isBusy());
     if (m_ribbonScene != scene) {
         auto *bar = ribbonBar();
         auto *tabs = bar->ribbonTabBar();

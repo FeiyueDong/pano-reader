@@ -11,10 +11,8 @@
 #include <QJsonObject>
 #include <QPdfDocument>
 #include <QRegularExpression>
-#include <QScopeGuard>
 #include <QSet>
 #include <QUuid>
-#include <QDebug>
 
 #include <algorithm>
 
@@ -25,12 +23,6 @@
 namespace pano {
 
 namespace {
-
-QString displayTitle(const QString &title, const QString &fallback)
-{
-    const QString trimmed = title.trimmed();
-    return trimmed.isEmpty() ? fallback : trimmed;
-}
 
 QString sanitizedDirectoryName(const QString &title)
 {
@@ -77,7 +69,9 @@ QString managedBookPath(const QString &root, const QString &relative)
     return validDirectoryPath(path) ? path : QString();
 }
 
-bool saveCover(const QString &targetPath, const QImage &image, QString *errorMessage)
+} // namespace
+
+bool LibraryManager::saveCover(const QString &targetPath, const QImage &image, QString *errorMessage)
 {
     const QFileInfo target(targetPath);
     QSaveFile file(targetPath);
@@ -89,8 +83,6 @@ bool saveCover(const QString &targetPath, const QImage &image, QString *errorMes
         *errorMessage = QStringLiteral("封面保存失败：%1").arg(targetPath);
     return false;
 }
-
-} // namespace
 
 LibraryManager::LibraryManager(QObject *parent)
     : QObject(parent)
@@ -105,6 +97,7 @@ bool LibraryManager::createLibrary(const QString &rootPath, QString *errorMessag
     LibraryData data;
     if (!m_store->create(rootPath, &data, errorMessage))
         return false;
+    m_verification.clear();
     m_data = data;
     m_recoveryDiagnostics.clear();
     emit libraryChanged();
@@ -117,6 +110,7 @@ bool LibraryManager::openLibrary(const QString &rootPath, QString *errorMessage)
     LibraryData data;
     if (!m_store->open(rootPath, &data, errorMessage))
         return false;
+    m_verification.clear();
     m_data = data;
     m_recoveryDiagnostics.clear();
     recoverPendingDeletes();
@@ -128,6 +122,7 @@ bool LibraryManager::openLibrary(const QString &rootPath, QString *errorMessage)
 void LibraryManager::closeLibrary()
 {
     m_store->close();
+    m_verification.clear();
     m_data = LibraryData();
     m_recoveryDiagnostics.clear();
     emit libraryChanged();
@@ -212,26 +207,7 @@ BookInfo LibraryManager::readBookInfo(const BookRecord &record, bool includeRead
     if (QFileInfo(cover).isFile() && !QFileInfo(cover).isSymLink())
         info.coverPath = cover;
 
-    QString sourceError;
-    const QString source = absoluteSourcePath(record, document, &sourceError);
-    const QString override = document.mode == ImportMode::Reference
-        ? m_store->sourceOverride(record.id) : QString();
-    info.sourceOverride = !override.isEmpty();
-    info.resolvedSourcePath = source.isEmpty()
-        ? (info.sourceOverride ? override : document.sourcePath) : source;
-    const QFileInfo file(source);
-    if (source.isEmpty() && !sourceError.isEmpty()) {
-        info.sourceError = sourceError;
-    } else if (!file.exists()) {
-        info.sourceStatus = SourceStatus::Missing;
-        info.sourceError = QStringLiteral("源 PDF 不存在或当前系统无法解析路径。");
-    } else if (!file.isFile() || !file.isReadable()) {
-        info.sourceError = QStringLiteral("源 PDF 不是可读的普通文件。");
-    } else {
-        info.sourceAvailable = true;
-        info.pdfPath = source;
-        info.sourceStatus = SourceStatus::Unverified;
-    }
+    refreshSourceStatus(&info);
 
     if (!includeReadingCounts)
         return info;
@@ -277,135 +253,6 @@ QString LibraryManager::sha256ForFile(const QString &path, QString *errorMessage
     if (!sha256File(path, &digest, errorMessage))
         return QString();
     return QString::fromLatin1(digest.toHex());
-}
-
-bool LibraryManager::importBooks(const QStringList &paths, ImportMode mode, bool allowDuplicate,
-                                 QStringList *importedIds, QStringList *duplicates,
-                                 QString *errorMessage)
-{
-    if (!isOpen()) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("尚未打开书库。");
-        return false;
-    }
-    if (importedIds)
-        importedIds->clear();
-    if (duplicates)
-        duplicates->clear();
-
-    const QString booksRoot = QDir(rootPath()).filePath(QStringLiteral("books"));
-    const QFileInfo booksInfo(booksRoot);
-    if (!booksInfo.isDir() || booksInfo.isSymLink()
-        || !isPathInside(booksRoot, rootPath())) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("书库的 books 目录不可用。");
-        return false;
-    }
-
-    bool importedAny = false;
-    const auto notify = qScopeGuard([&] {
-        if (importedAny)
-            emit libraryChanged();
-    });
-    QSet<QString> batchHashes;
-    for (const QString &path : paths) {
-        const QFileInfo fileInfo(path);
-        if (!fileInfo.isFile()) {
-            if (errorMessage)
-                *errorMessage = QStringLiteral("文件不存在：%1").arg(path);
-            return false;
-        }
-        const QString absolute = fileInfo.absoluteFilePath();
-
-        QString hashError;
-        QByteArray digest;
-        if (!sha256File(absolute, &digest, &hashError)) {
-            if (errorMessage)
-                *errorMessage = hashError.isEmpty() ? QStringLiteral("无法读取文件：%1").arg(absolute) : hashError;
-            return false;
-        }
-        const QString sha256 = QString::fromLatin1(digest.toHex());
-        if (batchHashes.contains(sha256) || !findBookBySha256(sha256).isEmpty()) {
-            if (duplicates)
-                duplicates->append(absolute);
-            if (!allowDuplicate)
-                continue;
-        }
-        batchHashes.insert(sha256);
-
-        QPdfDocument pdf;
-        pdf.load(absolute);
-        if (pdf.pageCount() <= 0) {
-            if (errorMessage) {
-                *errorMessage = QStringLiteral("无法打开 PDF：%1").arg(
-                    pdf.error() == QPdfDocument::Error::None ? absolute
-                                                             : QStringLiteral("%1（%2）").arg(absolute, pdfErrorText(pdf.error())));
-            }
-            return false;
-        }
-
-        const QString fallback = fileInfo.completeBaseName();
-        const QString title = displayTitle(pdf.metaData(QPdfDocument::MetaDataField::Title).toString(), fallback);
-        const QString author = pdf.metaData(QPdfDocument::MetaDataField::Author).toString();
-        const QString id = newStableId();
-        const QString directory = targetDirectory(title);
-        const QString absoluteDirectory = QDir(rootPath()).filePath(directory);
-        if (!QDir(rootPath()).mkdir(directory)) {
-            if (errorMessage)
-                *errorMessage = QStringLiteral("无法创建新书目录：%1").arg(absoluteDirectory);
-            return false;
-        }
-
-        BookDocument document;
-        document.id = id;
-        document.title = title;
-        document.author = author;
-        document.importedAt = utcNowIso();
-        document.mode = mode;
-        document.sha256 = sha256;
-        document.sizeBytes = fileInfo.size();
-
-        bool success = false;
-        if (mode == ImportMode::Copy) {
-            const QString relative = QStringLiteral("source.pdf");
-            const QString sourceTarget = QDir(absoluteDirectory).filePath(relative);
-            if (copySource(absolute, sourceTarget, errorMessage)) {
-                document.sourcePath = relative;
-                success = true;
-            }
-        } else {
-            document.sourcePath = absolute;
-            success = true;
-        }
-
-        if (success) {
-            const QString coverPath = QDir(absoluteDirectory).filePath(QStringLiteral("cover.png"));
-            QString coverError;
-            if (!writeCover(absolute, coverPath, &coverError))
-                qWarning("cover generation failed for %s: %s", qPrintable(absolute), qPrintable(coverError));
-            if (!m_store->writeDocument(directory, document, errorMessage))
-                success = false;
-        }
-
-        BookRecord record;
-        record.id = id;
-        record.directory = directory;
-        LibraryData candidate = m_data;
-        candidate.books.append(record);
-        if (!success || !commitLibrary(candidate, errorMessage)) {
-            if (!QFileInfo(absoluteDirectory).isSymLink()
-                && !QDir(absoluteDirectory).removeRecursively() && errorMessage) {
-                *errorMessage += QStringLiteral("。未能清理新书目录：%1").arg(absoluteDirectory);
-            }
-            return false;
-        }
-        if (importedIds)
-            importedIds->append(id);
-        importedAny = true;
-        emit bookChanged(id);
-    }
-
-    return true;
 }
 
 bool LibraryManager::updateMetadata(const QString &bookId, const BookMetadata &metadata,
@@ -589,10 +436,19 @@ bool LibraryManager::deletePermanently(const QString &bookId, QString *errorMess
         BookDocument document;
         if (!loadBookDocument(record, &document, errorMessage))
             return false;
-        if (document.id != bookId) {
-            if (errorMessage)
-                *errorMessage = QStringLiteral("书籍目录的文档 ID 与当前索引不一致，已拒绝删除。");
-            return false;
+        // Old libraries may contain references to PDFs managed by another
+        // book. Moving that directory into quarantine would break the binding.
+        for (const BookRecord &other : m_data.books) {
+            BookDocument binding;
+            if (!loadBookDocument(other, &binding, nullptr) || binding.mode != ImportMode::Reference)
+                continue;
+            const QString override = m_store->sourceOverride(other.id);
+            if (isPathInside(binding.sourcePath, directory)
+                || (!override.isEmpty() && isPathInside(override, directory))) {
+                if (errorMessage)
+                    *errorMessage = QStringLiteral("书籍目录中的 PDF 仍被映射引用，请先解除引用。");
+                return false;
+            }
         }
     }
     QString quarantinePath;
@@ -788,65 +644,6 @@ void LibraryManager::recoverPendingDeletes()
     }
 }
 
-bool LibraryManager::setSourcePath(const QString &bookId, const QString &absolutePath,
-                                   QString *errorMessage)
-{
-    const int index = m_data.bookIndex(bookId);
-    if (index < 0) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("书籍不存在。");
-        return false;
-    }
-    const BookRecord &record = m_data.books.at(index);
-    BookDocument document;
-    if (!loadBookDocument(record, &document, errorMessage))
-        return false;
-    const QFileInfo info(absolutePath);
-    if (!info.isFile()) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("指定的源文件不存在：%1").arg(absolutePath);
-        return false;
-    }
-    const QString newHash = sha256ForFile(info.absoluteFilePath(), errorMessage);
-    if (newHash.isEmpty())
-        return false;
-    if (newHash.compare(document.sha256, Qt::CaseInsensitive) != 0) {
-        if (errorMessage) {
-            *errorMessage = QStringLiteral("新文件的 SHA-256 与书籍记录不一致，已拒绝替换。"
-                                           "如需换书，请作为新书导入。");
-        }
-        return false;
-    }
-    if (document.mode == ImportMode::Copy) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("拷贝模式书籍不能指向外部文件。");
-        return false;
-    }
-    if (!m_store->setSourceOverride(bookId, info.absoluteFilePath(), errorMessage))
-        return false;
-    emit bookChanged(bookId);
-    return true;
-}
-
-bool LibraryManager::verifySource(const QString &bookId, QString *errorMessage)
-{
-    const BookInfo info = bookInfo(bookId, false);
-    if (!info.sourceAvailable) {
-        if (errorMessage)
-            *errorMessage = info.sourceError.isEmpty() ? QStringLiteral("源文件不可用。") : info.sourceError;
-        return false;
-    }
-    const QString hash = sha256ForFile(info.pdfPath, errorMessage);
-    if (hash.isEmpty())
-        return false;
-    if (hash.compare(info.sha256, Qt::CaseInsensitive) != 0) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("源文件内容已变化（SHA-256 不匹配）。为避免错误绑定，本次不打开。");
-        return false;
-    }
-    return true;
-}
-
 bool LibraryManager::createShelf(const QString &name, const QString &parentId,
                                  QString *errorMessage, QString *shelfId)
 {
@@ -970,6 +767,29 @@ bool LibraryManager::addBookToShelf(const QString &shelfId, const QString &bookI
     return true;
 }
 
+bool LibraryManager::moveBookBetweenShelves(const QString &fromId, const QString &toId,
+                                            const QString &bookId, QString *errorMessage)
+{
+    LibraryData candidate = m_data;
+    ShelfRecord *to = candidate.shelf(toId);
+    ShelfRecord *from = candidate.shelf(fromId);
+    const BookRecord *book = candidate.book(bookId);
+    if (!from || !to || !book || !book->deletedAt.isEmpty()) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("书架或书籍已不可用。");
+        return false;
+    }
+    if (from == to)
+        return true;
+    if (!to->bookIds.contains(bookId))
+        to->bookIds.append(bookId);
+    from->bookIds.removeAll(bookId);
+    if (!commitShelves(candidate, errorMessage))
+        return false;
+    emit libraryChanged();
+    return true;
+}
+
 bool LibraryManager::removeBookFromShelf(const QString &shelfId, const QString &bookId,
                                          QString *errorMessage)
 {
@@ -1055,21 +875,11 @@ QString LibraryManager::targetDirectory(const QString &title) const
     QString candidate = base;
     int suffix = 2;
     const QDir root(rootPath());
-    while (root.exists(candidate) || QFileInfo::exists(root.filePath(candidate))) {
+    while (root.exists(candidate) || QFileInfo::exists(root.filePath(candidate))
+           || QFileInfo(root.filePath(candidate)).isSymLink()) {
         candidate = QStringLiteral("%1-%2").arg(base).arg(suffix++);
     }
     return candidate;
-}
-
-bool LibraryManager::copySource(const QString &sourcePath, const QString &targetPath,
-                                QString *errorMessage) const
-{
-    if (!QFile::copy(sourcePath, targetPath)) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("复制 PDF 失败：%1 -> %2").arg(sourcePath, targetPath);
-        return false;
-    }
-    return true;
 }
 
 bool LibraryManager::writeCover(const QString &pdfPath, const QString &targetPath,
@@ -1082,17 +892,18 @@ bool LibraryManager::writeCover(const QString &pdfPath, const QString &targetPat
             *errorMessage = QStringLiteral("无法读取封面页。");
         return false;
     }
+    return saveCover(targetPath, renderCover(pdf), errorMessage);
+}
+
+QImage LibraryManager::renderCover(QPdfDocument &pdf)
+{
     const QSizeF pageSize = pdf.pagePointSize(0);
-    if (pageSize.isEmpty()) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("页面尺寸无效。");
-        return false;
-    }
+    if (pageSize.isEmpty())
+        return {};
     const QSizeF bounded = pageSize.scaled(QSizeF(480, 960), Qt::KeepAspectRatio);
     const QSize size(qMax(1, qRound(bounded.width())), qMax(1, qRound(bounded.height())));
-    const QImage image = pdf.render(0, size, QPdfDocumentRenderOptions(),
-                                         QImage::Format_ARGB32_Premultiplied, QColor(Qt::white));
-    return saveCover(targetPath, image, errorMessage);
+    return pdf.render(0, size, QPdfDocumentRenderOptions(),
+                      QImage::Format_ARGB32_Premultiplied, QColor(Qt::white));
 }
 
 bool LibraryManager::shelfIsDescendant(const QString &shelfId, const QString &possibleChild) const

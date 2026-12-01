@@ -67,7 +67,7 @@ private:
     bool loadReadingFile(const QString &path, LibraryData *data, QString *errorMessage);
     bool loadHistoryFile(const QString &path, LibraryData *data, QString *errorMessage);
     bool loadSources(QString *errorMessage);
-    bool saveSources(QString *errorMessage);
+    bool updateSourceOverride(const QString &bookId, const QString &path, QString *errorMessage);
 
     bool writeChecked(const QString &path, const QJsonObject &object, QString *errorMessage);
     void rememberHash(const QString &path);
@@ -85,6 +85,7 @@ private:
     QString m_sourcesPath;
     QHash<QString, QString> m_sourceOverrides;
     QJsonObject m_sourcesRoot;
+    QByteArray m_sourcesFingerprint;
     bool m_sourcesLoaded = false;
 };
 

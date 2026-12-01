@@ -39,7 +39,7 @@ public:
     ~MainWindow() override;
 
     bool openLibraryPath(const QString &path, bool createIfMissing = false);
-    bool openBook(const QString &bookId);
+    bool openBook(const QString &bookId, QString *errorMessage = nullptr);
     void restoreLastSession();
 
 protected:

@@ -1,5 +1,6 @@
 #include "storage/LibraryStore.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -709,7 +710,9 @@ bool LibraryStore::readDocument(const QString &bookDirectory, BookDocument *docu
 
 bool LibraryStore::checkLibraryWrite(QString *errorMessage) const
 {
-    if (!m_open || !m_lock || !m_lock->isLocked() || !QFileInfo::exists(lockPath())) {
+    qint64 pid = 0;
+    if (!m_open || !m_lock || !m_lock->isLocked()
+        || !m_lock->getLockInfo(&pid, nullptr, nullptr) || pid != QCoreApplication::applicationPid()) {
         if (errorMessage)
             *errorMessage = QStringLiteral("书库未打开或写入锁已丢失。");
         return false;
@@ -914,18 +917,17 @@ QString LibraryStore::sourceOverride(const QString &bookId) const
 bool LibraryStore::setSourceOverride(const QString &bookId, const QString &absolutePath,
                                      QString *errorMessage)
 {
-    if (!m_sourcesLoaded && !loadSources(errorMessage))
+    if (!QDir::isAbsolutePath(absolutePath)) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("本机覆盖路径必须是绝对路径。");
         return false;
-    m_sourceOverrides.insert(bookId, QFileInfo(absolutePath).absoluteFilePath());
-    return saveSources(errorMessage);
+    }
+    return updateSourceOverride(bookId, QFileInfo(absolutePath).absoluteFilePath(), errorMessage);
 }
 
 bool LibraryStore::clearSourceOverride(const QString &bookId, QString *errorMessage)
 {
-    if (!m_sourcesLoaded && !loadSources(errorMessage))
-        return false;
-    m_sourceOverrides.remove(bookId);
-    return saveSources(errorMessage);
+    return updateSourceOverride(bookId, {}, errorMessage);
 }
 
 bool LibraryStore::loadSources(QString *errorMessage)
@@ -933,14 +935,25 @@ bool LibraryStore::loadSources(QString *errorMessage)
     m_sourcesPath = QDir(appConfigDirectory()).filePath(QStringLiteral("sources.json"));
     m_sourceOverrides.clear();
     m_sourcesRoot = QJsonObject();
-    if (QFileInfo::exists(m_sourcesPath)) {
-        if (!readJsonObject(m_sourcesPath, &m_sourcesRoot, errorMessage))
+    m_sourcesFingerprint.clear();
+    const QFileInfo sourceFile(m_sourcesPath);
+    if (sourceFile.exists() || sourceFile.isSymLink()) {
+        const QByteArray before = currentHash(m_sourcesPath);
+        if (sourceFile.isSymLink() || before.isEmpty()
+            || !readJsonObject(m_sourcesPath, &m_sourcesRoot, errorMessage)
+            || before != currentHash(m_sourcesPath)) {
+            if (errorMessage && errorMessage->isEmpty())
+                *errorMessage = QStringLiteral("本机 sources.json 不可读取或已在读取期间变化。");
             return false;
-        if (m_sourcesRoot.value(QStringLiteral("schema_version")).toInt(-1) != 1) {
+        }
+        if (m_sourcesRoot.value(QStringLiteral("format")) != QLatin1String("pano-local-sources")
+            || m_sourcesRoot.value(QStringLiteral("schema_version")).toInt(-1) != 1
+            || !m_sourcesRoot.value(QStringLiteral("libraries")).isObject()) {
             if (errorMessage)
                 *errorMessage = QStringLiteral("本机 sources.json 版本不受支持，拒绝覆盖。");
             return false;
         }
+        m_sourcesFingerprint = before;
     } else {
         m_sourcesRoot.insert(QStringLiteral("format"), QStringLiteral("pano-local-sources"));
         m_sourcesRoot.insert(QStringLiteral("schema_version"), 1);
@@ -957,21 +970,42 @@ bool LibraryStore::loadSources(QString *errorMessage)
     return true;
 }
 
-bool LibraryStore::saveSources(QString *errorMessage)
+bool LibraryStore::updateSourceOverride(const QString &bookId, const QString &path,
+                                        QString *errorMessage)
 {
-    if (m_sourcesPath.isEmpty())
-        m_sourcesPath = QDir(appConfigDirectory()).filePath(QStringLiteral("sources.json"));
-    QJsonObject libraries = m_sourcesRoot.value(QStringLiteral("libraries")).toObject();
+    if (!checkLibraryWrite(errorMessage) || (!m_sourcesLoaded && !loadSources(errorMessage)))
+        return false;
+    if (!ensureDirectory(QFileInfo(m_sourcesPath).absolutePath(), errorMessage))
+        return false;
+    QLockFile lock(m_sourcesPath + QStringLiteral(".lock"));
+    const QFileInfo info(m_sourcesPath);
+    if (!lock.tryLock(0) || info.isSymLink() || currentHash(m_sourcesPath) != m_sourcesFingerprint
+        || (info.exists() && m_sourcesFingerprint.isEmpty())) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("本机 sources.json 被锁定或已在外部修改，请重新打开书库。");
+        return false;
+    }
+
+    QJsonObject candidate = m_sourcesRoot;
+    QJsonObject libraries = candidate.value(QStringLiteral("libraries")).toObject();
     QJsonObject library = libraries.value(m_libraryId).toObject();
-    QJsonObject overrides;
-    for (auto it = m_sourceOverrides.constBegin(); it != m_sourceOverrides.constEnd(); ++it)
-        overrides.insert(it.key(), it.value());
+    QJsonObject overrides = library.value(QStringLiteral("source_overrides")).toObject();
+    if (path.isEmpty())
+        overrides.remove(bookId);
+    else
+        overrides.insert(bookId, path);
     library.insert(QStringLiteral("source_overrides"), overrides);
     libraries.insert(m_libraryId, library);
-    m_sourcesRoot.insert(QStringLiteral("format"), QStringLiteral("pano-local-sources"));
-    m_sourcesRoot.insert(QStringLiteral("schema_version"), 1);
-    m_sourcesRoot.insert(QStringLiteral("libraries"), libraries);
-    return writeJsonObjectAtomic(m_sourcesPath, m_sourcesRoot, errorMessage);
+    candidate.insert(QStringLiteral("libraries"), libraries);
+    if (!writeJsonObjectAtomic(m_sourcesPath, candidate, errorMessage))
+        return false;
+    m_sourcesFingerprint = currentHash(m_sourcesPath);
+    m_sourcesRoot = candidate;
+    if (path.isEmpty())
+        m_sourceOverrides.remove(bookId);
+    else
+        m_sourceOverrides.insert(bookId, path);
+    return true;
 }
 
 bool LibraryStore::writeChecked(const QString &path, const QJsonObject &object, QString *errorMessage)

@@ -151,7 +151,10 @@ void MainWindow::buildUi()
         if (!currentWorkspace())
             setStatus(message);
     });
-    m_libraryView->setBeforeTrashHandler([this](const QString &bookId) {
+    m_libraryView->setOpenBookHandler([this](const QString &bookId, QString *error) {
+        return openBook(bookId, error);
+    });
+    m_libraryView->setBeforeBookChangeHandler([this](const QString &bookId) {
         return closeSessionForBook(bookId);
     });
 }
@@ -403,6 +406,8 @@ void MainWindow::openLibrary()
 
 bool MainWindow::openLibraryPath(const QString &path, bool createIfMissing)
 {
+    if (m_libraryView->isBusy())
+        return false;
     const QString absolutePath = QFileInfo(path).absoluteFilePath();
     const QString previousPath = m_manager->isOpen() ? m_manager->rootPath() : QString();
     const bool reopening = !createIfMissing && !previousPath.isEmpty()
@@ -461,6 +466,8 @@ bool MainWindow::openLibraryPath(const QString &path, bool createIfMissing)
 
 void MainWindow::importIntoLibrary()
 {
+    if (m_libraryView->isBusy())
+        return;
     if (!m_manager->isOpen()) {
         setStatus(tr("请先新建或打开书库。"));
         return;
@@ -483,7 +490,7 @@ void MainWindow::updateLibraryTab()
     updateActions();
 }
 
-bool MainWindow::openBook(const QString &bookId)
+bool MainWindow::openBook(const QString &bookId, QString *errorMessage)
 {
     const bool timing = qEnvironmentVariableIsSet("PANO_OPEN_TIMING");
     QElapsedTimer openTimer;
@@ -509,7 +516,10 @@ bool MainWindow::openBook(const QString &bookId)
     QString error;
     if (!session->load(&error)) {
         delete session;
-        showError(tr("无法打开书籍"), error);
+        if (errorMessage)
+            *errorMessage = error;
+        else
+            showError(tr("无法打开书籍"), error);
         return false;
     }
     if (timing)
@@ -832,7 +842,7 @@ void MainWindow::updateActions()
         m_fullscreenAction->setEnabled(reader);
     for (QAction *action : m_toolActions)
         action->setEnabled(reader);
-    m_importAction->setEnabled(m_manager->isOpen());
+    m_importAction->setEnabled(m_manager->isOpen() && !m_libraryView->isBusy());
     updateRibbonState();
     updateSessionStatus();
 }
@@ -1019,7 +1029,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    if (!closeAllSessions(true)) {
+    if (m_libraryView->isBusy() || !closeAllSessions(true)) {
         event->ignore();
         return;
     }

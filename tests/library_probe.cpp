@@ -4,6 +4,9 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QPainter>
+#include <QPdfWriter>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTextStream>
@@ -221,6 +224,92 @@ int main(int argc, char **argv)
     alteredFile.write("not the same pdf");
     alteredFile.close();
     check(!manager.setSourcePath(referenceId, altered, &error), QStringLiteral("different hash source rejected"));
+
+    const QDir replacementDir(QDir(root).filePath(QStringLiteral("replacement")));
+    check(QDir().mkpath(replacementDir.path()), QStringLiteral("create replacement directory"));
+    const QString replacement = replacementDir.filePath(QStringLiteral("reference.pdf"));
+    const QString alias = replacementDir.filePath(QStringLiteral("alias.pdf"));
+    check(QFile::copy(sample, replacement) && QFile::copy(sample, alias),
+          QStringLiteral("create two content-identical candidates"));
+    const auto ambiguous = manager.matchSources({reference}, replacementDir.path(), {}, false);
+    auto foreign = reference;
+    foreign.resolvedSourcePath = QStringLiteral("C:/old/reference.pdf");
+    const auto mapped = manager.matchSources({foreign}, replacementDir.path(), QStringLiteral("c:/OLD"), false);
+    check(ambiguous.size() == 1 && ambiguous.first().status == SourceMatchStatus::Ambiguous
+              && ambiguous.first().paths.size() == 2 && mapped.size() == 1
+              && mapped.first().status == SourceMatchStatus::Unique && mapped.first().paths.value(0) == replacement,
+          QStringLiteral("source preview identifies ambiguous scans and maps Windows roots by components"));
+
+    const QDir referenceDir(QDir(libraryRoot).filePath(reference.directory));
+    const QString referenceManifest = referenceDir.filePath(QStringLiteral("document.json"));
+    const QString bookmarks = referenceDir.filePath(QStringLiteral("bookmarks.json"));
+    const QByteArray bookBytes = readAll(referenceManifest);
+    const QByteArray sampleBytes = readAll(sample);
+    const QByteArray referencePdfBytes = readAll(replacement);
+    const QJsonArray empty;
+    check(manager.store()->writeReadingData(reference.directory, referenceId, empty, empty, empty, &error),
+          QStringLiteral("seed reading data before changing source"));
+    check(writeJsonObjectAtomic(bookmarks, {{QStringLiteral("probe"), true}}, &error),
+          QStringLiteral("seed sidecar before changing source"));
+    const QString annotations = referenceDir.filePath(QStringLiteral("annotations.json"));
+    const QByteArray annotationBytes = readAll(annotations);
+    const QByteArray bookmarkBytes = readAll(bookmarks);
+    check(manager.setSourcePath(referenceId, replacement, &error)
+              && readAll(referenceManifest) == bookBytes
+              && manager.verifySource(referenceId, &error)
+              && manager.bookInfo(referenceId, false).sourceStatus == SourceStatus::Verified,
+          QStringLiteral("reference remapping only writes local override and records verification"));
+    QFile mismatch(replacement);
+    const bool changedSource = mismatch.open(QIODevice::Append) && mismatch.write("\nmodified") == 9;
+    mismatch.close();
+    check(changedSource && manager.bookInfo(referenceId, false).sourceStatus == SourceStatus::Unverified
+              && !manager.verifySource(referenceId, &error)
+              && manager.bookInfo(referenceId, false).sourceStatus == SourceStatus::Mismatch
+              && !manager.convertSource(referenceId, ImportMode::Copy, {}, false, false, false, &error)
+              && readAll(referenceManifest) == bookBytes,
+          QStringLiteral("source attribute changes invalidate verification and mismatches block conversion"));
+
+    check(manager.setSourcePath(referenceId, alias, &error)
+              && manager.convertSource(referenceId, ImportMode::Copy, {}, false, false, false, &error),
+          QStringLiteral("reference converts to a verified internal copy: %1").arg(error));
+    BookInfo copied = manager.bookInfo(referenceId, false);
+    const QString internal = copied.pdfPath;
+    check(copied.mode == ImportMode::Copy && readAll(internal) == sampleBytes
+              && copied.id == referenceId && copied.directory == reference.directory
+              && readAll(alias) == sampleBytes && readAll(replacement) != referencePdfBytes,
+          QStringLiteral("mode conversion preserves identity and external files"));
+    check(!manager.convertSource(referenceId, ImportMode::Reference, internal, false, false, false, &error)
+              && QFile::remove(internal) && manager.relocateSource(referenceId, alias, &error)
+              && readAll(internal) == sampleBytes && !manager.relocateSource(referenceId, alias, &error),
+          QStringLiteral("copy recovery restores only missing internal PDFs and rejects managed external paths"));
+    QString notice;
+    check(manager.convertSource(referenceId, ImportMode::Reference, alias, false, false, false, &error, &notice)
+              && QFileInfo::exists(internal) && !notice.isEmpty()
+              && !manager.convertSource(referenceId, ImportMode::Copy, {}, false, false, false, &error)
+              && manager.convertSource(referenceId, ImportMode::Copy, {}, false, true, false, &error)
+              && manager.convertSource(referenceId, ImportMode::Reference, alias, false, false, true, &error)
+              && !QFileInfo::exists(internal) && readAll(alias) == sampleBytes
+              && readAll(annotations) == annotationBytes && readAll(bookmarks) == bookmarkBytes,
+          QStringLiteral("round-trip conversion retains or explicitly cleans only the managed PDF"));
+
+    const QString extra = QDir(root).filePath(QStringLiteral("extra.pdf"));
+    {
+        QPdfWriter writer(extra);
+        QPainter draw(&writer);
+        draw.drawText(20, 40, QStringLiteral("New PDF for batch import"));
+    }
+    QSet<QString> knownHashes = manager.importedHashes();
+    const auto badItem = manager.importBook(altered, ImportMode::Copy, false, knownHashes);
+    const auto goodItem = manager.importBook(extra, ImportMode::Copy, false, knownHashes);
+    const auto duplicateItem = manager.importBook(extra, ImportMode::Copy, false, knownHashes);
+    check(badItem.outcome == BatchOutcome::Failed && !badItem.stop
+              && goodItem.outcome == BatchOutcome::Succeeded && manager.hasBook(goodItem.bookId)
+              && duplicateItem.outcome == BatchOutcome::Skipped,
+          QStringLiteral("batch import distinguishes a local failure, a valid import and an in-batch duplicate"));
+    const auto pendingCancel = manager.importBook(sample, ImportMode::Copy, true, knownHashes,
+        LibraryIo{{}, [] { return true; }});
+    check(pendingCancel.outcome == BatchOutcome::Cancelled && pendingCancel.bookId.isEmpty(),
+          QStringLiteral("cancelled import publishes no record"));
 
     QString deleteError;
     check(!manager.deletePermanently(bookId, &deleteError),

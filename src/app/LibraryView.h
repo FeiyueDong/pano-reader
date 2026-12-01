@@ -20,6 +20,8 @@ class QTreeWidgetItem;
 namespace pano {
 
 class LibraryManager;
+struct LibraryIo;
+struct BatchResult;
 class SettingsManager;
 
 // Library tab: navigation tree, book list with search/sort, and the selected
@@ -38,13 +40,22 @@ public:
     void selectBook(const QString &bookId);
     void importBooks();
     void importFiles(const QStringList &paths);
-    enum class Command { NewShelf, Favorite, Trash, Restore, Covers, List };
+    enum class Command {
+        NewShelf, Favorite, Unfavorite, Trash, Restore, Delete, Open, Edit, AddTags, RemoveTags,
+        ReadingState, AddToShelf, RemoveFromShelf, Verify, Relocate, Convert, Covers, List
+    };
+    bool isBusy() const { return m_busy; }
     bool canRunCommand(Command command) const;
     void runCommand(Command command);
     bool coverView() const;
-    void setBeforeTrashHandler(std::function<bool(const QString &)> handler)
+    void setBeforeBookChangeHandler(std::function<bool(const QString &)> handler)
     {
-        m_beforeTrash = std::move(handler);
+        m_beforeBookChange = std::move(handler);
+    }
+
+    void setOpenBookHandler(std::function<bool(const QString &, QString *)> handler)
+    {
+        m_openBook = std::move(handler);
     }
 
 signals:
@@ -61,6 +72,13 @@ private slots:
     void restoreBook();
     void deletePermanently();
     void changeSource();
+    void verifySelectedSources();
+    void convertSelectedSources();
+    void openSelected();
+    void editTags(bool remove);
+    void setReadingStatus();
+    void setFavorite(bool favorite);
+    void changeShelfMembership(bool remove);
     void editBook();
     void changeCover(bool restore);
     void addBookToShelf();
@@ -92,6 +110,18 @@ private:
     void saveExpandedState();
     void restoreExpandedState();
     QString selectedBookId() const;
+    QStringList selectedBookIds() const;
+    QVector<BookInfo> selectedBooks() const;
+    bool confirmUpgrades(const QVector<BookInfo> &books, bool *approved);
+    bool confirmBooks(const QString &title, const QString &message, const QStringList &ids);
+    using BookOperation = std::function<bool(const BookInfo &, const LibraryIo &, QString *, QString *)>;
+    void applyToBooks(const QString &action, const QStringList &ids, const BookOperation &operation,
+                      bool closeSessions = false, bool writes = true);
+    QVector<BatchResult> runBatch(const QString &action, const QStringList &targets,
+        const std::function<BatchResult(const QString &, const LibraryIo &)> &operation);
+    void showBatchResults(const QString &action, const QVector<BatchResult> &results);
+    QHash<QString, QString> previewSourceMatches(const QVector<BookInfo> &books);
+    class Task;
     void setStatus(const QString &message);
     BookInfo selectedBook() const;
     bool askImportMode(ImportMode *mode);
@@ -137,8 +167,11 @@ private:
     QToolButton *m_renameShelfButton = nullptr;
     QToolButton *m_deleteShelfButton = nullptr;
     QVector<BookInfo> m_bookCache;
+    QString m_displayedLibrary;
+    bool m_busy = false;
     bool m_coverMode = true;
-    std::function<bool(const QString &)> m_beforeTrash;
+    std::function<bool(const QString &)> m_beforeBookChange;
+    std::function<bool(const QString &, QString *)> m_openBook;
 };
 
 } // namespace pano

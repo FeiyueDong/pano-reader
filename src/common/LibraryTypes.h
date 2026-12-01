@@ -105,6 +105,8 @@ struct BookInfo : BookMetadata {
     bool sourceAvailable = false;
     SourceStatus sourceStatus = SourceStatus::Error;
     QString resolvedSourcePath;
+    QDateTime sourceModified;
+    qint64 sourceActualSize = -1;
     bool sourceOverride = false;
     bool sourceVerified = false;
     QString sourceError;
