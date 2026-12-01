@@ -22,6 +22,7 @@
 #include <SARibbonThemeManager.h>
 #include <SARibbonToolButton.h>
 
+#include <algorithm>
 #include <cmath>
 
 #include "app/IconManager.h"
@@ -191,47 +192,7 @@ void MainWindow::buildRibbon()
     help->addLargeAction(m_settingsAction);
     addSmallActions(help, {m_shortcutsAction, m_diagnosticsAction, m_aboutAction});
 
-    auto *library = bar->addCategoryPage(tr("书库"));
-    auto *management = library->addPanel(tr("管理"));
-    management->addLargeAction(m_newLibraryAction);
-    management->addLargeAction(m_openLibraryAction);
-    management->addLargeAction(m_importAction);
-    m_closeLibraryAction = ribbonAction(tr("关闭书库"), QStringLiteral("x"), false, [this] {
-        if (!m_manager->isOpen() || m_libraryView->isBusy() || !closeAllSessions(true))
-            return;
-        m_manager->closeLibrary();
-        m_settings->setLastLibraryPath({});
-        m_settings->setLastBookId({});
-        m_settings->setLastOpenBooks({});
-        QString error;
-        if (!m_settings->save(&error))
-            setStatus(error);
-    });
-    management->addSmallAction(m_closeLibraryAction);
-    auto *books = library->addPanel(tr("书架与书籍"));
-    auto *views = library->addPanel(tr("视图"));
-    using L = LibraryView::Command;
-    const auto libraryAction = [this](SARibbonPanel *panel, L command, const QString &text,
-                                     const QString &icon) {
-        auto *action = ribbonAction(text, icon, false, [this, command] {
-            if (!currentWorkspace())
-                m_libraryView->runCommand(command);
-        });
-        m_libraryActions.insert(int(command), action);
-        panel->addSmallAction(action);
-        return action;
-    };
-    libraryAction(books, L::NewShelf, tr("新建书架"), QStringLiteral("folder-plus"));
-    libraryAction(books, L::Favorite, tr("收藏"), QStringLiteral("star"));
-    libraryAction(books, L::Trash, tr("移入回收站"), QStringLiteral("trash-2"));
-    libraryAction(books, L::Restore, tr("恢复书籍"), QStringLiteral("undo-2"));
-    auto *mode = new QActionGroup(this);
-    for (QAction *action : {libraryAction(views, L::Covers, tr("封面"), QStringLiteral("layout-grid")),
-                            libraryAction(views, L::List, tr("列表"), QStringLiteral("list"))}) {
-        action->setCheckable(true);
-        mode->addAction(action);
-    }
-
+    buildLibraryRibbon(bar->addCategoryPage(tr("书库")));
     buildReadingRibbon(bar->addCategoryPage(tr("阅读")));
     buildMarkupRibbon(bar->addCategoryPage(tr("标注")));
     buildNotesRibbon(bar->addCategoryPage(tr("笔记")));
@@ -266,6 +227,106 @@ void MainWindow::buildRibbon()
         if (m_ribbonScene == Reading && index >= Reading && index <= Notes)
             m_lastReaderRibbon = index;
     });
+}
+
+void MainWindow::buildLibraryRibbon(SARibbonCategory *library)
+{
+    using L = LibraryView::Command;
+    const auto command = [this](L id, const char *name, const QString &label, const char *icon) {
+        auto *action = ribbonAction(label, QString::fromLatin1(icon), false, [this, id] {
+            if (!currentWorkspace() || id == L::Information)
+                m_libraryView->runCommand(id);
+        });
+        action->setObjectName(QStringLiteral("libraryAction_") + QString::fromLatin1(name));
+        m_libraryActions.insert(int(id), action);
+        return action;
+    };
+    const auto menu = [this](SARibbonPanel *panel, const QString &label, const char *icon,
+                             std::initializer_list<QAction *> children) {
+        auto *header = ribbonAction(label, QString::fromLatin1(icon), false, [] {});
+        auto *popup = new QMenu(panel);
+        QList<QAction *> actions;
+        for (QAction *child : children) {
+            popup->addAction(child);
+            actions.append(child);
+        }
+        auto update = [header, actions] {
+            header->setEnabled(std::any_of(actions.cbegin(), actions.cend(),
+                [](QAction *action) { return action->isEnabled(); }));
+        };
+        for (QAction *child : actions)
+            connect(child, &QAction::changed, header, update);
+        header->setMenu(popup);
+        panel->addSmallAction(header, QToolButton::InstantPopup);
+        update();
+    };
+    auto *management = library->addPanel(tr("书库管理"));
+    management->addLargeAction(m_newLibraryAction);
+    management->addLargeAction(m_openLibraryAction);
+    m_closeLibraryAction = ribbonAction(tr("关闭书库"), QStringLiteral("x"), false, [this] {
+        if (!m_manager->isOpen() || m_libraryView->isBusy() || !closeAllSessions(true))
+            return;
+        m_manager->closeLibrary();
+        m_settings->setLastLibraryPath({});
+        m_settings->setLastBookId({});
+        m_settings->setLastOpenBooks({});
+        QString error;
+        if (!m_settings->save(&error))
+            setStatus(error);
+    });
+    management->addSmallAction(m_closeLibraryAction);
+    management->addSmallAction(command(L::Information, "information", tr("书库信息"), "info"));
+
+    auto *books = library->addPanel(tr("书籍管理"));
+    books->addLargeAction(m_importAction);
+    books->addSmallAction(command(L::Open, "open", tr("阅读"), "book-open"));
+    books->addSmallAction(command(L::Edit, "edit", tr("编辑信息"), "pen-line"));
+    menu(books, tr("封面"), "images", {
+        command(L::CustomCover, "customCover", tr("更换封面…"), "images"),
+        command(L::RestoreCover, "restoreCover", tr("恢复 PDF 首页"), "undo-2")
+    });
+    menu(books, tr("收藏"), "star", {
+        command(L::Favorite, "favorite", tr("收藏"), "star"),
+        command(L::Unfavorite, "unfavorite", tr("取消收藏"), "star")
+    });
+    menu(books, tr("回收站"), "trash-2", {
+        command(L::Trash, "trash", tr("移入回收站"), "trash-2"),
+        command(L::Restore, "restore", tr("恢复"), "undo-2"),
+        command(L::Delete, "delete", tr("永久删除"), "trash-2")
+    });
+
+    auto *organization = library->addPanel(tr("组织管理"));
+    organization->addSmallAction(command(L::NewShelf, "newShelf", tr("新建书架"), "folder-plus"));
+    menu(organization, tr("管理书架"), "folder", {
+        command(L::RenameShelf, "renameShelf", tr("重命名…"), "pen-line"),
+        command(L::MoveShelf, "moveShelf", tr("移动到…"), "folder-input"),
+        command(L::DeleteShelf, "deleteShelf", tr("删除书架"), "trash-2")
+    });
+    menu(organization, tr("书架成员"), "list-tree", {
+        command(L::AddToShelf, "addToShelf", tr("加入书架…"), "folder-plus"),
+        command(L::RemoveFromShelf, "removeFromShelf", tr("移出书架…"), "folder")
+    });
+    menu(organization, tr("标签"), "bookmark", {
+        command(L::AddTags, "addTags", tr("添加标签…"), "bookmark"),
+        command(L::RemoveTags, "removeTags", tr("删除标签…"), "x")
+    });
+    organization->addSmallAction(command(L::ReadingState, "readingState", tr("阅读状态"), "check"));
+
+    auto *sources = library->addPanel(tr("源文件管理"));
+    sources->addSmallAction(command(L::Verify, "verify", tr("检查源文件"), "check"));
+    sources->addSmallAction(command(L::Relocate, "relocate", tr("重新定位"), "search"));
+    sources->addSmallAction(command(L::Convert, "convert", tr("转换存储模式"), "settings"));
+
+    auto *views = library->addPanel(tr("视图"));
+    auto *mode = new QActionGroup(this);
+    for (QAction *action : {command(L::Covers, "covers", tr("封面"), "layout-grid"),
+                            command(L::List, "list", tr("列表"), "list")}) {
+        action->setCheckable(true);
+        mode->addAction(action);
+        views->addSmallAction(action);
+    }
+    views->addSmallAction(command(L::Sort, "sort", tr("排序"), "list-ordered"));
+    views->addSmallAction(command(L::Filter, "filter", tr("筛选"), "search"));
 }
 
 void MainWindow::buildReadingRibbon(SARibbonCategory *page)
@@ -551,8 +612,11 @@ void MainWindow::updateRibbonState()
         // Raise the corresponding category explicitly to synchronize its stack.
         bar->setCurrentIndex(view ? m_lastReaderRibbon : scene);
     }
-    for (auto it = m_libraryActions.cbegin(); it != m_libraryActions.cend(); ++it)
-        it.value()->setEnabled(!view && libraryOpen && m_libraryView->canRunCommand(LibraryView::Command(it.key())));
+    for (auto it = m_libraryActions.cbegin(); it != m_libraryActions.cend(); ++it) {
+        const auto command = LibraryView::Command(it.key());
+        it.value()->setEnabled((!view || command == LibraryView::Command::Information)
+            && m_libraryView->canRunCommand(command));
+    }
     m_libraryActions.value(int(LibraryView::Command::Covers))->setChecked(m_libraryView->coverView());
     m_libraryActions.value(int(LibraryView::Command::List))->setChecked(!m_libraryView->coverView());
     for (auto *action : m_readerActions)

@@ -76,6 +76,7 @@ private:
     void buildUi();
     void buildActions();
     void buildRibbon();
+    void buildLibraryRibbon(SARibbonCategory *page);
     void buildReadingRibbon(SARibbonCategory *page);
     void buildMarkupRibbon(SARibbonCategory *page);
     void buildNotesRibbon(SARibbonCategory *page);

@@ -127,10 +127,12 @@ QString LibraryManager::hashSourceFile(const QString &path, const LibraryIo &io,
 
 bool LibraryManager::isManagedReferencePath(const QString &canonicalPath) const
 {
-    if (canonicalPath.isEmpty() || isPathInside(canonicalPath, rootPath()))
+    if (canonicalPath.isEmpty())
         return true;
     for (QDir dir(QFileInfo(canonicalPath).absolutePath());; ) {
-        if (dir.exists(QStringLiteral("library.json")) && dir.exists(QStringLiteral("books")))
+        if (dir.exists(QStringLiteral("library.json"))
+            && (isPathInside(canonicalPath, dir.filePath(QStringLiteral("books")))
+                || isPathInside(canonicalPath, dir.filePath(QStringLiteral(".pending-delete")))))
             return true;
         if (!dir.cdUp())
             return false;
@@ -427,8 +429,11 @@ bool LibraryManager::convertSource(const QString &bookId, ImportMode targetMode,
                 }
             }
         }
-        if (!canRemove || !verifyFile(internal, document.sha256, io, nullptr)
-            || externalStamp != FileStamp(document.sourcePath) || !safeParent(internal)
+        const BookInfo committedBinding = bookInfo(bookId, false);
+        if (!canRemove || !committedBinding.sourceAvailable
+            || !verifyFile(committedBinding.pdfPath, document.sha256, io, nullptr)
+            || !verifyFile(internal, document.sha256, io, nullptr)
+            || externalStamp != FileStamp(committedBinding.pdfPath) || !safeParent(internal)
             || QFileInfo(internal).isSymLink() || !QFile::remove(internal)) {
             if (notice)
                 *notice = QStringLiteral("转换成功，内部副本已保留：%1").arg(internal);
@@ -515,7 +520,11 @@ QVector<SourceMatch> LibraryManager::matchSources(const QVector<BookInfo> &books
                 auto hash = cachedHashes.constFind(path);
                 if (hash == cachedHashes.cend()) {
                     const FileStamp before(path);
-                    QString value = hashFile(path, io, nullptr);
+                    QString value;
+                    if (!before.canonicalPath.isEmpty() && !QFileInfo(path).isSymLink()
+                        && isPathInside(path, canonicalRoot)) {
+                        value = hashFile(path, io, nullptr);
+                    }
                     if (before != FileStamp(path))
                         value.clear();
                     hash = cachedHashes.insert(path, value);

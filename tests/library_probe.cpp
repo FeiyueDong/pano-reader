@@ -113,6 +113,7 @@ int main(int argc, char **argv)
               && updated.readingStatus == ReadingStatus::Reading
               && updated.sha256 == book.sha256 && backups.size() == 1
               && readAll(bookDir.filePath(backups.first())) == legacyBytes
+              && manager.diagnostics(true).join(QLatin1Char('\n')).contains(backups.first())
               && QJsonDocument::fromJson(readAll(manifest)).object().value(QStringLiteral("extension"))
                     == QStringLiteral("keep"),
           QStringLiteral("upgrade preserves identity, unknown fields and original bytes"));
@@ -120,6 +121,15 @@ int main(int argc, char **argv)
     check(!manager.updateMetadata(bookId, edited, book.fingerprint, true, &error)
               && readAll(manifest) == upgraded,
           QStringLiteral("outdated drafts cannot replace the manifest"));
+    QJsonObject unknown = QJsonDocument::fromJson(upgraded).object();
+    unknown.insert(QStringLiteral("schema_version"), 99);
+    check(writeJsonObjectAtomic(manifest, unknown, &error), QStringLiteral("prepare an unknown manifest"));
+    const QByteArray unknownBytes = readAll(manifest);
+    check(manager.bookInfo(bookId, false).sourceStatus == SourceStatus::Error
+              && !manager.updateMetadata(bookId, edited, {}, true, &error)
+              && readAll(manifest) == unknownBytes
+              && writeJsonObjectAtomic(manifest, QJsonDocument::fromJson(upgraded).object(), &error),
+          QStringLiteral("unknown manifests remain visible for diagnosis and reject writes"));
     const QString customCover = QDir(root).filePath(QStringLiteral("custom.png"));
     QImage testCover(16, 24, QImage::Format_RGB32);
     testCover.fill(Qt::red);

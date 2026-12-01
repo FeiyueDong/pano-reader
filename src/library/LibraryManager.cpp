@@ -144,9 +144,25 @@ QString LibraryManager::libraryId() const
     return m_data.id;
 }
 
-QStringList LibraryManager::diagnostics() const
+QStringList LibraryManager::diagnostics(bool includeBookDocuments) const
 {
-    return m_store->diagnostics() + m_recoveryDiagnostics;
+    QStringList messages = m_store->diagnostics() + m_recoveryDiagnostics;
+    if (!includeBookDocuments)
+        return messages;
+    for (const BookRecord &record : m_data.books) {
+        BookDocument document;
+        QString error;
+        if (!loadBookDocument(record, &document, &error))
+            messages.append(error);
+        const QString path = managedBookPath(rootPath(), record.directory);
+        if (path.isEmpty())
+            continue;
+        const QStringList backups = QDir(path).entryList({QStringLiteral("document.json.schema1-*.bak")},
+                                                         QDir::Files | QDir::NoSymLinks);
+        if (!backups.isEmpty())
+            messages.append(tr("%1 · 原始清单备份：%2").arg(record.directory, backups.join(QStringLiteral("、"))));
+    }
+    return messages;
 }
 
 QVector<BookInfo> LibraryManager::books(bool includeDeleted, bool includeReadingCounts) const
@@ -287,25 +303,28 @@ bool LibraryManager::updateMetadata(const QString &bookId, const BookMetadata &m
 }
 
 bool LibraryManager::extractPdfMetadata(const QString &bookId, BookMetadata *candidates,
-                                       QString *errorMessage)
+                                       QString *errorMessage, const LibraryIo &io)
 {
-    if (!verifySource(bookId, errorMessage))
-        return false;
     const BookInfo book = bookInfo(bookId, false);
-    QPdfDocument pdf;
-    pdf.load(book.pdfPath);
-    if (pdf.pageCount() <= 0) {
+    if (!book.sourceAvailable) {
         if (errorMessage)
-            *errorMessage = pdfErrorText(pdf.error());
+            *errorMessage = book.sourceError.isEmpty() ? QStringLiteral("源 PDF 不可用。") : book.sourceError;
         return false;
     }
-    candidates->title = pdf.metaData(QPdfDocument::MetaDataField::Title).toString().trimmed();
-    candidates->author = pdf.metaData(QPdfDocument::MetaDataField::Author).toString().trimmed();
-    return true;
+    bool success = false;
+    io.run([&] {
+        PdfDocument pdf;
+        if (io.isCancelled() || !pdf.load(book.pdfPath, errorMessage, book.sha256))
+            return;
+        candidates->title = pdf.pdf()->metaData(QPdfDocument::MetaDataField::Title).toString().trimmed();
+        candidates->author = pdf.pdf()->metaData(QPdfDocument::MetaDataField::Author).toString().trimmed();
+        success = true;
+    });
+    return success && !io.isCancelled();
 }
 
 bool LibraryManager::changeCover(const QString &bookId, const QString &imagePath,
-                                 QString *errorMessage)
+                                 QString *errorMessage, const LibraryIo &io)
 {
     const BookRecord *record = m_data.book(bookId);
     if (!record || !record->deletedAt.isEmpty()) {
@@ -324,33 +343,59 @@ bool LibraryManager::changeCover(const QString &bookId, const QString &imagePath
             *errorMessage = QStringLiteral("书籍目录不安全。");
         return false;
     }
-    const QString target = QDir(directory).filePath(QStringLiteral("cover.png"));
+
+    QImage cover;
     if (imagePath.isEmpty()) {
-        if (!verifySource(bookId, errorMessage)
-            || !writeCover(absoluteSourcePath(*record, document), target, errorMessage))
+        const QString source = absoluteSourcePath(*record, document, errorMessage);
+        if (source.isEmpty())
             return false;
+        io.run([&] {
+            PdfDocument pdf;
+            if (!io.isCancelled() && pdf.load(source, errorMessage, document.sha256))
+                cover = renderCover(*pdf.pdf());
+        });
     } else {
-        const QFileInfo file(imagePath);
-        QImageReader reader(imagePath);
-        reader.setAutoTransform(true);
-        const QSize size = reader.size();
-        if (!file.isFile() || file.size() > 32 * 1024 * 1024 || !size.isValid()
-            || qint64(size.width()) * size.height() > 24000000) {
-            if (errorMessage)
-                *errorMessage = QStringLiteral("请选择可解码且不超过 32 MiB、2400 万像素的图片。");
-            return false;
-        }
-        const QImage decoded = reader.read();
-        if (decoded.isNull() || qint64(decoded.width()) * decoded.height() > 24000000) {
-            if (errorMessage)
-                *errorMessage = QStringLiteral("无法安全解码封面图片：%1").arg(reader.errorString());
-            return false;
-        }
-        const QImage cover = decoded.width() > 1200 || decoded.height() > 1600
-            ? decoded.scaled(1200, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation) : decoded;
-        if (!saveCover(target, cover, errorMessage))
-            return false;
+        io.run([&] {
+            const QFileInfo file(imagePath);
+            QImageReader reader(imagePath);
+            reader.setAutoTransform(true);
+            const QSize size = reader.size();
+            if (!file.isFile() || file.size() > 32 * 1024 * 1024 || !size.isValid()
+                || qint64(size.width()) * size.height() > 24000000) {
+                if (errorMessage)
+                    *errorMessage = QStringLiteral("请选择可解码且不超过 32 MiB、2400 万像素的图片。");
+                return;
+            }
+            const QImage decoded = reader.read();
+            if (decoded.isNull() || qint64(decoded.width()) * decoded.height() > 24000000) {
+                if (errorMessage)
+                    *errorMessage = QStringLiteral("无法安全解码封面图片：%1").arg(reader.errorString());
+                return;
+            }
+            cover = decoded.width() > 1200 || decoded.height() > 1600
+                ? decoded.scaled(1200, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation) : decoded;
+        });
     }
+
+    if (io.isCancelled())
+        return false;
+    if (cover.isNull()) {
+        if (errorMessage && errorMessage->isEmpty())
+            *errorMessage = QStringLiteral("无法生成封面图像。");
+        return false;
+    }
+    if (!m_store->checkLibraryWrite(errorMessage))
+        return false;
+    BookDocument latest;
+    if (!loadBookDocument(*record, &latest, errorMessage))
+        return false;
+    if (latest.fingerprint != document.fingerprint || managedBookPath(rootPath(), record->directory) != directory) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("书籍清单或目录已变化，请重新操作。");
+        return false;
+    }
+    if (!saveCover(QDir(directory).filePath(QStringLiteral("cover.png")), cover, errorMessage))
+        return false;
     emit bookChanged(bookId);
     return true;
 }
@@ -880,19 +925,6 @@ QString LibraryManager::targetDirectory(const QString &title) const
         candidate = QStringLiteral("%1-%2").arg(base).arg(suffix++);
     }
     return candidate;
-}
-
-bool LibraryManager::writeCover(const QString &pdfPath, const QString &targetPath,
-                                QString *errorMessage) const
-{
-    QPdfDocument pdf;
-    pdf.load(pdfPath);
-    if (pdf.pageCount() <= 0) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("无法读取封面页。");
-        return false;
-    }
-    return saveCover(targetPath, renderCover(pdf), errorMessage);
 }
 
 QImage LibraryManager::renderCover(QPdfDocument &pdf)

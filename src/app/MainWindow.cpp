@@ -936,13 +936,16 @@ void MainWindow::showDiagnostics()
         lines << tr("书库：%1").arg(m_manager->rootPath());
         lines << tr("书库 ID：%1").arg(m_manager->libraryId());
         lines << tr("书籍：%1 本").arg(m_manager->data().books.size());
-        for (const QString &line : m_manager->diagnostics())
+        for (const QString &line : m_manager->diagnostics(true))
             lines << QStringLiteral("  · %1").arg(line);
     } else {
         lines << tr("书库：未打开");
     }
     lines << tr("打开会话：%1").arg(m_sessions.size());
-    QMessageBox::information(this, tr("诊断信息"), lines.join(QLatin1Char('\n')));
+    QMessageBox box(QMessageBox::Information, tr("诊断信息"), lines.join(QLatin1Char('\n')),
+                    QMessageBox::Ok, this);
+    box.setTextFormat(Qt::PlainText);
+    box.exec();
 }
 
 void MainWindow::restoreLastSession()

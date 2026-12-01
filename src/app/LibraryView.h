@@ -41,8 +41,9 @@ public:
     void importBooks();
     void importFiles(const QStringList &paths);
     enum class Command {
-        NewShelf, Favorite, Unfavorite, Trash, Restore, Delete, Open, Edit, AddTags, RemoveTags,
-        ReadingState, AddToShelf, RemoveFromShelf, Verify, Relocate, Convert, Covers, List
+        Information, NewShelf, RenameShelf, MoveShelf, DeleteShelf, Favorite, Unfavorite, Trash,
+        Restore, Delete, Open, Edit, CustomCover, RestoreCover, AddTags, RemoveTags, ReadingState,
+        AddToShelf, RemoveFromShelf, Verify, Relocate, Convert, Covers, List, Sort, Filter
     };
     bool isBusy() const { return m_busy; }
     bool canRunCommand(Command command) const;
@@ -67,7 +68,6 @@ private slots:
     void onNavigationChanged(QTreeWidgetItem *current, QTreeWidgetItem *previous);
     void onBookSelectionChanged();
     void onBookActivated();
-    void toggleFavorite();
     void moveToTrash();
     void restoreBook();
     void deletePermanently();
@@ -81,7 +81,7 @@ private slots:
     void changeShelfMembership(bool remove);
     void editBook();
     void changeCover(bool restore);
-    void addBookToShelf();
+    bool extractBookMetadata(const QString &bookId, BookMetadata *metadata, QString *error);
     void createShelf();
     void renameShelf();
     void deleteShelf();
@@ -96,10 +96,11 @@ protected:
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dragMoveEvent(QDragMoveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
+    void changeEvent(QEvent *event) override;
 
 private:
     struct Navigation {
-        enum Kind { All, Recent, Favorites, Shelf, Trash } kind = All;
+        enum Kind { All, Recent, Favorites, ShelfRoot, Shelf, Trash } kind = All;
         QString shelfId;
     };
 
@@ -108,7 +109,9 @@ private:
     void refreshInfo();
     Navigation currentNavigation() const;
     void saveExpandedState();
-    void restoreExpandedState();
+    QString libraryOverview() const;
+    void clearFilters();
+    QString targetShelfId() const;
     QString selectedBookId() const;
     QStringList selectedBookIds() const;
     QVector<BookInfo> selectedBooks() const;
@@ -142,6 +145,7 @@ private:
     QComboBox *m_modeFilter = nullptr;
     QComboBox *m_sourceFilter = nullptr;
     QLabel *m_matchCount = nullptr;
+    int m_matchingBooks = 0;
     QListWidget *m_books = nullptr;
     QSplitter *m_splitter = nullptr;
     QLabel *m_breadcrumb = nullptr;
@@ -153,21 +157,12 @@ private:
     QLabel *m_meta = nullptr;
     QLabel *m_source = nullptr;
     QLabel *m_counts = nullptr;
-    QPushButton *m_openButton = nullptr;
-    QPushButton *m_favoriteButton = nullptr;
-    QPushButton *m_trashButton = nullptr;
-    QPushButton *m_restoreButton = nullptr;
-    QPushButton *m_deleteButton = nullptr;
-    QPushButton *m_editButton = nullptr;
+    QHash<Command, QPushButton *> m_detailActions;
     QPushButton *m_statsButton = nullptr;
-    QPushButton *m_sourceButton = nullptr;
-    QPushButton *m_shelfButton = nullptr;
-    QToolButton *m_importButton = nullptr;
-    QToolButton *m_newShelfButton = nullptr;
-    QToolButton *m_renameShelfButton = nullptr;
-    QToolButton *m_deleteShelfButton = nullptr;
     QVector<BookInfo> m_bookCache;
+    QHash<QString, quint64> m_coverRevisions;
     QString m_displayedLibrary;
+    int m_regularSort = 0;
     bool m_busy = false;
     bool m_coverMode = true;
     std::function<bool(const QString &)> m_beforeBookChange;

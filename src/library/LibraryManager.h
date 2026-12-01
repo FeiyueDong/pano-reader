@@ -65,7 +65,7 @@ public:
     LibraryStore *store() const { return m_store; }
     QString rootPath() const;
     QString libraryId() const;
-    QStringList diagnostics() const;
+    QStringList diagnostics(bool includeBookDocuments = false) const;
 
     QVector<BookInfo> books(bool includeDeleted = false, bool includeReadingCounts = true) const;
     BookInfo bookInfo(const QString &bookId, bool includeReadingCounts = true) const;
@@ -82,8 +82,10 @@ public:
     bool updateMetadata(const QString &bookId, const BookMetadata &metadata,
                         const QByteArray &expectedFingerprint, bool allowUpgrade,
                         QString *errorMessage);
-    bool extractPdfMetadata(const QString &bookId, BookMetadata *candidates, QString *errorMessage);
-    bool changeCover(const QString &bookId, const QString &imagePath, QString *errorMessage);
+    bool extractPdfMetadata(const QString &bookId, BookMetadata *candidates, QString *errorMessage,
+                            const LibraryIo &io = {});
+    bool changeCover(const QString &bookId, const QString &imagePath, QString *errorMessage,
+                     const LibraryIo &io = {});
     bool setFavorite(const QString &bookId, bool favorite, QString *errorMessage);
     bool moveToTrash(const QString &bookId, QString *errorMessage);
     bool restoreBook(const QString &bookId, QString *errorMessage);
@@ -144,7 +146,6 @@ private:
         SourceStatus status = SourceStatus::Unverified;
         QString error;
     };
-    bool writeCover(const QString &pdfPath, const QString &targetPath, QString *errorMessage) const;
     bool shelfIsDescendant(const QString &shelfId, const QString &possibleChild) const;
     bool commitLibrary(const LibraryData &candidate, QString *errorMessage);
     bool commitShelves(const LibraryData &candidate, QString *errorMessage);

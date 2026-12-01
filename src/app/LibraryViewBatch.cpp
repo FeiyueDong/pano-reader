@@ -493,6 +493,31 @@ void LibraryView::changeShelfMembership(bool remove)
         });
 }
 
+void LibraryView::changeCover(bool restore)
+{
+    const QString id = selectedBookId();
+    if (id.isEmpty())
+        return;
+    const QString image = restore ? QString() : QFileDialog::getOpenFileName(
+        this, tr("选择封面图片"), {}, tr("图片 (*.png *.jpg *.jpeg *.bmp *.webp)"));
+    if (!restore && image.isEmpty())
+        return;
+    applyToBooks(restore ? tr("恢复 PDF 首页封面") : tr("更换封面"), {id},
+        [&, this](const BookInfo &book, const LibraryIo &io, QString *error, QString *) {
+            return m_manager->changeCover(book.id, image, error, io);
+        });
+}
+
+bool LibraryView::extractBookMetadata(const QString &bookId, BookMetadata *metadata, QString *error)
+{
+    Task task(*this, tr("验证 PDF 并读取元信息"), 0);
+    if (m_manager->extractPdfMetadata(bookId, metadata, error, task.io))
+        return !task.invalidLibrary();
+    if (task.io.isCancelled() && error)
+        error->clear();
+    return false;
+}
+
 void LibraryView::verifySelectedSources()
 {
     applyToBooks(tr("检查源文件"), selectedBookIds(),
@@ -556,7 +581,9 @@ QHash<QString, QString> LibraryView::previewSourceMatches(const QVector<BookInfo
         auto *title = new QTableWidgetItem(book.title);
         title->setToolTip(book.directory);
         table->setItem(i, 0, title);
-        auto *path = new QTableWidgetItem(book.resolvedSourcePath);
+        auto *path = new QTableWidgetItem(tr("%1：%2").arg(book.mode == ImportMode::Copy
+            ? tr("书库内路径") : book.sourceOverride ? tr("本机覆盖") : tr("清单路径"),
+            book.resolvedSourcePath));
         path->setToolTip(book.resolvedSourcePath);
         table->setItem(i, 1, path);
         auto *status = new QTableWidgetItem(matchLabel(match.status));
@@ -662,7 +689,7 @@ void LibraryView::convertSelectedSources()
     if (!confirmUpgrades(targets, &upgrade))
         return;
 
-    bool reuse = false;
+    QStringList reuseApproved;
     bool remove = false;
     if (copy) {
         if (!confirmBooks(tr("转为拷贝模式"), tr("校验外部 PDF 后在书籍目录中保存内部副本。"), ids))
@@ -673,8 +700,9 @@ void LibraryView::convertSelectedSources()
             if (QFileInfo::exists(dir + QStringLiteral("/source.pdf")))
                 existing.append(book.id);
         }
-        if (!existing.isEmpty())
-            reuse = confirmBooks(tr("复用内部 PDF"), tr("允许复用内容完全一致的已有内部副本？"), existing);
+        if (!existing.isEmpty()
+            && confirmBooks(tr("复用内部 PDF"), tr("允许复用内容完全一致的已有内部副本？"), existing))
+            reuseApproved = existing;
     } else {
         QDialog dialog(this);
         dialog.setWindowTitle(tr("转为映射模式"));
@@ -695,7 +723,7 @@ void LibraryView::convertSelectedSources()
         [&, this](const BookInfo &book, const LibraryIo &io, QString *error, QString *notice) {
             const BookInfo base = snapshots.value(book.id);
             return m_manager->convertSource(book.id, copy ? ImportMode::Copy : ImportMode::Reference,
-                mappings.value(book.id), upgrade && base.schemaVersion == 1, reuse, remove,
+                mappings.value(book.id), upgrade && base.schemaVersion == 1, reuseApproved.contains(book.id), remove,
                 error, notice, io, base.fingerprint);
         }, true);
 }

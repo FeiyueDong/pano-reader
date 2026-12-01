@@ -1,4 +1,8 @@
+#include <QAction>
 #include <QApplication>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QDoubleSpinBox>
 #include <QDir>
 #include <QEventLoop>
@@ -208,6 +212,13 @@ int main(int argc, char **argv)
     QStringList secondBook;
     check(verify.importBooks({samplePdf()}, pano::ImportMode::Copy, true, &secondBook, nullptr, &error)
               && secondBook.size() == 1, "prepare second reading tab");
+    const auto other = verify.bookInfo(secondBook.value(0), false);
+    pano::BookMetadata readingBook = other;
+    readingBook.title = QStringLiteral("Selection filter target");
+    readingBook.tags = {QStringLiteral("复核")};
+    readingBook.readingStatus = pano::ReadingStatus::Reading;
+    check(verify.updateMetadata(other.id, readingBook, other.fingerprint, false, &error),
+          "prepare metadata for library selection and filter");
     verify.closeLibrary();
     {
         pano::MainWindow tabs;
@@ -238,9 +249,39 @@ int main(int argc, char **argv)
         check(tabs.ribbonBar()->currentIndex() == 1 && !tabs.ribbonBar()->ribbonTabBar()->isTabEnabled(3)
                   && presetsVisible(false),
               "library disables reader Ribbon pages and hides the property panels");
+        auto *list = tabs.findChild<QListWidget *>(QStringLiteral("libraryBooks"));
+        auto *edit = tabs.findChild<QAction *>(QStringLiteral("libraryAction_edit"));
+        auto *trash = tabs.findChild<QAction *>(QStringLiteral("libraryAction_trash"));
+        auto *verifySource = tabs.findChild<QAction *>(QStringLiteral("libraryAction_verify"));
+        auto *information = tabs.findChild<QAction *>(QStringLiteral("libraryAction_information"));
+        auto *search = tabs.findChild<QLineEdit *>(QStringLiteral("librarySearch"));
+        auto *status = tabs.findChild<QComboBox *>(QStringLiteral("libraryStatusFilter"));
+        check(list && edit && trash && verifySource && information && search && status
+                  && !edit->isEnabled() && !trash->isEnabled() && information->isEnabled(),
+              "library Ribbon disables selection commands with no selected book");
+        if (list && edit && trash && verifySource && search && status && list->count() == 2) {
+            list->item(0)->setSelected(true);
+            list->item(1)->setSelected(true);
+            check(list->selectedItems().size() == 2 && trash->isEnabled() && !edit->isEnabled(),
+                  "multi-selection enables batch operations and disables single-book editing");
+            search->setText(QStringLiteral("复核"));
+            status->setCurrentIndex(status->findData(int(pano::ReadingStatus::Reading)));
+            check(list->count() == 1 && list->selectedItems().size() == 1
+                      && list->selectedItems().first()->data(Qt::UserRole + 1).toString() == other.id
+                      && edit->isEnabled() && verifySource->isEnabled(),
+                  "combining filters keeps only the matching selected book ID");
+            search->clear();
+            status->setCurrentIndex(0);
+            check(list->count() == 2 && list->selectedItems().size() == 1,
+                  "clearing filters does not silently reselect a previously hidden book");
+            verifySource->trigger();
+        }
         check(tabs.openBook(bookId) && tabs.ribbonBar()->currentIndex() == 3
                   && reader->view()->tool() == pano::PdfView::Tool::Rectangle && presetsVisible(true),
               "returning to a book restores its tool, panels and the last reader Ribbon page");
+        check(edit && !edit->isEnabled() && trash && !trash->isEnabled()
+                  && information && information->isEnabled(),
+              "reader tabs disable hidden library selection commands and retain library information");
         check(width && reader->view()->defaultStyle().strokeWidthPt == presetWidth,
               "a pending tool preset is applied before switching documents");
         reader->runNoteCommand(pano::ReaderWorkspace::NoteCommand::NewNote);

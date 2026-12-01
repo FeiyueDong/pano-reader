@@ -4,12 +4,12 @@
 
 ## 构建、运行与视觉检查
 
-用户已授权在本机对 PANO 进行构建、运行、截图和真实视觉检查：
+构建可在本机执行。运行、截图和桌面检查的范围以当前阶段文档及用户授权为准。
 
 ```bash
 # 默认：正式程序及内部静态库，不包含测试、诊断或 Demo
 xmake f -c -m debug --qt=/home/yue/Qt/6.12.0/gcc_64 \
-  --build_tests=n --build_tools=n --build_demo=n --build_markdown_demo=n --build_ribbon_demo=n --build_ribbon_demo=n
+  --build_tests=n --build_tools=n --build_demo=n --build_markdown_demo=n --build_ribbon_demo=n
 xmake -j4
 
 # 功能探针 / 性能诊断
@@ -192,3 +192,20 @@ Demo 默认关闭，由三个独立根选项按需包含：
   会话和笔记 ID 绑定，保留草稿显式保存规则。
 - 涉及内容、协议或资源时运行 `pano-note-probe`，并按受影响范围运行
   library、coordinate、phase1、phase2、interaction、report 和 theme 探针。
+
+## Phase 4.1.1 书库管理与数据组织
+
+- 新书的 `document.json` 使用 schema 2。schema 1 可读，首次正式修改须确认升级，保留
+  经指纹验证的 `document.json.schema1-<UUID>.bak`。书名变更保留书籍 ID 和目录。写入前
+  检查书库锁、索引、清单 ID 和指纹。未知版本、错误格式及外部变化拒绝覆盖。
+- 标签按 Unicode 大小写折叠去重，保留首个显示名称。阅读状态由用户显式修改。
+  正式封面使用同目录 `cover.png`，图片限大小及像素数，原子写入失败保留现有封面。
+- 列表只做源文件的轻量状态检查。验证或绑定使用 SHA-256。映射重定位写入本机
+  `sources.json`，拷贝恢复只能补回缺失的合法内部 PDF。转换前处理活动阅读会话和未保存
+  草稿。转为拷贝先发布已验证副本再提交清单。转为映射使用书库管理范围之外的已存在
+  PDF，提交前处理本机覆盖。内部副本默认保留，经确认且外部绑定验证后才清理。
+- 批量命令使用当前可见选区的稳定书籍 ID。耗时读取可在任务线程执行，由主线程串行
+  发布正式数据。书库锁、外部索引修改等系统级错误中止批次，局部错误按书籍记录。
+- 使用临时书库与独立 `PANO_CONFIG_DIR`。书库数据和界面联动复用 `pano-library-probe`
+  和 `pano-phase1-probe`，相关阅读与笔记改动按影响范围运行现有探针。Phase 4.1.1 的
+  真实桌面、视觉和交互验收由用户完成，保留已有探针的离屏截图行为。
