@@ -9,6 +9,9 @@
 #include <cstdio>
 
 #include "app/MainWindow.h"
+#include "app/ReaderWorkspace.h"
+#include "document/DocumentSession.h"
+#include "settings/ToolPresets.h"
 #include "library/LibraryManager.h"
 #include "reader/PdfView.h"
 
@@ -90,7 +93,7 @@ int main(int argc, char **argv)
     const int beforeTextAction = view->annotations()->annotations().size();
     if (auto *bar = window->findChild<QWidget *>(QStringLiteral("textSelectionToolbar"))) {
         for (QToolButton *button : bar->findChildren<QToolButton *>()) {
-            if (button->text() == QStringLiteral("高亮")) {
+            if (button->text() == QStringLiteral("文本高亮")) {
                 button->click();
                 break;
             }
@@ -126,9 +129,53 @@ int main(int argc, char **argv)
     waitFor(80);
     const bool regionAction = view->annotations()->annotations().size() == beforeRegionAction + 1;
     std::printf("%s: region floating action creates annotation\n", regionAction ? "PASS" : "FAIL");
+    using Tool = pano::PdfView::Tool;
+    const auto drag = [&] {
+        sendMouse(viewport, QEvent::MouseButtonPress, QPointF(220, 230),
+                  Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        sendMouse(viewport, QEvent::MouseMove, QPointF(470, 390),
+                  Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        sendMouse(viewport, QEvent::MouseButtonRelease, QPointF(470, 390),
+                  Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    };
+    auto *session = window->findChild<pano::DocumentSession *>();
+    const QString preset = QStringLiteral("region_highlight");
+    auto style = session->toolPresets()->style(preset);
+    style.strokeColor = QColor(QStringLiteral("#4A82AB"));
+    session->toolPresets()->setStyle(preset, style);
+    const int beforeHighlight = view->annotations()->count();
+    view->setTool(Tool::RegionHighlight);
+    drag();
+    const bool direct = view->annotations()->count() == beforeHighlight + 1
+        && view->tool() == Tool::RegionHighlight;
+    const auto directStyle = view->annotations()->annotations().last().style;
+    view->setTool(Tool::RegionSelect);
+    drag();
+    view->regionActionRequested(pano::PdfView::RegionAction::Highlight);
+    const auto sharedStyle = view->annotations()->annotations().last().style;
+    const bool highlightMatch = direct && view->annotations()->count() == beforeHighlight + 2
+        && directStyle.equals(sharedStyle) && sharedStyle.fillColor == style.strokeColor
+        && !sharedStyle.strokeEnabled && sharedStyle.blend == pano::BlendMode::Multiply;
+    std::printf("%s: direct and selection highlights share the configured fill style\n",
+                highlightMatch ? "PASS" : "FAIL");
+    QObject::disconnect(view, &pano::PdfView::regionCaptureFinished, session->workspace(), nullptr);
+    int capturedPage = -1;
+    QImage capturedImage;
+    QObject::connect(view, &pano::PdfView::regionCaptureFinished, view,
+                     [&](int page, const QImage &image) { capturedPage = page; capturedImage = image; });
+    view->setTool(Tool::Hand);
+    view->beginRegionCapture();
+    drag();
+    const bool capture = capturedPage == 0 && !capturedImage.isNull() && view->tool() == Tool::Hand;
+    // Check the cancellable path without invoking the target-selection menu.
+    view->beginRegionCapture();
+    const bool cancel = view->handleEscape() && !view->isCapturingRegion() && view->tool() == Tool::Hand;
+    std::printf("%s: page-coordinate capture and cancellation preserve the current tool\n",
+                capture && cancel ? "PASS" : "FAIL");
     std::printf("screenshots: build/probe/interaction-text.png build/probe/interaction-region.png\n");
     delete window;
-    return (textFound && regionFound && textAction && !regionImage.isNull() && regionAction)
+    return (textFound && regionFound && textAction && !regionImage.isNull() && regionAction
+            && highlightMatch && capture && cancel)
                ? 0
                : 1;
 }

@@ -89,6 +89,7 @@
         <file>icons/pano/annotation-polyline.svg</file>
         <file>icons/pano/annotation-squiggly.svg</file>
         <file>icons/pano/annotation-text-highlight.svg</file>
+        <file>icons/pano/annotation-region-highlight.svg</file>
         <file>icons/pano/fit-width.svg</file>
         <file>icons/pano/rotate-half.svg</file>
         <file>icons/pano/rotate-reset.svg</file>

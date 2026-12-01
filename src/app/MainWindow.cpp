@@ -295,7 +295,8 @@ void MainWindow::buildActions()
         {PdfView::Tool::Hand, "抓手", "G"},
         {PdfView::Tool::RegionSelect, "框选", "B"},
         {PdfView::Tool::TextSelect, "选择文字", "T"},
-        {PdfView::Tool::Highlight, "高亮", "H"},
+        {PdfView::Tool::Highlight, "文本高亮", "H"},
+        {PdfView::Tool::RegionHighlight, "区域高亮", ""},
         {PdfView::Tool::Underline, "下划线", "U"},
         {PdfView::Tool::StrikeOut, "删除线", "S"},
         {PdfView::Tool::Squiggly, "波浪线", ""},
@@ -309,7 +310,7 @@ void MainWindow::buildActions()
         {PdfView::Tool::Pencil, "铅笔", "P"},
         {PdfView::Tool::Highlighter, "荧光笔", "M"},
         {PdfView::Tool::Eraser, "橡皮", "E"},
-        {PdfView::Tool::Note, "笔记", "N"},
+        {PdfView::Tool::Note, "便签", "N"},
     };
     for (const auto &entry : tools) {
         auto *action = new QAction(QString::fromUtf8(entry.text), this);
@@ -884,7 +885,7 @@ void MainWindow::showShortcuts()
     QMessageBox::information(
         this, tr("快捷键"),
         tr("<b>工具</b><br>V 选择 · T 文本选择 · H 高亮 · U 下划线 · S 删除线<br>"
-           "L 直线 · R 矩形 · O 椭圆 · P 铅笔 · M 荧光笔 · E 橡皮 · N 笔记<br><br>"
+           "L 直线 · R 矩形 · O 椭圆 · P 铅笔 · M 荧光笔 · E 橡皮 · N 便签<br><br>"
            "<b>编辑</b><br>Ctrl+Z 撤销 · Ctrl+Shift+Z 重做 · Delete 删除<br>"
            "Ctrl+C 复制选中文本 · Ctrl+E 编辑笔记<br><br>"
            "<b>视图</b><br>Ctrl++ 放大 · Ctrl+- 缩小 · Ctrl+1 适合宽度 · Ctrl+2 适合页面 · "

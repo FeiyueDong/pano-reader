@@ -513,6 +513,17 @@ int main(int argc, char **argv)
                   "same note reopen keeps unsaved body");
             QImage image(40, 24, QImage::Format_ARGB32_Premultiplied);
             image.fill(QColor(QStringLiteral("#66cc99")));
+            const QString beforeCapture = session.note(linkedId)->markdown;
+            check(!noteDialog->hasUnsavedChanges(), "capture starts with a clean bound editor");
+            noteDialog->captureRequested();
+            check(workspace->view()->isCapturingRegion(), "editor starts a one-shot page capture");
+            workspace->view()->cancelTransientInteraction();
+            workspace->view()->regionCaptureFinished(0, image);
+            check(noteDialog->currentNoteId() == linkedId
+                      && editor->toPlainText().contains(QStringLiteral("原文截图"))
+                      && editor->toPlainText().contains(QStringLiteral("第 1 页"))
+                      && session.note(linkedId)->markdown == beforeCapture,
+                  "page capture appends to the clean draft without committing it");
             auto *mime = new QMimeData;
             mime->setImageData(image);
             QApplication::clipboard()->setMimeData(mime);

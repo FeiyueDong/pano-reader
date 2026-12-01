@@ -32,6 +32,7 @@ public:
         RegionSelect,
         TextSelect,
         Highlight,
+        RegionHighlight,
         Underline,
         StrikeOut,
         Squiggly,
@@ -48,6 +49,8 @@ public:
         Note
     };
     Q_ENUM(Tool)
+
+    enum class RegionAction { Copy, Save, Rectangle, Highlight, Note, Excerpt };
 
     enum class NavigationAlignment {
         PageTop,
@@ -143,6 +146,8 @@ public:
     QString createTextAnnotationFromSelection(AnnotationType type, const AnnotationStyle &style);
     QString createRegionAnnotation(bool highlighter, const AnnotationStyle &style);
     QImage regionImage() const;
+    void beginRegionCapture();
+    bool isCapturingRegion() const { return m_regionCapture; }
     QRectF textSelectionViewRect() const;
     QRectF regionViewRect() const;
     bool hasTextSelection() const;
@@ -181,6 +186,9 @@ signals:
     void documentChanged();
     void textSelectionChanged();
     void regionSelectionChanged();
+    void regionCaptureFinished(int page, const QImage &image);
+    void regionActionRequested(PdfView::RegionAction action);
+    void textMarkupRequested(pano::AnnotationType type);
     void noteRequested(const QString &annotationId);
     void notePointRequested(int pageIndex, const QPointF &pagePoint, const AnnotationStyle &style);
     void noteDeleteRequested(const QString &annotationId);
@@ -242,6 +250,7 @@ private:
     QRectF resizedBounds(const QRectF &original, int handle, const QPointF &pagePoint,
                          bool keepAspect) const;
     void beginTextSelection(const QPointF &viewPos);
+    void updateToolCursor();
     void beginRegionSelection(const QPointF &viewPos);
     void updateRegionSelection(const QPointF &viewPos);
     void finishRegionSelection();
@@ -289,6 +298,7 @@ private:
     ZoomMode m_zoomMode = ZoomMode::FitPage;
     QString m_selectedId;
 
+    bool m_regionCapture = false;
     DragMode m_dragMode = DragMode::None;
     int m_dragPage = -1;
     QPointF m_dragStartPage;

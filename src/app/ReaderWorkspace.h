@@ -15,6 +15,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
 class QLabel;
+class QMenu;
 class QLineEdit;
 class QPdfSearchModel;
 class QListWidget;
@@ -38,7 +39,6 @@ class NoteEditDialog;
 class NoteReviewWindow;
 class MarkdownPreview;
 class PageRenderer;
-class RegionCaptureOverlay;
 
 // Document workspace: PDF canvas, sidebars, transient tools and note editor.
 class ReaderWorkspace : public QWidget
@@ -114,7 +114,7 @@ private slots:
     void updateNotePanel();
     void updateDetailPanel();
     void applyFormatPanel();
-    void finishCapture(const QRect &rect);
+    void finishCapture(int sourcePage, const QImage &image);
     void refreshOutline();
     void refreshThumbnails();
     void requestNearbyThumbnails();
@@ -159,8 +159,8 @@ private:
     void locateSelectedNote();
     void positionFullscreenExit();
     void buildFloatingToolBars();
-    void applyTextFloatingAction(int action);
-    void applyRegionFloatingAction(int action);
+    void applyTextMarkup(AnnotationType type, bool withNote = false);
+    void applyRegionAction(PdfView::RegionAction action);
     QWidget *buildSearchBar();
     QWidget *buildBookmarkTab();
     QWidget *buildAnnotationTab();
@@ -184,9 +184,14 @@ private:
     void updateNotePreview();
     void openNoteForAnnotation(const QString &annotationId);
     void openNoteEditor(const QString &noteId);
-    void showExcerptTargets(bool regionSelection, QToolButton *anchor);
-    void insertTextExcerpt(int target);
-    void insertRegionExcerpt(int target);
+    enum class ExcerptTarget { New, Current, Chosen };
+    void addExcerptActions(QMenu *menu, const std::function<void(ExcerptTarget)> &insert);
+    NoteEditDialog *excerptTarget(ExcerptTarget target, const QString &boundNoteId = {});
+    void insertTextExcerpt(ExcerptTarget target);
+    void insertRegionExcerpt(const QImage &image, int sourcePage, ExcerptTarget target,
+                             const QString &boundNoteId = {});
+    void chooseRegionExcerptTarget(const QImage &image, int sourcePage);
+    void startEditorCapture();
     QString excerptSourceLine(int pageIndex) const;
     NoteEditDialog *ensureNoteDialog();
     void createIndependentNote(const QString &parentGroupId = QString());
@@ -213,7 +218,7 @@ private:
     QStringList m_preFilterExpanded;
     bool m_filterActive = false;
     QComboBox *m_noteSortCombo = nullptr;
-    RegionCaptureOverlay *m_captureOverlay = nullptr;
+    QString m_captureNoteId;
     QWidget *m_textFloat = nullptr;
     QWidget *m_regionFloat = nullptr;
 

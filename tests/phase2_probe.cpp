@@ -375,7 +375,8 @@ int main(int argc, char **argv)
         {
             pano::ToolPresets presets;
             check(!pano::ToolPresets::hasColor(QString())
-                      && !pano::ToolPresets::hasColor(QStringLiteral("region_highlight"))
+                      && !pano::ToolPresets::hasColor(QStringLiteral("unknown_tool"))
+                      && pano::ToolPresets::hasColor(QStringLiteral("region_highlight"))
                       && pano::ToolPresets::hasColor(QStringLiteral("line")),
                   "color capability accepts only supported preset IDs");
             presets.setQuickColor(QStringLiteral("line"), 0, QColor(QStringLiteral("#112233")));
@@ -677,7 +678,7 @@ int main(int argc, char **argv)
             visibleSeparators += separator->isVisible() ? 1 : 0;
         check(categoryLayout && categoryLayout->categoryTotalWidth() < widthWithPresets
                   && categoryLayout->scrollPosition() >= qMin(0, markup->width() - categoryLayout->categoryTotalWidth())
-                  && visibleSeparators == 3,
+                  && visibleSeparators == 4,
               "hiding property panels removes their space and separators and clamps scrolling");
         window->resize(1440, 900);
         waitFor(120);

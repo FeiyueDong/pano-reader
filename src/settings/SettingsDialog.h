@@ -8,6 +8,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QFormLayout;
 class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
@@ -73,6 +74,7 @@ private:
     QSpinBox *m_pageGapSpin = nullptr;
     QCheckBox *m_wheelTurnsCheck = nullptr;
     QComboBox *m_importModeCombo = nullptr;
+    QFormLayout *m_presetForm = nullptr;
     QPushButton *m_strokeButton = nullptr;
     QCheckBox *m_presetStrokeCheck = nullptr;
     QComboBox *m_presetLineStyleCombo = nullptr;

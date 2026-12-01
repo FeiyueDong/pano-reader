@@ -72,7 +72,6 @@
 #include "app/NoteEditDialog.h"
 #include "app/NoteReviewWindow.h"
 #include "note/NoteDocumentBuilder.h"
-#include "app/RegionCaptureOverlay.h"
 #include "document/BookmarkStore.h"
 #include "document/DocumentSession.h"
 #include "note/MarkdownPreview.h"
@@ -219,8 +218,6 @@ ReaderWorkspace::ReaderWorkspace(DocumentSession *session, QWidget *parent)
     });
     m_noteDialog = nullptr;
     m_thumbRenderer = new PageRenderer(this);
-    m_captureOverlay = new RegionCaptureOverlay(m_view->viewport());
-    m_captureOverlay->hide();
 
     m_styleTimer = new QTimer(this);
     m_styleTimer->setSingleShot(true);
@@ -287,11 +284,10 @@ ReaderWorkspace::ReaderWorkspace(DocumentSession *session, QWidget *parent)
     connect(m_view, &PdfView::pageChanged, this, &ReaderWorkspace::updateFloatingToolBars);
     connect(m_view, &PdfView::rotationChanged, this, &ReaderWorkspace::updateFloatingToolBars);
 
-    connect(m_captureOverlay, &RegionCaptureOverlay::regionSelected, this,
-            &ReaderWorkspace::finishCapture);
-    connect(m_captureOverlay, &RegionCaptureOverlay::cancelled, this, [this] {
-        m_view->setSelectionOverlayVisible(true);
-    });
+    connect(m_view, &PdfView::regionCaptureFinished, this, &ReaderWorkspace::finishCapture);
+    connect(m_view, &PdfView::regionActionRequested, this, &ReaderWorkspace::applyRegionAction);
+    connect(m_view, &PdfView::textMarkupRequested, this,
+            [this](AnnotationType type) { applyTextMarkup(type); });
 
     connect(m_thumbRenderer, &PageRenderer::pageReady, this,
             &ReaderWorkspace::onThumbnailRendered);
@@ -418,27 +414,25 @@ void ReaderWorkspace::buildFloatingToolBars()
     textLayout->setContentsMargins(6, 4, 6, 4);
     textLayout->setSpacing(2);
     textLayout->setSizeConstraint(QLayout::SetFixedSize);
-    makeButton(m_textFloat, tr("高亮"), tr("用当前文字高亮预设创建标注"),
-               [this] { applyTextFloatingAction(0); });
+    makeButton(m_textFloat, tr("文本高亮"), tr("用当前文本高亮预设创建标注"),
+               [this] { applyTextMarkup(AnnotationType::Highlight); });
     makeButton(m_textFloat, tr("下划线"), tr("用当前下划线预设创建标注"),
-               [this] { applyTextFloatingAction(1); });
+               [this] { applyTextMarkup(AnnotationType::Underline); });
     makeButton(m_textFloat, tr("删除线"), tr("用当前删除线预设创建标注"),
-               [this] { applyTextFloatingAction(2); });
+               [this] { applyTextMarkup(AnnotationType::StrikeOut); });
     makeButton(m_textFloat, tr("波浪线"), tr("用当前波浪线预设创建标注"),
-               [this] { applyTextFloatingAction(4); });
+               [this] { applyTextMarkup(AnnotationType::Squiggly); });
     makeButton(m_textFloat, tr("笔记"), tr("为选中文字创建标注并添加笔记"),
-               [this] { applyTextFloatingAction(5); });
+               [this] { applyTextMarkup(AnnotationType::Squiggly, true); });
     makeButton(m_textFloat, tr("复制"), tr("复制选中的原文"),
-               [this] { applyTextFloatingAction(3); });
+               [this] { m_view->copySelectedText(); });
     auto *textExcerpt = new QToolButton(m_textFloat);
     textExcerpt->setText(tr("摘录"));
     textExcerpt->setToolTip(tr("把选中文字摘录到笔记"));
     textExcerpt->setAutoRaise(true);
     textExcerpt->setPopupMode(QToolButton::InstantPopup);
     auto *textExcerptMenu = new QMenu(textExcerpt);
-    textExcerptMenu->addAction(tr("摘录为新笔记"), this, [this] { insertTextExcerpt(0); });
-    textExcerptMenu->addAction(tr("追加到当前笔记"), this, [this] { insertTextExcerpt(1); });
-    textExcerptMenu->addAction(tr("追加到指定笔记…"), this, [this] { insertTextExcerpt(2); });
+    addExcerptActions(textExcerptMenu, [this](ExcerptTarget target) { insertTextExcerpt(target); });
     textExcerpt->setMenu(textExcerptMenu);
     textLayout->addWidget(textExcerpt);
     m_textFloat->setStyleSheet(QStringLiteral(
@@ -453,23 +447,20 @@ void ReaderWorkspace::buildFloatingToolBars()
     regionLayout->setSpacing(2);
     regionLayout->setSizeConstraint(QLayout::SetFixedSize);
     makeButton(m_regionFloat, tr("复制图片"), tr("把框选区域复制为图片"),
-               [this] { applyRegionFloatingAction(0); });
+               [this] { applyRegionAction(PdfView::RegionAction::Copy); });
     makeButton(m_regionFloat, tr("保存图片"), tr("把框选区域保存为 PNG"),
-               [this] { applyRegionFloatingAction(1); });
+               [this] { applyRegionAction(PdfView::RegionAction::Save); });
     makeButton(m_regionFloat, tr("矩形"), tr("用当前矩形预设创建标注"),
-               [this] { applyRegionFloatingAction(2); });
+               [this] { applyRegionAction(PdfView::RegionAction::Rectangle); });
     makeButton(m_regionFloat, tr("区域高亮"), tr("创建无边框的半透明区域高亮"),
-               [this] { applyRegionFloatingAction(3); });
+               [this] { applyRegionAction(PdfView::RegionAction::Highlight); });
     auto *regionExcerpt = new QToolButton(m_regionFloat);
     regionExcerpt->setText(tr("摘录"));
     regionExcerpt->setToolTip(tr("把框选区域摘录到笔记"));
     regionExcerpt->setAutoRaise(true);
-    regionExcerpt->setPopupMode(QToolButton::InstantPopup);
-    auto *regionExcerptMenu = new QMenu(regionExcerpt);
-    regionExcerptMenu->addAction(tr("摘录为新笔记"), this, [this] { insertRegionExcerpt(0); });
-    regionExcerptMenu->addAction(tr("追加到当前笔记"), this, [this] { insertRegionExcerpt(1); });
-    regionExcerptMenu->addAction(tr("追加到指定笔记…"), this, [this] { insertRegionExcerpt(2); });
-    regionExcerpt->setMenu(regionExcerptMenu);
+    connect(regionExcerpt, &QToolButton::clicked, this, [this] {
+        applyRegionAction(PdfView::RegionAction::Excerpt);
+    });
     regionLayout->addWidget(regionExcerpt);
     m_regionFloat->setStyleSheet(QStringLiteral(
         "QWidget#regionSelectionToolbar { background: palette(window); border: 1px solid palette(mid); "
@@ -499,7 +490,7 @@ void ReaderWorkspace::updateFloatingToolBars()
         place(m_textFloat, m_view->textSelectionViewRect());
     else
         m_textFloat->hide();
-    place(m_regionFloat, m_view->regionViewRect());
+    place(m_regionFloat, m_view->isCapturingRegion() ? QRectF() : m_view->regionViewRect());
 }
 
 QString ReaderWorkspace::excerptSourceLine(int pageIndex) const
@@ -507,30 +498,61 @@ QString ReaderWorkspace::excerptSourceLine(int pageIndex) const
     return tr("*来源：第 %1 页*").arg(pageIndex + 1);
 }
 
-void ReaderWorkspace::showExcerptTargets(bool regionSelection, QToolButton *anchor)
+void ReaderWorkspace::addExcerptActions(
+    QMenu *menu, const std::function<void(ExcerptTarget)> &insert)
 {
-    if (!anchor)
-        return;
-    QMenu menu(this);
-    QAction *newNote = menu.addAction(tr("摘录为新笔记"));
-    QAction *appendCurrent = menu.addAction(tr("追加到当前笔记"));
-    appendCurrent->setEnabled(m_noteDialog && m_noteDialog->isVisible()
-                              && !m_noteDialog->currentNoteId().isEmpty());
-    QAction *appendChosen = menu.addAction(tr("追加到指定笔记…"));
-    QAction *chosen = menu.exec(anchor->mapToGlobal(QPoint(0, anchor->height())));
-    int target = -1;
-    if (chosen == newNote)
-        target = 0;
-    else if (chosen == appendCurrent)
-        target = 1;
-    else if (chosen == appendChosen)
-        target = 2;
-    if (target < 0)
-        return;
-    if (regionSelection)
-        insertRegionExcerpt(target);
-    else
-        insertTextExcerpt(target);
+    const auto add = [this, menu, &insert](const QString &label, ExcerptTarget target) {
+        return menu->addAction(label, this, [insert, target] { insert(target); });
+    };
+    add(tr("摘录为新笔记"), ExcerptTarget::New);
+    auto *current = add(tr("追加到当前笔记"), ExcerptTarget::Current);
+    auto *chosen = add(tr("追加到指定笔记…"), ExcerptTarget::Chosen);
+    connect(menu, &QMenu::aboutToShow, this, [this, current, chosen] {
+        current->setEnabled(m_noteDialog && m_noteDialog->isVisible()
+                            && !m_noteDialog->currentNoteId().isEmpty());
+        chosen->setEnabled(!m_session->notes()->notes().isEmpty());
+    });
+}
+
+NoteEditDialog *ReaderWorkspace::excerptTarget(ExcerptTarget target, const QString &boundNoteId)
+{
+    auto *dialog = ensureNoteDialog();
+    QString expected;
+    switch (target) {
+    case ExcerptTarget::New:
+        if (!dialog->openNewNote(QString()))
+            return nullptr;
+        expected = dialog->currentNoteId();
+        break;
+    case ExcerptTarget::Current:
+        expected = boundNoteId.isEmpty() ? dialog->currentNoteId() : boundNoteId;
+        break;
+    case ExcerptTarget::Chosen: {
+        const auto notes = m_session->notes()->notes();
+        QStringList choices;
+        for (qsizetype i = 0; i < notes.size(); ++i)
+            choices << tr("%1. %2").arg(i + 1).arg(notes.at(i).displayTitle());
+        if (choices.isEmpty())
+            return nullptr;
+        bool ok = false;
+        const QString choice = QInputDialog::getItem(this, tr("追加到指定笔记"), tr("笔记"),
+                                                      choices, 0, false, &ok);
+        if (!ok)
+            return nullptr;
+        const qsizetype index = choices.indexOf(choice);
+        if (index < 0)
+            return nullptr;
+        expected = notes.at(index).id;
+        if (!dialog->openExistingNote(expected))
+            return nullptr;
+        break;
+    }
+    }
+    if (!dialog->isVisible() || expected.isEmpty() || dialog->currentNoteId() != expected) {
+        showStatus(tr("截图或摘录的目标笔记已关闭或切换"));
+        return nullptr;
+    }
+    return dialog;
 }
 
 static QString quoteExcerpt(const QString &text)
@@ -547,226 +569,107 @@ static QString quoteExcerpt(const QString &text)
     return lines.join('\n');
 }
 
-void ReaderWorkspace::insertTextExcerpt(int target)
+void ReaderWorkspace::insertTextExcerpt(ExcerptTarget target)
 {
-    if (!m_view || !m_view->hasTextSelection() || !m_session)
-        return;
-    // Capture the payload before any dialog can repaint or replace the selection.
     const QString text = m_view->selectedText();
     const int sourcePage = m_view->textSelectionPage();
     if (text.isEmpty() || sourcePage < 0)
         return;
-    NoteEditDialog *dialog = ensureNoteDialog();
-    if (!dialog)
-        return;
-
-    QString expectedNoteId;
-    if (target == 0) {
-        if (!dialog->openNewNote(QString(), QString()))
-            return;
-        expectedNoteId = dialog->currentNoteId();
-    } else if (target == 1) {
-        expectedNoteId = dialog->currentNoteId();
-        if (!dialog->isVisible() || expectedNoteId.isEmpty()) {
-            showStatus(tr("请先打开一篇笔记，再追加摘录。"));
-            return;
-        }
-    } else {
-        QVector<Note> notes = m_session->notes()->notes();
-        QStringList labels;
-        for (const Note &note : notes)
-            labels << QStringLiteral("%1  ·  %2").arg(note.displayTitle(), note.id.left(8));
-        if (labels.isEmpty()) {
-            showStatus(tr("当前书籍没有可追加的笔记。"));
-            return;
-        }
-        bool ok = false;
-        const QString picked = QInputDialog::getItem(this, tr("追加到指定笔记"), tr("笔记"), labels,
-                                                     0, false, &ok);
-        if (!ok)
-            return;
-        const int index = labels.indexOf(picked);
-        if (index < 0)
-            return;
-        expectedNoteId = notes.at(index).id;
-        if (!dialog->openExistingNote(expectedNoteId))
-            return;
+    if (auto *dialog = excerptTarget(target)) {
+        dialog->insertMarkdown(quoteExcerpt(text) + QStringLiteral("\n\n")
+                               + excerptSourceLine(sourcePage) + QStringLiteral("\n\n"));
     }
-    // Visibility alone is not target proof: verify the stable draft ID after
-    // the switch/save transaction and before mutating the draft.
-    if (!dialog->isVisible() || dialog->currentNoteId().isEmpty()
-        || (!expectedNoteId.isEmpty() && dialog->currentNoteId() != expectedNoteId))
-        return;
-    const QString markdown = quoteExcerpt(text) + QStringLiteral("\n\n")
-        + excerptSourceLine(sourcePage) + QStringLiteral("\n\n");
-    dialog->insertMarkdown(markdown);
 }
 
-void ReaderWorkspace::insertRegionExcerpt(int target)
+void ReaderWorkspace::insertRegionExcerpt(const QImage &image, int sourcePage, ExcerptTarget target,
+                                         const QString &boundNoteId)
 {
-    if (!m_view || !m_view->hasRegionSelection() || !m_session)
+    if (image.isNull() || sourcePage < 0)
         return;
-    // Snapshot the region before a target dialog can scroll or repaint the page.
-    const QImage image = m_view->regionImage();
-    const int sourcePage = m_view->regionSelectionPage();
-    if (image.isNull() || sourcePage < 0) {
-        showStatus(tr("框选区域为空。"));
-        return;
-    }
     QByteArray bytes;
     QBuffer buffer(&bytes);
     buffer.open(QIODevice::WriteOnly);
     if (!image.save(&buffer, "PNG")) {
-        showStatus(tr("无法编码区域截图。"));
+        showStatus(tr("无法编码区域截图"));
         return;
     }
-
-    NoteEditDialog *dialog = ensureNoteDialog();
+    auto *dialog = excerptTarget(target, boundNoteId);
     if (!dialog)
         return;
-    QString expectedNoteId;
-    if (target == 0) {
-        if (!dialog->openNewNote(QString(), QString()))
-            return;
-        expectedNoteId = dialog->currentNoteId();
-    } else if (target == 1) {
-        expectedNoteId = dialog->currentNoteId();
-        if (!dialog->isVisible() || expectedNoteId.isEmpty()) {
-            showStatus(tr("请先打开一篇笔记，再追加摘录。"));
-            return;
-        }
-    } else {
-        QVector<Note> notes = m_session->notes()->notes();
-        QStringList labels;
-        for (const Note &note : notes)
-            labels << QStringLiteral("%1  ·  %2").arg(note.displayTitle(), note.id.left(8));
-        if (labels.isEmpty()) {
-            showStatus(tr("当前书籍没有可追加的笔记。"));
-            return;
-        }
-        bool ok = false;
-        const QString picked = QInputDialog::getItem(this, tr("追加到指定笔记"), tr("笔记"), labels,
-                                                     0, false, &ok);
-        if (!ok)
-            return;
-        const int index = labels.indexOf(picked);
-        if (index < 0)
-            return;
-        expectedNoteId = notes.at(index).id;
-        if (!dialog->openExistingNote(expectedNoteId))
-            return;
-    }
-    if (!dialog->isVisible() || dialog->currentNoteId().isEmpty()
-        || (!expectedNoteId.isEmpty() && dialog->currentNoteId() != expectedNoteId))
-        return;
-
     QString relative;
     QString error;
     if (!m_session->writeAsset(QStringLiteral("capture"), QStringLiteral("png"), bytes, &relative,
                                &error)) {
+        if (target == ExcerptTarget::New)
+            dialog->close();
         showStatus(error);
         return;
     }
     dialog->insertAssetMarkdown(relative, tr("原文截图"));
     dialog->insertMarkdown(QStringLiteral("\n") + excerptSourceLine(sourcePage)
                            + QStringLiteral("\n\n"));
+    dialog->raise();
+    dialog->activateWindow();
+    showStatus(tr("已插入区域截图"));
 }
 
-void ReaderWorkspace::applyTextFloatingAction(int action)
+void ReaderWorkspace::chooseRegionExcerptTarget(const QImage &image, int sourcePage)
 {
-    if (!m_view->hasTextSelection())
-        return;
-    if (action == 3) {
-        QApplication::clipboard()->setText(m_view->selectedText());
-        showStatus(tr("已复制选中文字"));
+    if (image.isNull() || sourcePage < 0) {
+        showStatus(tr("没有可用的页面截图"));
         return;
     }
-    AnnotationType type = AnnotationType::Highlight;
-    QString preset = QStringLiteral("text_highlight");
-    if (action == 1) {
-        type = AnnotationType::Underline;
-        preset = QStringLiteral("underline");
-    } else if (action == 2) {
-        type = AnnotationType::StrikeOut;
-        preset = QStringLiteral("strikeout");
-    } else if (action == 4 || action == 5) {
-        type = AnnotationType::Squiggly;
-        preset = QStringLiteral("squiggly");
-    }
-    const AnnotationStyle style = m_session->toolPresets()->style(preset);
-    const QString id = m_view->createTextAnnotationFromSelection(type, style);
-    if (id.isEmpty())
-        return;
-    if (action == 5)
-        onNoteRequested(id);
-    else
-        showStatus(tr("已在选中文字上创建标注"));
+    QMenu menu(this);
+    addExcerptActions(&menu, [this, image, sourcePage](ExcerptTarget target) {
+        insertRegionExcerpt(image, sourcePage, target);
+    });
+    menu.exec(QCursor::pos());
 }
 
-void ReaderWorkspace::applyRegionFloatingAction(int action)
+void ReaderWorkspace::applyTextMarkup(AnnotationType type, bool withNote)
+{
+    auto *presets = m_session->toolPresets();
+    const QString preset = type == AnnotationType::Highlight ? QStringLiteral("text_highlight")
+                                                            : annotationTypeName(type);
+    const auto style = presets ? presets->style(preset) : ToolPresets::defaultStyle(preset);
+    const QString id = m_view->createTextAnnotationFromSelection(type, style);
+    if (!id.isEmpty() && withNote)
+        onNoteRequested(id);
+}
+
+void ReaderWorkspace::applyRegionAction(PdfView::RegionAction action)
 {
     if (!m_view->hasRegionSelection())
         return;
-    if (action == 0) {
-        QApplication::clipboard()->setImage(m_view->regionImage());
-        showStatus(tr("已复制框选区域图片"));
-        return;
-    }
-    if (action == 1) {
-        const QString directory = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
-        const QString path = QFileDialog::getSaveFileName(
-            this, tr("保存框选区域"), QDir(directory).filePath(QStringLiteral("pano-region.png")),
-            tr("PNG 图片 (*.png)"));
-        if (path.isEmpty())
+    using A = PdfView::RegionAction;
+    if (action == A::Copy || action == A::Save || action == A::Excerpt) {
+        const int sourcePage = m_view->regionSelectionPage();
+        const QImage image = m_view->regionImage();
+        if (image.isNull()) {
+            showStatus(tr("没有可用的页面截图"));
             return;
-        if (!m_view->regionImage().save(path, "PNG"))
-            QMessageBox::warning(this, tr("保存失败"), tr("无法写入图片：%1").arg(path));
-        else
-            showStatus(tr("已保存框选区域"));
-        return;
-    }
-    QString preset = QStringLiteral("rectangle");
-    AnnotationStyle style = m_session->toolPresets()->style(preset);
-    bool highlighter = false;
-    if (action == 3) {
-        highlighter = true;
-        style.fillColor = QColor(QStringLiteral("#FFE066"));
-        style.opacity = 0.45;
-        style.blend = BlendMode::Multiply;
-        style.strokeEnabled = false;
-    } else if (action == 4) {
-        highlighter = true;
-        style.fillColor = QColor(QStringLiteral("#FFE066"));
-        style.opacity = 0.45;
-        style.blend = BlendMode::Multiply;
-        style.strokeEnabled = false;
-    }
-    QImage regionImage;
-    QString imageRelative;
-    if (action == 4 && m_session) {
-        regionImage = m_view->regionImage();
-        if (!regionImage.isNull()) {
-            QByteArray bytes;
-            QBuffer buffer(&bytes);
-            buffer.open(QIODevice::WriteOnly);
-            regionImage.save(&buffer, "PNG");
-            QString error;
-            if (!m_session->writeAsset(QStringLiteral("capture"), QStringLiteral("png"), bytes,
-                                       &imageRelative, &error))
-                showStatus(error);
         }
-    }
-    const QString id = m_view->createRegionAnnotation(highlighter, style);
-    if (id.isEmpty())
+        if (action == A::Copy) {
+            QApplication::clipboard()->setImage(image);
+            showStatus(tr("已复制框选区域图片"));
+        } else if (action == A::Save) {
+            const QString path = QFileDialog::getSaveFileName(this, tr("保存框选区域"),
+                QDir(QStandardPaths::writableLocation(QStandardPaths::PicturesLocation))
+                    .filePath(QStringLiteral("pano-region.png")), tr("PNG 图片 (*.png)"));
+            if (!path.isEmpty() && !image.save(path, "PNG"))
+                showStatus(tr("无法写入图片：%1").arg(path));
+        } else {
+            chooseRegionExcerptTarget(image, sourcePage);
+        }
         return;
-    if (action == 4) {
-        onNoteRequested(id);
-        if (!imageRelative.isEmpty())
-            if (m_noteDialog)
-                m_noteDialog->insertAssetMarkdown(imageRelative, tr("区域截图"));
-    } else {
-        showStatus(action == 3 ? tr("已创建区域高亮") : tr("已创建矩形标注"));
     }
+    const bool highlight = action == A::Highlight;
+    const QString preset = highlight ? QStringLiteral("region_highlight") : QStringLiteral("rectangle");
+    auto *presets = m_session->toolPresets();
+    const auto style = presets ? presets->style(preset) : ToolPresets::defaultStyle(preset);
+    const QString id = m_view->createRegionAnnotation(highlight, style);
+    if (!id.isEmpty() && action == A::Note)
+        onNoteRequested(id);
 }
 
 void ReaderWorkspace::buildToolStyleWidget()
@@ -2391,7 +2294,7 @@ NoteEditDialog *ReaderWorkspace::ensureNoteDialog()
     connect(m_noteDialog, &NoteEditDialog::imageRequested, this,
             &ReaderWorkspace::insertImageIntoNote);
     connect(m_noteDialog, &NoteEditDialog::captureRequested, this,
-            &ReaderWorkspace::startRegionCapture);
+            &ReaderWorkspace::startEditorCapture);
     connect(m_noteDialog, &NoteEditDialog::saved, this, [this](const QString &) {
         refreshReadingData();
         if (m_rightTabs)
@@ -2479,7 +2382,7 @@ void ReaderWorkspace::onNotePointRequested(int pageIndex, const QPointF &pagePoi
     if (!m_session || pageIndex < 0)
         return;
     if (m_noteDialog && m_noteDialog->isVisible() && m_noteDialog->hasUnsavedChanges()) {
-        showStatus(tr("请先保存或取消当前笔记编辑，再创建定位笔记。"));
+        showStatus(tr("请先保存或取消当前笔记编辑，再创建便签。"));
         return;
     }
     ensureNoteDialog();
@@ -3055,6 +2958,8 @@ QString ReaderWorkspace::presetIdFor(PdfView::Tool tool) const
         return QStringLiteral("text");
     case PdfView::Tool::Highlight:
         return QStringLiteral("text_highlight");
+    case PdfView::Tool::RegionHighlight:
+        return QStringLiteral("region_highlight");
     case PdfView::Tool::Underline:
         return QStringLiteral("underline");
     case PdfView::Tool::StrikeOut:
@@ -3241,8 +3146,7 @@ void ReaderWorkspace::leaveWorkspace()
         m_panelSaveTimer->stop();
         persistPanelState();
     }
-    if (!m_captureOverlay->isHidden())
-        m_captureOverlay->cancelCapture();
+    m_captureNoteId.clear();
     m_view->cancelTransientInteraction();
     m_view->clearTemporarySelections();
 }
@@ -3276,7 +3180,8 @@ void ReaderWorkspace::syncToolControls()
     m_eraserRadiusSpin->setValue(m_view->eraserRadius());
     m_colorWidget->setVisible(colored);
     m_fillWidget->setVisible(shape);
-    m_widthWidget->setVisible(colored && tool != PdfView::Tool::Highlight && tool != PdfView::Tool::Note);
+    m_widthWidget->setVisible(colored && tool != PdfView::Tool::Highlight
+                              && tool != PdfView::Tool::RegionHighlight && tool != PdfView::Tool::Note);
     m_opacityWidget->setVisible(colored);
     m_lineStyleWidget->setVisible(line || shape);
     m_strokeCheck->setVisible(shape);
@@ -3361,9 +3266,7 @@ void ReaderWorkspace::insertImageIntoNote()
 {
     if (!m_session)
         return;
-    if (!isEditingNote())
-        beginNoteEdit();
-    if (!isEditingNote())
+    if (!m_noteDialog || !m_noteDialog->isVisible() || m_noteDialog->currentNoteId().isEmpty())
         return;
     const QString path = QFileDialog::getOpenFileName(
         this, tr("插入图片"), QString(),
@@ -3396,43 +3299,36 @@ void ReaderWorkspace::insertImageIntoNote()
 
 void ReaderWorkspace::startRegionCapture()
 {
-    if (!isEditingNote())
-        beginNoteEdit();
-    if (!isEditingNote() || !m_session) {
-        showStatus(tr("请先选择一个批注并开始编辑笔记"));
+    m_captureNoteId.clear();
+    if (m_view->hasRegionSelection()) {
+        applyRegionAction(PdfView::RegionAction::Excerpt);
         return;
     }
-    m_view->setSelectionOverlayVisible(false);
-    m_captureOverlay->setParent(m_view->viewport());
-    m_captureOverlay->setGeometry(m_view->viewport()->rect());
-    m_captureOverlay->show();
-    m_captureOverlay->raise();
-    m_captureOverlay->setFocus();
-    showStatus(tr("拖拽选择要插入笔记的区域，Esc 取消"));
+    m_view->beginRegionCapture();
+    showStatus(tr("在同一页拖拽选择截图区域，Esc 取消"));
 }
 
-void ReaderWorkspace::finishCapture(const QRect &rect)
+void ReaderWorkspace::startEditorCapture()
 {
-    m_view->setSelectionOverlayVisible(true);
-    if (!m_session || rect.width() < 4 || rect.height() < 4)
+    if (!m_noteDialog || m_noteDialog->currentNoteId().isEmpty())
         return;
-    const QPixmap pixmap = m_view->viewport()->grab(rect);
-    QByteArray bytes;
-    QBuffer buffer(&bytes);
-    buffer.open(QIODevice::WriteOnly);
-    pixmap.save(&buffer, "PNG");
-    QString relative;
-    QString error;
-    if (!m_session->writeAsset(QStringLiteral("capture"), QStringLiteral("png"), bytes,
-                               &relative, &error)) {
-        showStatus(error);
-        return;
+    m_captureNoteId = m_noteDialog->currentNoteId();
+    if (auto *mainWindow = window()) {
+        mainWindow->raise();
+        mainWindow->activateWindow();
     }
-    if (m_noteDialog)
-        m_noteDialog->insertAssetMarkdown(relative, tr("区域截图"));
-    showStatus(tr("已插入区域截图"));
+    m_view->beginRegionCapture();
+    showStatus(tr("在同一页拖拽选择截图区域，Esc 取消"));
 }
 
+void ReaderWorkspace::finishCapture(int sourcePage, const QImage &image)
+{
+    const QString boundNote = std::exchange(m_captureNoteId, QString());
+    if (boundNote.isEmpty())
+        chooseRegionExcerptTarget(image, sourcePage);
+    else
+        insertRegionExcerpt(image, sourcePage, ExcerptTarget::Current, boundNote);
+}
 
 QWidget *ReaderWorkspace::buildSearchBar()
 {
@@ -4026,10 +3922,6 @@ bool ReaderWorkspace::closeTransientUi()
 {
     if (!m_view)
         return false;
-    if (!m_captureOverlay->isHidden()) {
-        m_captureOverlay->cancelCapture();
-        return true;
-    }
     if (m_view->handleEscape())
         return true;
     if (m_searchBar && m_searchBar->isVisible()) {

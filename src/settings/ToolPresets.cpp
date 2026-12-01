@@ -30,6 +30,11 @@ AnnotationStyle styleFor(const QString &id)
         style.strokeWidthPt = 1.0;
         style.opacity = 0.70;
         style.blend = BlendMode::Multiply;
+    } else if (id == QStringLiteral("region_highlight")) {
+        style.strokeColor = QColor(QStringLiteral("#FFE066"));
+        style.opacity = 0.45;
+        style.blend = BlendMode::Multiply;
+        style.strokeEnabled = false;
     } else if (id == QStringLiteral("underline")) {
         style.strokeColor = QColor(QStringLiteral("#477EB8"));
         style.strokeWidthPt = 1.0;
@@ -137,7 +142,8 @@ ToolPresets::~ToolPresets() = default;
 QStringList ToolPresets::toolIds()
 {
     return {QStringLiteral("select"),        QStringLiteral("text"),
-            QStringLiteral("text_highlight"), QStringLiteral("underline"),
+            QStringLiteral("text_highlight"), QStringLiteral("region_highlight"),
+            QStringLiteral("underline"),
             QStringLiteral("strikeout"),     QStringLiteral("squiggly"),
             QStringLiteral("line"),          QStringLiteral("arrow_single"),
             QStringLiteral("arrow_double"),  QStringLiteral("polyline"),
@@ -151,7 +157,8 @@ QString ToolPresets::displayName(const QString &toolId)
 {
     if (toolId == QStringLiteral("select")) return QStringLiteral("选择");
     if (toolId == QStringLiteral("text")) return QStringLiteral("文本选择");
-    if (toolId == QStringLiteral("text_highlight")) return QStringLiteral("文字高亮");
+    if (toolId == QStringLiteral("text_highlight")) return QStringLiteral("文本高亮");
+    if (toolId == QStringLiteral("region_highlight")) return QStringLiteral("区域高亮");
     if (toolId == QStringLiteral("underline")) return QStringLiteral("下划线");
     if (toolId == QStringLiteral("strikeout")) return QStringLiteral("删除线");
     if (toolId == QStringLiteral("squiggly")) return QStringLiteral("波浪线");
@@ -165,7 +172,7 @@ QString ToolPresets::displayName(const QString &toolId)
     if (toolId == QStringLiteral("pencil")) return QStringLiteral("铅笔");
     if (toolId == QStringLiteral("highlighter")) return QStringLiteral("荧光笔");
     if (toolId == QStringLiteral("eraser")) return QStringLiteral("橡皮");
-    if (toolId == QStringLiteral("note_point")) return QStringLiteral("笔记");
+    if (toolId == QStringLiteral("note_point")) return QStringLiteral("便签");
     return QStringLiteral("标注");
 }
 

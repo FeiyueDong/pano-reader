@@ -491,7 +491,7 @@ QString annotationTypeDisplayName(AnnotationType type)
     case AnnotationType::Highlighter:
         return QStringLiteral("荧光笔");
     case AnnotationType::NotePoint:
-        return QStringLiteral("定位笔记");
+        return QStringLiteral("便签");
     }
     return QStringLiteral("标注");
 }

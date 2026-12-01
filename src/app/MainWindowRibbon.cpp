@@ -83,6 +83,7 @@ QString toolIconName(PdfView::Tool tool)
     case PdfView::Tool::RegionSelect: return QStringLiteral("scan");
     case PdfView::Tool::TextSelect: return QStringLiteral("text-cursor");
     case PdfView::Tool::Highlight: return QStringLiteral("annotation-text-highlight");
+    case PdfView::Tool::RegionHighlight: return QStringLiteral("annotation-region-highlight");
     case PdfView::Tool::Underline: return QStringLiteral("underline");
     case PdfView::Tool::StrikeOut: return QStringLiteral("strikethrough");
     case PdfView::Tool::Squiggly: return QStringLiteral("annotation-squiggly");
@@ -109,6 +110,7 @@ QString toolStableId(PdfView::Tool tool)
     case PdfView::Tool::RegionSelect: return QStringLiteral("region");
     case PdfView::Tool::TextSelect: return QStringLiteral("text");
     case PdfView::Tool::Highlight: return QStringLiteral("text_highlight");
+    case PdfView::Tool::RegionHighlight: return QStringLiteral("region_highlight");
     case PdfView::Tool::Underline: return QStringLiteral("underline");
     case PdfView::Tool::StrikeOut: return QStringLiteral("strikeout");
     case PdfView::Tool::Squiggly: return QStringLiteral("squiggly");
@@ -381,7 +383,8 @@ void MainWindow::buildReadingRibbon(SARibbonCategory *page)
 void MainWindow::buildMarkupRibbon(SARibbonCategory *page)
 {
     auto *text = page->addPanel(tr("文字"));
-    addSmallActions(text, {toolAction(Tool::Highlight), toolAction(Tool::Underline),
+    addSmallActions(text, {toolAction(Tool::Highlight), toolAction(Tool::RegionHighlight),
+                           toolAction(Tool::Underline),
                            toolAction(Tool::StrikeOut), toolAction(Tool::Squiggly)});
     auto *draw = page->addPanel(tr("绘图"));
     const QList<QAction *> arrows{toolAction(Tool::ArrowSingle), toolAction(Tool::ArrowDouble)};
@@ -419,7 +422,7 @@ void MainWindow::buildMarkupRibbon(SARibbonCategory *page)
     addSmallActions(brush, {toolAction(Tool::Pencil), toolAction(Tool::Highlighter),
                             toolAction(Tool::Eraser)});
     auto *notes = page->addPanel(tr("注释与附件"));
-    auto *capture = ribbonAction(tr("区域摘录"), QStringLiteral("scan"), true, [this] {
+    auto *capture = ribbonAction(tr("截图笔记"), QStringLiteral("scan"), true, [this] {
         if (auto *workspace = currentWorkspace())
             workspace->startRegionCapture();
     });
@@ -427,7 +430,8 @@ void MainWindow::buildMarkupRibbon(SARibbonCategory *page)
         if (auto *workspace = currentWorkspace())
             workspace->showFormatPanel();
     });
-    addSmallActions(notes, {toolAction(Tool::Note), capture, m_formatPanel, m_editNoteAction, m_deleteAction});
+    addSmallActions(notes, {toolAction(Tool::Note), capture});
+    addSmallActions(page->addPanel(tr("对象操作")), {m_formatPanel, m_editNoteAction, m_deleteAction});
     m_colorsHost = new QStackedWidget(page);
     m_styleHost = new QStackedWidget(page);
     // Hold each group's width while its fields or active document change.

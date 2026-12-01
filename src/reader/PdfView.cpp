@@ -202,6 +202,8 @@ bool PdfView::openFile(const QString &filePath, QString *errorMessage,
 
 void PdfView::closeDocument()
 {
+    if (m_regionCapture)
+        cancelTransientInteraction();
     const bool hadDocument = m_document.isLoaded();
     m_renderer.setDocument(nullptr);
     m_annotations.clear();
@@ -230,6 +232,8 @@ bool PdfView::hasDocument() const
 
 void PdfView::setTool(Tool tool)
 {
+    if (m_regionCapture)
+        cancelTransientInteraction();
     if (m_tool == tool)
         return;
     if (m_dragMode == DragMode::Erase)
@@ -254,6 +258,14 @@ void PdfView::setTool(Tool tool)
     m_multiPage = -1;
     applyToolPreset(tool);
 
+    updateToolCursor();
+    viewport()->update();
+    emit toolChanged(tool);
+}
+
+void PdfView::updateToolCursor()
+{
+    const Tool tool = m_tool;
     Qt::CursorShape shape = Qt::ArrowCursor;
     if (tool == Tool::RegionSelect)
         shape = Qt::CrossCursor;
@@ -269,8 +281,6 @@ void PdfView::setTool(Tool tool)
         shape = Qt::CrossCursor;
     if (tool != Tool::Eraser)
         viewport()->setCursor(shape);
-    viewport()->update();
-    emit toolChanged(tool);
 }
 
 QString PdfView::toolDisplayName(Tool tool)
@@ -286,6 +296,8 @@ QString PdfView::toolDisplayName(Tool tool)
         return tr("文本选择");
     case Tool::Highlight:
         return tr("文本高亮");
+    case Tool::RegionHighlight:
+        return tr("区域高亮");
     case Tool::Underline:
         return tr("下划线");
     case Tool::StrikeOut:
@@ -313,7 +325,7 @@ QString PdfView::toolDisplayName(Tool tool)
     case Tool::Eraser:
         return tr("对象橡皮");
     case Tool::Note:
-        return tr("附着笔记");
+        return tr("便签");
     }
     return QString();
 }
@@ -384,6 +396,7 @@ void PdfView::applyToolPreset(Tool tool)
     case Tool::Select:
     case Tool::Hand:
     case Tool::RegionSelect:
+    case Tool::RegionHighlight:
     case Tool::TextSelect:
     case Tool::Eraser:
     case Tool::Note:
@@ -473,6 +486,8 @@ void PdfView::setRotation(int degrees)
     normalized = ((normalized % 360) + 360) % 360;
     if (normalized == m_layout.rotation())
         return;
+    if (m_regionCapture)
+        cancelTransientInteraction();
     rebuildLayoutAndKeepAnchor(m_layout.zoom(), normalized,
                                QPointF(viewport()->width() / 2.0, viewport()->height() / 2.0));
     if (m_zoomMode == ZoomMode::FitWidth || m_zoomMode == ZoomMode::FitPage)
@@ -1616,6 +1631,11 @@ void PdfView::mousePressEvent(QMouseEvent *event)
 
     const QPointF pagePoint = viewToPage(viewPos, pageIndex);
 
+    if (m_regionCapture) {
+        beginRegionSelection(viewPos);
+        return;
+    }
+
     if (m_tool == Tool::Hand) {
         m_dragMode = DragMode::None;
         m_handLastView = viewPos;
@@ -1744,7 +1764,7 @@ void PdfView::mouseMoveEvent(QMouseEvent *event)
     }
     const QPointF viewPos = event->position();
     m_lastMouseViewPos = viewPos.toPoint();
-    if (m_tool == Tool::Hand) {
+    if (m_tool == Tool::Hand && !m_regionCapture) {
         if (event->buttons() & Qt::LeftButton) {
             const QPointF delta = viewPos - m_handLastView;
             m_handLastView = viewPos;
@@ -1787,7 +1807,7 @@ void PdfView::mouseMoveEvent(QMouseEvent *event)
         break;
     }
 
-    if (m_dragMode == DragMode::None && m_tool == Tool::Select) {
+    if (m_dragMode == DragMode::None && m_tool == Tool::Select && !m_regionCapture) {
         Qt::CursorShape shape = Qt::ArrowCursor;
         const QString hit = annotationAt(viewPos);
         if (!hit.isEmpty()) {
@@ -1844,7 +1864,7 @@ void PdfView::mouseMoveEvent(QMouseEvent *event)
 
 void PdfView::mouseReleaseEvent(QMouseEvent *event)
 {
-    if (m_tool == Tool::Hand) {
+    if (m_tool == Tool::Hand && !m_regionCapture) {
         viewport()->setCursor(Qt::OpenHandCursor);
         QAbstractScrollArea::mouseReleaseEvent(event);
         return;
@@ -2195,20 +2215,23 @@ QString PdfView::createTextAnnotationFromSelection(AnnotationType type,
     return id;
 }
 
+static AnnotationStyle regionHighlightStyle(AnnotationStyle style)
+{
+    style.strokeEnabled = false;
+    style.fillColor = style.strokeColor;
+    style.blend = BlendMode::Multiply;
+    return style;
+}
+
 QString PdfView::createRegionAnnotation(bool highlighter, const AnnotationStyle &style)
 {
     if (!hasRegionSelection())
         return QString();
     Annotation annotation = makeBaseAnnotation(AnnotationType::Rectangle, m_regionSelectionPage);
-    annotation.style = style;
+    annotation.style = highlighter ? regionHighlightStyle(style) : style;
     annotation.rect = m_regionSelection.normalized();
-    if (highlighter) {
-        annotation.style.strokeEnabled = false;
-        annotation.style.fillColor = style.fillColor.isValid() ? style.fillColor
-                                                               : QColor(QStringLiteral("#FFE066"));
-        annotation.style.opacity = style.opacity;
-        annotation.style.blend = BlendMode::Multiply;
-    }
+    if (annotation.rect.width() < 2 || annotation.rect.height() < 2)
+        return QString();
     addAnnotation(annotation, true);
     clearTemporarySelections();
     return annotation.id;
@@ -2228,7 +2251,14 @@ QImage PdfView::regionImage() const
                                              1800.0 / region.height()));
         scale = qMax<qreal>(1.0, scale);
     }
+    if (!std::isfinite(pageSize.width()) || !std::isfinite(pageSize.height()))
+        return {};
+    // Bound the intermediate full-page image before converting dimensions to int.
+    scale = qMin(scale, qMin(8191.0 / qMax(pageSize.width(), pageSize.height()),
+                            std::sqrt(15'990'000.0 / pageSize.width() / pageSize.height())));
     const QSize pagePixels(qCeil(pageSize.width() * scale), qCeil(pageSize.height() * scale));
+    if (pagePixels.isEmpty() || qint64(pagePixels.width()) * pagePixels.height() > 16'000'000)
+        return {};
     QImage pageImage = m_document.pdf()->render(m_regionSelectionPage, pagePixels,
                                                 QPdfDocumentRenderOptions(),
                                                 QImage::Format_ARGB32_Premultiplied,
@@ -2304,6 +2334,14 @@ void PdfView::clearTemporarySelections()
 
 bool PdfView::cancelTransientInteraction()
 {
+    if (m_regionCapture) {
+        m_regionCapture = false;
+        m_dragMode = DragMode::None;
+        m_dragPage = -1;
+        clearTemporarySelections();
+        updateToolCursor();
+        return true;
+    }
     if (m_dragMode == DragMode::Erase) {
         cancelErase();
         return true;
@@ -2450,6 +2488,15 @@ void PdfView::setEraserRadius(int radius)
     viewport()->update();
 }
 
+void PdfView::beginRegionCapture()
+{
+    cancelTransientInteraction();
+    clearTemporarySelections();
+    m_regionCapture = true;
+    viewport()->setCursor(Qt::CrossCursor);
+    viewport()->setFocus();
+}
+
 void PdfView::beginRegionSelection(const QPointF &viewPos)
 {
     const int pageIndex = pageAtViewPos(viewPos);
@@ -2488,6 +2535,16 @@ void PdfView::finishRegionSelection()
         m_regionSelectionPage = -1;
     }
     viewport()->update();
+    if (m_regionCapture) {
+        const int sourcePage = regionSelectionPage();
+        const QImage image = regionImage();
+        cancelTransientInteraction();
+        if (!image.isNull())
+            emit regionCaptureFinished(sourcePage, image);
+        else
+            emit statusMessage(tr("未取得有效的页面截图"));
+        return;
+    }
     if (hasRegionSelection())
         emit statusMessage(tr("已框选区域，可复制、保存或创建标注"));
     emit regionSelectionChanged();
@@ -2531,6 +2588,7 @@ void PdfView::beginDraw(int pageIndex, const QPointF &pagePoint)
         type = AnnotationType::Polygon;
         break;
     case Tool::Rectangle:
+    case Tool::RegionHighlight:
         type = AnnotationType::Rectangle;
         break;
     case Tool::Ellipse:
@@ -2555,7 +2613,8 @@ void PdfView::beginDraw(int pageIndex, const QPointF &pagePoint)
     m_drawRawPath.clear();
     m_drawRawPath.append(m_dragStartPage);
     m_draft.polygons.clear();
-    m_draft.style = m_defaultStyle;
+    m_draft.style = m_tool == Tool::RegionHighlight ? regionHighlightStyle(m_defaultStyle)
+                                                   : m_defaultStyle;
     m_dragMode = (type == AnnotationType::Pencil || type == AnnotationType::Highlighter)
                      ? DragMode::DrawPath
                      : DragMode::DrawShape;
@@ -2985,35 +3044,17 @@ void PdfView::contextMenuEvent(QContextMenuEvent *event)
     QMenu menu(this);
 
     if (hasRegionSelection() && regionViewRect().contains(viewPos)) {
-        QAction *copyImage = menu.addAction(tr("复制区域图片"));
-        QAction *saveImage = menu.addAction(tr("保存区域图片…"));
+        const auto add = [this, &menu](const QString &text, RegionAction action) {
+            menu.addAction(text, this, [this, action] { emit regionActionRequested(action); });
+        };
+        add(tr("复制区域图片"), RegionAction::Copy);
+        add(tr("保存区域图片…"), RegionAction::Save);
         menu.addSeparator();
-        QAction *rectangle = menu.addAction(tr("添加矩形标注"));
-        QAction *highlight = menu.addAction(tr("添加区域高亮"));
-        QAction *note = menu.addAction(tr("为区域添加笔记"));
-        QAction *chosen = menu.exec(event->globalPos());
-        if (!chosen)
-            return;
-        if (chosen == copyImage) {
-            const QImage image = regionImage();
-            if (!image.isNull())
-                QApplication::clipboard()->setImage(image);
-        } else if (chosen == saveImage) {
-            const QString path = QFileDialog::getSaveFileName(this, tr("保存区域图片"),
-                                                              QStringLiteral("region.png"),
-                                                              tr("PNG 图片 (*.png)"));
-            if (!path.isEmpty()) {
-                const QImage image = regionImage();
-                if (!image.isNull())
-                    image.save(path, "PNG");
-            }
-        } else if (chosen == rectangle || chosen == highlight || chosen == note) {
-            // Region selection has no preset. Keep the context menu's standard style.
-            const AnnotationStyle style = m_tool == Tool::RegionSelect ? AnnotationStyle{} : m_defaultStyle;
-            const QString id = createRegionAnnotation(chosen == highlight, style);
-            if (!id.isEmpty() && chosen == note)
-                emit noteRequested(id);
-        }
+        add(tr("添加矩形标注"), RegionAction::Rectangle);
+        add(tr("添加区域高亮"), RegionAction::Highlight);
+        add(tr("为区域添加笔记"), RegionAction::Note);
+        add(tr("截图摘录…"), RegionAction::Excerpt);
+        menu.exec(event->globalPos());
         return;
     }
 
@@ -3029,10 +3070,13 @@ void PdfView::contextMenuEvent(QContextMenuEvent *event)
         }
     } else if (!selectedText().isEmpty()) {
         menu.addAction(tr("复制文本"), this, &PdfView::copySelectedText);
-        menu.addAction(tr("高亮选中文本"), this, [this]() {
-            if (m_textSelection)
-                createTextAnnotation(*m_textSelection, m_textSelectionPage);
-        });
+        const auto add = [this, &menu](const QString &text, AnnotationType type) {
+            menu.addAction(text, this, [this, type] { emit textMarkupRequested(type); });
+        };
+        add(tr("文本高亮"), AnnotationType::Highlight);
+        add(tr("下划线"), AnnotationType::Underline);
+        add(tr("删除线"), AnnotationType::StrikeOut);
+        add(tr("波浪线"), AnnotationType::Squiggly);
     } else {
         menu.addAction(tr("粘贴标注"), this, [this, viewPos]() { pasteAnnotation(viewPos); });
         menu.addAction(tr("全选当前页文本"), this, [this, page]() {
