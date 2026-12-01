@@ -1,15 +1,20 @@
 #include <QApplication>
+#include <QDoubleSpinBox>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonObject>
 #include <QTimer>
+#include <QTabWidget>
+#include <SARibbonBar.h>
+#include <SARibbonTabBar.h>
 
 #include <cstdio>
 
 #include "annotation/AnnotationCommands.h"
 #include "app/MainWindow.h"
+#include "app/ReaderWorkspace.h"
 #include "document/DocumentSession.h"
 #include "library/LibraryManager.h"
 #include "reader/PdfView.h"
@@ -208,6 +213,27 @@ int main(int argc, char **argv)
         check(tabs.openLibraryPath(libraryPath) && tabs.openBook(bookId)
                   && tabs.openBook(secondBook.value(0)) && tabs.openBook(bookId),
               "open two tabs and activate the first");
+        auto *tabBar = tabs.findChild<QTabWidget *>(QStringLiteral("documentTabs"));
+        auto *reader = qobject_cast<pano::ReaderWorkspace *>(tabBar->currentWidget());
+        reader->view()->setTool(pano::PdfView::Tool::Rectangle);
+        tabs.ribbonBar()->setCurrentIndex(3);
+        auto *width = tabs.findChild<QDoubleSpinBox *>(QStringLiteral("ribbonToolWidth"));
+        const qreal presetWidth = width ? width->value() + 0.75 : 0;
+        if (width)
+            width->setValue(presetWidth);
+        check(tabs.openBook(secondBook.value(0))
+                  && tabs.ribbonBar()->currentIndex() == 3
+                  && qobject_cast<pano::ReaderWorkspace *>(tabBar->currentWidget())->view()->tool()
+                      == pano::PdfView::Tool::Select,
+              "switching books keeps the Ribbon page and uses the new book's tool");
+        tabBar->setCurrentIndex(0);
+        check(tabs.ribbonBar()->currentIndex() == 1 && !tabs.ribbonBar()->ribbonTabBar()->isTabEnabled(3),
+              "library disables reader Ribbon pages");
+        check(tabs.openBook(bookId) && tabs.ribbonBar()->currentIndex() == 3
+                  && reader->view()->tool() == pano::PdfView::Tool::Rectangle,
+              "returning to a book restores its tool and the last reader Ribbon page");
+        check(width && reader->view()->defaultStyle().strokeWidthPt == presetWidth,
+              "a pending tool preset is applied before switching documents");
         check(tabs.close(), "close the workspace normally");
     }
     {

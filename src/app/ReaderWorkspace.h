@@ -15,7 +15,6 @@ class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
 class QLabel;
-class QIntValidator;
 class QLineEdit;
 class QPdfSearchModel;
 class QListWidget;
@@ -25,7 +24,6 @@ class QSlider;
 class QSpinBox;
 class QTabWidget;
 class QTimer;
-class QToolBar;
 class QToolButton;
 class QTreeView;
 class QSplitter;
@@ -42,8 +40,7 @@ class MarkdownPreview;
 class PageRenderer;
 class RegionCaptureOverlay;
 
-// Reader tab: PDF canvas, navigation/annotation docks, note editor and the
-// two horizontal toolbars required by the Phase 1.1 interaction design.
+// Document workspace: PDF canvas, sidebars, transient tools and note editor.
 class ReaderWorkspace : public QWidget
 {
     Q_OBJECT
@@ -54,7 +51,6 @@ public:
 
 public:
     void resizeEvent(QResizeEvent *event) override;
-    void changeEvent(QEvent *event) override;
 
     PdfView *view() const { return m_view; }
     DocumentSession *session() const { return m_session; }
@@ -70,6 +66,20 @@ public:
     void refreshReadingData();
     void flushPendingStyle();
     void reloadToolPreset();
+    void leaveWorkspace();
+    QWidget *toolStyleWidget() const { return m_contextWidget; }
+    QWidget *quickColorsWidget() const { return m_quickColorsWidget; }
+    bool sidebarVisible(bool left) const;
+    void setSidebarVisible(bool left, bool visible);
+    void showFormatPanel();
+    bool canNavigateBack() const { return m_historyIndex > 0; }
+    bool canNavigateForward() const { return m_historyIndex >= 0 && m_historyIndex + 1 < m_history.size(); }
+    enum class NoteCommand {
+        NewNote, NewGroup, Edit, Rename, Move, Up, Down, Delete, Link, Unlink, Locate,
+        Review, Markdown, BookMarkdown, Json
+    };
+    bool canRunNoteCommand(NoteCommand command) const;
+    void runNoteCommand(NoteCommand command);
     void setFullscreenMode(bool fullscreen);
     bool closeTransientUi();
     void toggleSearchBar();
@@ -85,6 +95,7 @@ public:
     void openNoteReview();
 
 signals:
+    void commandStateChanged();
     void statusMessage(const QString &message);
     void fullscreenRequested();
 
@@ -98,8 +109,6 @@ private slots:
     void onToolChanged(PdfView::Tool tool);
     void chooseStrokeColor();
     void chooseFillColor();
-    void applyStyleFromControls();
-    void updateStylePanel();
     void updateNotePanel();
     void updateDetailPanel();
     void applyFormatPanel();
@@ -112,23 +121,12 @@ private slots:
     void onThumbnailActivated(QListWidgetItem *item);
     void onOutlineActivated(const QModelIndex &index);
     void onPageChanged(int page);
-    void onZoomChanged(qreal zoom);
     void onRotationChanged(int degrees);
-    void goToPageFromSpin(int oneBasedPage);
-    void goToPreviousPage();
-    void goToNextPage();
-    void onLayoutControlsChanged();
-    void zoomEdited();
-    void saveCurrent();
-    void deleteSelected();
-    void updateBottomStatus();
     void scheduleStyleApply();
     void schedulePresetSave();
-    void updatePanelVisibility();
+    void saveToolPresets();
     void persistPanelState();
     void updateFloatingToolBars();
-    void onLayoutModeChanged(PageLayoutMode mode);
-    void onFirstPageAloneChanged(bool firstAlone);
     void onNavigated(int pageIndex, const QPointF &pagePoint, int reason);
     void onAboutToNavigate(int fromPage, const QPointF &fromPoint, int targetPage,
                            const QPointF &targetPoint, int reason);
@@ -139,21 +137,28 @@ private slots:
     void previousSearchResult();
     void refreshBookmarks();
     void activateBookmark(QListWidgetItem *item);
-    void addBookmarkAt(int pageIndex, const QPointF &pagePoint);
+    bool addBookmarkAt(int pageIndex, const QPointF &pagePoint);
     void renameSelectedBookmark();
     void deleteSelectedBookmark();
     void updateHistoryActions();
 
 private:
     void buildUi();
+    void buildToolStyleWidget();
+    void buildQuickColorsWidget();
+    void syncToolControls();
+    void syncQuickColors();
+    void editQuickColors();
+    void exportSelectedMarkdown();
+    void chooseBookMarkdown();
+    void chooseBookJson();
+    void linkSelectedNote();
+    void unlinkSelectedNote();
+    void locateSelectedNote();
     void positionFullscreenExit();
-    void updateLayoutControls();
     void buildFloatingToolBars();
     void applyTextFloatingAction(int action);
     void applyRegionFloatingAction(int action);
-    QToolBar *buildPrimaryToolBar();
-    QToolBar *buildContextToolBar();
-    QWidget *buildBottomBar();
     QWidget *buildSearchBar();
     QWidget *buildBookmarkTab();
     QWidget *buildAnnotationTab();
@@ -173,10 +178,6 @@ private:
     void updateColorButton(QPushButton *button, const QColor &color);
     void applyToolPreset(PdfView::Tool tool);
     QString presetIdFor(PdfView::Tool tool) const;
-    void updateToolActions();
-    void openQuickColorMenu(PdfView::Tool tool, const QPoint &globalPos);
-    void updateContextToolBar();
-    void updateContextBarHeight();
     void refreshNoteTree();
     void updateNotePreview();
     void openNoteForAnnotation(const QString &annotationId);
@@ -214,9 +215,9 @@ private:
     QWidget *m_textFloat = nullptr;
     QWidget *m_regionFloat = nullptr;
 
-    QToolBar *m_primaryToolBar = nullptr;
-    QToolBar *m_contextToolBar = nullptr;
     QSplitter *m_splitter = nullptr;
+    int m_leftWidth = 240;
+    int m_rightWidth = 340;
     QWidget *m_leftDock = nullptr;
     QWidget *m_rightDock = nullptr;
     QWidget *m_leftPanel = nullptr;
@@ -264,45 +265,17 @@ private:
     QLabel *m_formatHint = nullptr;
     bool m_syncingFormat = false;
 
-    QListWidget *m_toolList = nullptr; // unused placeholder for legacy code
-    QToolButton *m_leftToggle = nullptr;
-    QToolButton *m_rightToggle = nullptr;
     QToolButton *m_exitFullscreenButton = nullptr;
     int m_fullscreenAnchorPage = -1;
     QPointF m_fullscreenAnchorPoint;
 
-    QLineEdit *m_pageSpin = nullptr;
-    QIntValidator *m_pageValidator = nullptr;
-    QLabel *m_pageTotalLabel = nullptr;
-    QToolButton *m_prevPageButton = nullptr;
-    QToolButton *m_nextPageButton = nullptr;
-    QComboBox *m_layoutCombo = nullptr;
-    QAction *m_singlePageAction = nullptr;
-    QAction *m_doublePageAction = nullptr;
-    QCheckBox *m_continuousCheck = nullptr;
-    QCheckBox *m_firstPageAloneCheck = nullptr;
-    QComboBox *m_zoomCombo = nullptr;
-    QLabel *m_statusLabel = nullptr;
-    QLabel *m_saveStateLabel = nullptr;
-    QLabel *m_statusInfoLabel = nullptr;
 
-    QAction *m_saveAction = nullptr;
-    QAction *m_undoAction = nullptr;
-    QAction *m_redoAction = nullptr;
-    QAction *m_deleteAction = nullptr;
-    QAction *m_captureAction = nullptr;
-    QAction *m_searchAction = nullptr;
-    QAction *m_bookmarkAction = nullptr;
-    QAction *m_backAction = nullptr;
-    QAction *m_forwardAction = nullptr;
-    QAction *m_fullscreenAction = nullptr;
-    QHash<QAction *, PdfView::Tool> m_toolActions;
-    QHash<QString, PdfView::Tool> m_toolGroupLast;
-    QHash<QString, QToolButton *> m_toolGroupButtons;
 
     QWidget *m_contextWidget = nullptr;
-    QLabel *m_contextHint = nullptr;
-    QToolButton *m_contextFormatButton = nullptr;
+    QWidget *m_quickColorsWidget = nullptr;
+    QList<QToolButton *> m_quickColorButtons;
+    QToolButton *m_currentColorButton = nullptr;
+    AnnotationStyle m_displayedToolStyle;
     QWidget *m_colorWidget = nullptr;
     QWidget *m_fillWidget = nullptr;
     QWidget *m_widthWidget = nullptr;
@@ -324,25 +297,18 @@ private:
     QTimer *m_styleTimer = nullptr;
     QTimer *m_presetTimer = nullptr;
     QTimer *m_panelSaveTimer = nullptr;
-    QTimer *m_statusTimer = nullptr;
     QTimer *m_searchTimer = nullptr;
     QPdfSearchModel *m_searchModel = nullptr;
     QWidget *m_searchBar = nullptr;
-    QWidget *m_bottomBar = nullptr;
     QLineEdit *m_searchEdit = nullptr;
     QLabel *m_searchCount = nullptr;
     QListWidget *m_searchResults = nullptr;
     QHash<int, QVector<QRectF>> m_searchHighlightRects;
 
-    QString m_styleTargetId;
     QString m_styleTargetTool;
     AnnotationStyle m_styleSnapshot;
-    bool m_styleSnapshotValid = false;
-    bool m_styleTargetObject = false;
-    bool m_applyingStyle = false;
     bool m_applyingSelection = false;
     bool m_syncingControls = false;
-    bool m_syncingTool = false;
     bool m_fullscreen = false;
     QList<int> m_fullscreenSplitterSizes;
     bool m_fullscreenLeftVisible = true;

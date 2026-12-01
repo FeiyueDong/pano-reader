@@ -1,0 +1,760 @@
+#include "app/MainWindow.h"
+
+#include <QActionGroup>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QSettings>
+#include <QSignalBlocker>
+#include <QSlider>
+#include <QStackedWidget>
+#include <QStatusBar>
+#include <QTimer>
+#include <QToolButton>
+
+#include <SARibbonBar.h>
+#include <SARibbonButtonGroupWidget.h>
+#include <SARibbonCategory.h>
+#include <SARibbonPanel.h>
+#include <SARibbonTabBar.h>
+#include <SARibbonThemeManager.h>
+#include <SARibbonToolButton.h>
+
+#include <cmath>
+
+#include "app/IconManager.h"
+#include "app/LibraryView.h"
+#include "app/ReaderWorkspace.h"
+#include "document/DocumentSession.h"
+#include "library/LibraryManager.h"
+#include "settings/SettingsManager.h"
+#include "settings/ThemeManager.h"
+
+namespace pano {
+
+namespace {
+
+enum RibbonPage { File, Library, Reading, Markup, Notes };
+using Tool = PdfView::Tool;
+
+void setCommandIcon(QAction *action, const QString &name)
+{
+    action->setProperty("panoRibbonIcon", name);
+    action->setIcon(IconManager::instance()->icon(name));
+}
+
+constexpr double MinZoom = 0.05;
+constexpr double MaxZoom = 12.0;
+constexpr int ZoomSliderSteps = 220;
+
+int zoomToSlider(double zoom)
+{
+    return qRound(ZoomSliderSteps * std::log(zoom / MinZoom) / std::log(MaxZoom / MinZoom));
+}
+
+double sliderToZoom(int value)
+{
+    return MinZoom * std::pow(MaxZoom / MinZoom, double(value) / ZoomSliderSteps);
+}
+
+void addSmallActions(SARibbonPanel *panel, std::initializer_list<QAction *> actions)
+{
+    for (QAction *action : actions)
+        panel->addSmallAction(action);
+}
+
+QToolButton *statusButton(QWidget *parent, QAction *action)
+{
+    auto *button = new QToolButton(parent);
+    button->setDefaultAction(action);
+    button->setAutoRaise(true);
+    button->setIconSize(QSize(16, 16));
+    button->setFocusPolicy(Qt::NoFocus);
+    return button;
+}
+
+QString toolIconName(PdfView::Tool tool)
+{
+    switch (tool) {
+    case PdfView::Tool::Select: return QStringLiteral("mouse-pointer-2");
+    case PdfView::Tool::Hand: return QStringLiteral("hand");
+    case PdfView::Tool::RegionSelect: return QStringLiteral("scan");
+    case PdfView::Tool::TextSelect: return QStringLiteral("text-cursor");
+    case PdfView::Tool::Highlight: return QStringLiteral("annotation-text-highlight");
+    case PdfView::Tool::Underline: return QStringLiteral("underline");
+    case PdfView::Tool::StrikeOut: return QStringLiteral("strikethrough");
+    case PdfView::Tool::Squiggly: return QStringLiteral("annotation-squiggly");
+    case PdfView::Tool::Line: return QStringLiteral("annotation-line");
+    case PdfView::Tool::ArrowSingle: return QStringLiteral("arrow-up-right");
+    case PdfView::Tool::ArrowDouble: return QStringLiteral("move-diagonal");
+    case PdfView::Tool::Polyline: return QStringLiteral("annotation-polyline");
+    case PdfView::Tool::Polygon: return QStringLiteral("pentagon");
+    case PdfView::Tool::Rectangle: return QStringLiteral("square");
+    case PdfView::Tool::Ellipse: return QStringLiteral("circle");
+    case PdfView::Tool::Pencil: return QStringLiteral("pencil");
+    case PdfView::Tool::Highlighter: return QStringLiteral("highlighter");
+    case PdfView::Tool::Eraser: return QStringLiteral("eraser");
+    case PdfView::Tool::Note: return QStringLiteral("sticky-note");
+    default: return QStringLiteral("mouse-pointer-2");
+    }
+}
+
+QString toolStableId(PdfView::Tool tool)
+{
+    switch (tool) {
+    case PdfView::Tool::Select: return QStringLiteral("select");
+    case PdfView::Tool::Hand: return QStringLiteral("hand");
+    case PdfView::Tool::RegionSelect: return QStringLiteral("region");
+    case PdfView::Tool::TextSelect: return QStringLiteral("text");
+    case PdfView::Tool::Highlight: return QStringLiteral("text_highlight");
+    case PdfView::Tool::Underline: return QStringLiteral("underline");
+    case PdfView::Tool::StrikeOut: return QStringLiteral("strikeout");
+    case PdfView::Tool::Squiggly: return QStringLiteral("squiggly");
+    case PdfView::Tool::Line: return QStringLiteral("line");
+    case PdfView::Tool::ArrowSingle: return QStringLiteral("arrow_single");
+    case PdfView::Tool::ArrowDouble: return QStringLiteral("arrow_double");
+    case PdfView::Tool::Polyline: return QStringLiteral("polyline");
+    case PdfView::Tool::Polygon: return QStringLiteral("polygon");
+    case PdfView::Tool::Rectangle: return QStringLiteral("rectangle");
+    case PdfView::Tool::Ellipse: return QStringLiteral("ellipse");
+    case PdfView::Tool::Pencil: return QStringLiteral("pencil");
+    case PdfView::Tool::Highlighter: return QStringLiteral("highlighter");
+    case PdfView::Tool::Eraser: return QStringLiteral("eraser");
+    case PdfView::Tool::Note: return QStringLiteral("note_point");
+    default: return QString();
+    }
+}
+
+} // namespace
+
+QAction *MainWindow::ribbonAction(const QString &label, const QString &icon, bool reader,
+                                 const std::function<void()> &run)
+{
+    auto *action = new QAction(label, this);
+    if (!icon.isEmpty())
+        setCommandIcon(action, icon);
+    connect(action, &QAction::triggered, this, run);
+    if (reader)
+        m_readerActions.append(action);
+    return action;
+}
+
+void MainWindow::buildRibbon()
+{
+    auto *bar = ribbonBar();
+    bar->setObjectName(QStringLiteral("mainRibbon"));
+    bar->setApplicationButton(nullptr);
+    bar->setTitleVisible(false);
+    bar->setRibbonStyle(SARibbonBar::RibbonStyleCompactThreeRow);
+    bar->setTabDoubleClickToMinimumMode();
+    bar->setEnableShowPanelTitle(true);
+    bar->ribbonTabBar()->setExpanding(false);
+
+    setCommandIcon(m_newLibraryAction, QStringLiteral("folder-plus"));
+    setCommandIcon(m_openLibraryAction, QStringLiteral("folder-open"));
+    setCommandIcon(m_importAction, QStringLiteral("file-plus"));
+    setCommandIcon(m_saveAction, QStringLiteral("save"));
+    setCommandIcon(m_closeTabAction, QStringLiteral("x"));
+    setCommandIcon(m_quitAction, QStringLiteral("x"));
+    setCommandIcon(m_settingsAction, QStringLiteral("settings"));
+    setCommandIcon(m_undoAction, QStringLiteral("undo-2"));
+    setCommandIcon(m_redoAction, QStringLiteral("redo-2"));
+    setCommandIcon(m_deleteAction, QStringLiteral("trash-2"));
+    setCommandIcon(m_editNoteAction, QStringLiteral("sticky-note"));
+    for (QAction *action : m_toolActions) {
+        const auto tool = Tool(action->data().toInt());
+        setCommandIcon(action, toolIconName(tool));
+        action->setObjectName(QStringLiteral("tool_") + toolStableId(tool));
+        if (action->shortcut().isEmpty())
+            action->setToolTip(action->text());
+    }
+    m_canvasShortcuts = {m_undoAction, m_redoAction, m_deleteAction, m_editNoteAction};
+
+    auto *file = bar->addCategoryPage(tr("文件"));
+    auto *libraries = file->addPanel(tr("书库与文件"));
+    libraries->addLargeAction(m_newLibraryAction);
+    libraries->addLargeAction(m_openLibraryAction);
+    libraries->addLargeAction(m_importAction);
+    auto *session = file->addPanel(tr("会话"));
+    addSmallActions(session, {m_saveAction, m_closeTabAction, m_quitAction});
+    auto *help = file->addPanel(tr("设置与帮助"));
+    help->addLargeAction(m_settingsAction);
+    addSmallActions(help, {m_shortcutsAction, m_diagnosticsAction, m_aboutAction});
+
+    auto *library = bar->addCategoryPage(tr("书库"));
+    auto *management = library->addPanel(tr("管理"));
+    management->addLargeAction(m_newLibraryAction);
+    management->addLargeAction(m_openLibraryAction);
+    management->addLargeAction(m_importAction);
+    m_closeLibraryAction = ribbonAction(tr("关闭书库"), QStringLiteral("x"), false, [this] {
+        if (!m_manager->isOpen() || !closeAllSessions(true))
+            return;
+        m_manager->closeLibrary();
+        m_settings->setLastLibraryPath({});
+        m_settings->setLastBookId({});
+        m_settings->setLastOpenBooks({});
+        QString error;
+        if (!m_settings->save(&error))
+            setStatus(error);
+    });
+    management->addSmallAction(m_closeLibraryAction);
+    auto *books = library->addPanel(tr("书架与书籍"));
+    auto *views = library->addPanel(tr("视图"));
+    using L = LibraryView::Command;
+    const auto libraryAction = [this](SARibbonPanel *panel, L command, const QString &text,
+                                     const QString &icon) {
+        auto *action = ribbonAction(text, icon, false, [this, command] {
+            if (!currentWorkspace())
+                m_libraryView->runCommand(command);
+        });
+        m_libraryActions.insert(int(command), action);
+        panel->addSmallAction(action);
+        return action;
+    };
+    libraryAction(books, L::NewShelf, tr("新建书架"), QStringLiteral("folder-plus"));
+    libraryAction(books, L::Favorite, tr("切换收藏"), QStringLiteral("star"));
+    libraryAction(books, L::Trash, tr("移入回收站"), QStringLiteral("trash-2"));
+    libraryAction(books, L::Restore, tr("恢复书籍"), QStringLiteral("undo-2"));
+    auto *mode = new QActionGroup(this);
+    for (QAction *action : {libraryAction(views, L::Covers, tr("封面"), QStringLiteral("layout-grid")),
+                            libraryAction(views, L::List, tr("列表"), QStringLiteral("list"))}) {
+        action->setCheckable(true);
+        mode->addAction(action);
+    }
+
+    buildReadingRibbon(bar->addCategoryPage(tr("阅读")));
+    buildMarkupRibbon(bar->addCategoryPage(tr("标注")));
+    buildNotesRibbon(bar->addCategoryPage(tr("笔记")));
+
+    auto *quick = bar->rightButtonGroup();
+    quick->setObjectName(QStringLiteral("ribbonQuickActions"));
+    for (QAction *action : {m_saveAction, m_undoAction, m_redoAction, m_toolActions.first(),
+                            m_settingsAction}) {
+        quick->addAction(action);
+    }
+    m_ribbonFold = ribbonAction(tr("折叠 Ribbon"), QStringLiteral("chevron-down"), false, [bar] {
+        bar->setMinimumMode(!bar->isMinimumMode());
+    });
+    m_ribbonFold->setObjectName(QStringLiteral("ribbonFoldAction"));
+    m_ribbonFold->setCheckable(true);
+    quick->addAction(m_ribbonFold);
+    connect(bar, &SARibbonBar::ribbonModeChanged, this, [this, bar] {
+        const bool collapsed = bar->isMinimumMode();
+        m_ribbonFold->setChecked(collapsed);
+        m_ribbonFold->setText(collapsed ? tr("展开 Ribbon") : tr("折叠 Ribbon"));
+        m_ribbonFold->setToolTip(m_ribbonFold->text());
+        if (!m_restoringRibbonMode && collapsed != m_settings->settings().ribbonCollapsed) {
+            m_settings->setRibbonCollapsed(collapsed);
+            QString error;
+            if (!m_settings->save(&error))
+                setStatus(error);
+        }
+    });
+    bar->setMinimumMode(m_settings->settings().ribbonCollapsed);
+    m_restoringRibbonMode = false;
+    connect(bar, &SARibbonBar::currentRibbonTabChanged, this, [this](int index) {
+        if (m_ribbonScene == Reading && index >= Reading && index <= Notes)
+            m_lastReaderRibbon = index;
+    });
+}
+
+void MainWindow::buildReadingRibbon(SARibbonCategory *page)
+{
+    const auto command = [this](const QString &label, const QString &icon, auto run) {
+        return ribbonAction(label, icon, true, [this, run] {
+            if (auto *workspace = currentWorkspace())
+                std::invoke(run, workspace->view());
+        });
+    };
+    auto *zoom = page->addPanel(tr("页面缩放"));
+    setCommandIcon(m_zoomInAction, QStringLiteral("zoom-in"));
+    setCommandIcon(m_zoomOutAction, QStringLiteral("zoom-out"));
+    setCommandIcon(m_fitWidthAction, QStringLiteral("sliders-horizontal"));
+    setCommandIcon(m_fitPageAction, QStringLiteral("maximize"));
+    m_fitWidthAction->setCheckable(true);
+    m_fitPageAction->setCheckable(true);
+    addSmallActions(zoom, {m_zoomInAction, m_zoomOutAction,
+                           command(tr("实际大小"), QStringLiteral("scan"), &PdfView::resetZoom),
+                           m_fitWidthAction, m_fitPageAction});
+    zoom->addSmallWidget(addZoomField(zoom));
+
+    auto *rotation = page->addPanel(tr("旋转查看"));
+    setCommandIcon(m_rotateAction, QStringLiteral("rotate-cw"));
+    addSmallActions(rotation, {
+        m_rotateAction,
+        command(tr("逆时针旋转"), QStringLiteral("rotate-ccw"), [](PdfView *view) { view->rotateBy(-90); }),
+        command(tr("恢复 0°"), QStringLiteral("rotate-cw"), [](PdfView *view) { view->setRotation(0); }),
+        command(tr("旋转 180°"), QStringLiteral("rotate-cw"), [](PdfView *view) { view->rotateBy(180); })
+    });
+    if (auto *button = rotation->actionToRibbonToolButton(m_rotateAction))
+        button->setObjectName(QStringLiteral("readerRotateButton"));
+
+    auto *layout = page->addPanel(tr("页面布局"));
+    const auto applyLayout = [this](PdfView *view) {
+        const bool facing = m_facingPages->isChecked();
+        const bool continuous = m_continuous->isChecked();
+        view->setLayoutMode(facing ? (continuous ? PageLayoutMode::ContinuousFacing : PageLayoutMode::FacingPages)
+                                   : (continuous ? PageLayoutMode::ContinuousSingle : PageLayoutMode::SinglePage));
+    };
+    m_singlePage = command(tr("单页"), QStringLiteral("file-text"), applyLayout);
+    m_facingPages = command(tr("双页"), QStringLiteral("book-open"), applyLayout);
+    m_continuous = command(tr("连续阅读"), QStringLiteral("list"), applyLayout);
+    m_firstPageAlone = command(tr("首页单独显示"), QStringLiteral("file-text"), [this](PdfView *view) {
+        view->setFirstPageAlone(m_firstPageAlone->isChecked());
+    });
+    for (auto *action : {m_singlePage, m_facingPages, m_continuous, m_firstPageAlone})
+        action->setCheckable(true);
+    auto *pageMode = new QActionGroup(this);
+    pageMode->addAction(m_singlePage);
+    pageMode->addAction(m_facingPages);
+    addSmallActions(layout, {m_singlePage, m_facingPages, m_continuous, m_firstPageAlone});
+
+    auto *navigation = page->addPanel(tr("页面导航"));
+    m_firstPage = command(tr("首页"), QStringLiteral("arrow-left"), [](PdfView *view) { view->goToPage(0); });
+    m_prevPage = command(tr("上一页"), QStringLiteral("arrow-left"), [](PdfView *view) { view->navigatePageStep(-1, true); });
+    m_nextPage = command(tr("下一页"), QStringLiteral("chevron-right"), [](PdfView *view) { view->navigatePageStep(1, true); });
+    m_lastPage = command(tr("末页"), QStringLiteral("arrow-right"), [](PdfView *view) { view->goToPage(view->pageCount() - 1); });
+    addSmallActions(navigation, {m_firstPage, m_prevPage, m_nextPage, m_lastPage});
+    auto *pageInput = new QWidget(navigation);
+    auto *pageLayout = new QHBoxLayout(pageInput);
+    pageLayout->setContentsMargins(0, 0, 0, 0);
+    pageLayout->addWidget(addPageField(pageInput));
+    pageLayout->addWidget(m_pageFields.last().total);
+    navigation->addSmallWidget(pageInput);
+    const auto workspaceAction = [this](const QString &text, const QString &icon, auto run) {
+        return ribbonAction(text, icon, true, [this, run] {
+            if (auto *workspace = currentWorkspace())
+                std::invoke(run, workspace);
+        });
+    };
+    m_back = workspaceAction(tr("导航后退"), QStringLiteral("undo-2"), &ReaderWorkspace::navigateBack);
+    m_forward = workspaceAction(tr("导航前进"), QStringLiteral("redo-2"), &ReaderWorkspace::navigateForward);
+    m_back->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Left));
+    m_forward->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Right));
+    addSmallActions(navigation, {m_back, m_forward});
+
+    auto *aux = page->addPanel(tr("阅读辅助"));
+    auto *find = workspaceAction(tr("全文查找"), QStringLiteral("search"), &ReaderWorkspace::openSearchPanel);
+    auto *bookmark = workspaceAction(tr("添加书签"), QStringLiteral("bookmark"), &ReaderWorkspace::addBookmarkHere);
+    find->setShortcut(QKeySequence::Find);
+    bookmark->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_B));
+    // These shortcuts also apply when a reader sidebar has focus.
+    for (auto *action : {m_back, m_forward, bookmark})
+        action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    for (auto *action : {m_back, m_forward, find, bookmark}) {
+        action->setToolTip(tr("%1 (%2)").arg(action->text(), action->shortcut().toString(QKeySequence::NativeText)));
+    }
+    m_workspaceShortcuts = {m_back, m_forward, bookmark};
+    addAction(find);
+    setCommandIcon(m_fullscreenAction, QStringLiteral("maximize"));
+    addSmallActions(aux, {find, bookmark, m_fullscreenAction});
+
+    auto *workspace = page->addPanel(tr("工作区"));
+    m_leftSidebar = workspaceAction(tr("左侧栏"), QStringLiteral("panel-left-close"), [this](ReaderWorkspace *view) {
+        view->setSidebarVisible(true, m_leftSidebar->isChecked());
+    });
+    m_rightSidebar = workspaceAction(tr("右侧栏"), QStringLiteral("panel-right-close"), [this](ReaderWorkspace *view) {
+        view->setSidebarVisible(false, m_rightSidebar->isChecked());
+    });
+    m_leftSidebar->setCheckable(true);
+    m_rightSidebar->setCheckable(true);
+    addSmallActions(workspace, {m_leftSidebar, m_rightSidebar,
+                               toolAction(Tool::Hand), toolAction(Tool::RegionSelect),
+                               toolAction(Tool::TextSelect)});
+}
+
+void MainWindow::buildMarkupRibbon(SARibbonCategory *page)
+{
+    auto *text = page->addPanel(tr("文字"));
+    addSmallActions(text, {toolAction(Tool::Highlight), toolAction(Tool::Underline),
+                           toolAction(Tool::StrikeOut), toolAction(Tool::Squiggly)});
+    auto *draw = page->addPanel(tr("绘图"));
+    const QList<QAction *> arrows{toolAction(Tool::ArrowSingle), toolAction(Tool::ArrowDouble)};
+    m_lastArrowTool = arrows.first();
+    const QString key = QStringLiteral("reader/toolGroup/line");
+    const QString stored = QSettings().value(key).toString();
+    auto *arrowMenu = new QMenu(this);
+    for (auto *action : arrows) {
+        arrowMenu->addAction(action);
+        if (action->objectName() == QStringLiteral("tool_") + stored)
+            m_lastArrowTool = action;
+        connect(action, &QAction::triggered, this, [this, key, action] {
+            m_lastArrowTool = action;
+            QSettings().setValue(key, action->objectName().sliced(5));
+            updateRibbonState();
+        });
+    }
+    m_arrowTool = ribbonAction(tr("箭头"), QStringLiteral("arrow-up-right"), true, [this] {
+        if (auto *workspace = currentWorkspace()) {
+            QAction *action = toolAction(workspace->view()->tool());
+            (m_arrowTool->menu()->actions().contains(action) ? action : m_lastArrowTool)->trigger();
+        }
+    });
+    m_arrowTool->setMenu(arrowMenu);
+    m_arrowTool->setCheckable(true);
+    m_arrowTool->setObjectName(QStringLiteral("ribbonArrowTool"));
+    draw->addLargeAction(m_arrowTool, QToolButton::MenuButtonPopup);
+    if (auto *button = draw->actionToRibbonToolButton(m_arrowTool))
+        button->setObjectName(QStringLiteral("toolGroup_line"));
+    addSmallActions(draw, {toolAction(Tool::Line), toolAction(Tool::Polyline),
+                           toolAction(Tool::Rectangle), toolAction(Tool::Ellipse),
+                           toolAction(Tool::Polygon)});
+
+    auto *brush = page->addPanel(tr("画笔"));
+    addSmallActions(brush, {toolAction(Tool::Pencil), toolAction(Tool::Highlighter),
+                            toolAction(Tool::Eraser)});
+    auto *notes = page->addPanel(tr("注释与附件"));
+    auto *capture = ribbonAction(tr("区域摘录"), QStringLiteral("scan"), true, [this] {
+        if (auto *workspace = currentWorkspace())
+            workspace->startRegionCapture();
+    });
+    m_formatPanel = ribbonAction(tr("对象格式"), QStringLiteral("settings"), true, [this] {
+        if (auto *workspace = currentWorkspace())
+            workspace->showFormatPanel();
+    });
+    addSmallActions(notes, {toolAction(Tool::Note), capture, m_formatPanel, m_editNoteAction, m_deleteAction});
+    m_colorsHost = new QStackedWidget(page);
+    m_styleHost = new QStackedWidget(page);
+    // Hold each group's width while its fields or active document change.
+    m_colorsHost->setMinimumWidth(175);
+    m_styleHost->setMinimumWidth(390);
+    page->addPanel(tr("快捷颜色"))->addLargeWidget(m_colorsHost);
+    page->addPanel(tr("工具样式"))->addLargeWidget(m_styleHost);
+}
+
+QAction *MainWindow::toolAction(PdfView::Tool tool) const
+{
+    for (auto *action : m_toolActions) {
+        if (action->data().toInt() == int(tool))
+            return action;
+    }
+    return nullptr;
+}
+
+void MainWindow::buildNotesRibbon(SARibbonCategory *page)
+{
+    using N = ReaderWorkspace::NoteCommand;
+    const auto noteAction = [this](SARibbonPanel *panel, N command, const QString &text, const QString &icon) {
+        auto *action = ribbonAction(text, icon, false, [this, command] {
+            if (auto *workspace = currentWorkspace())
+                workspace->runNoteCommand(command);
+        });
+        m_noteActions.insert(int(command), action);
+        panel->addSmallAction(action);
+    };
+    auto *manage = page->addPanel(tr("笔记管理"));
+    noteAction(manage, N::NewNote, tr("新建笔记"), QStringLiteral("file-plus"));
+    noteAction(manage, N::NewGroup, tr("新建分组"), QStringLiteral("folder-plus"));
+    noteAction(manage, N::Edit, tr("编辑"), QStringLiteral("pen-line"));
+    noteAction(manage, N::Rename, tr("重命名"), QStringLiteral("pen-line"));
+    noteAction(manage, N::Delete, tr("删除"), QStringLiteral("trash-2"));
+    auto *structure = page->addPanel(tr("结构组织"));
+    noteAction(structure, N::Move, tr("移动到…"), QStringLiteral("folder-input"));
+    noteAction(structure, N::Up, tr("上移"), QStringLiteral("arrow-left"));
+    noteAction(structure, N::Down, tr("下移"), QStringLiteral("chevron-down"));
+    auto *link = page->addPanel(tr("关联定位"));
+    noteAction(link, N::Link, tr("关联到已有标注"), QStringLiteral("link"));
+    noteAction(link, N::Unlink, tr("解除关联"), QStringLiteral("unlink"));
+    noteAction(link, N::Locate, tr("定位原文"), QStringLiteral("scan"));
+    auto *report = page->addPanel(tr("阅读报告"));
+    noteAction(report, N::Review, tr("阅读笔记 / 导出 ZIP"), QStringLiteral("book-open"));
+    auto *exportPanel = page->addPanel(tr("导出"));
+    noteAction(exportPanel, N::Markdown, tr("当前笔记 Markdown"), QStringLiteral("file-text"));
+    noteAction(exportPanel, N::BookMarkdown, tr("整书 Markdown"), QStringLiteral("download"));
+    noteAction(exportPanel, N::Json, tr("笔记数据 JSON"), QStringLiteral("download"));
+}
+
+void MainWindow::bindWorkspace(ReaderWorkspace *workspace)
+{
+    if (m_activeWorkspace == workspace)
+        return;
+    if (ReaderWorkspace *old = m_activeWorkspace) {
+        if (m_fullscreen)
+            toggleFullscreen();
+        old->leaveWorkspace();
+        for (auto *action : m_toolActions)
+            old->view()->removeAction(action);
+        for (auto *action : m_canvasShortcuts)
+            old->view()->removeAction(action);
+        for (auto *action : m_workspaceShortcuts)
+            old->removeAction(action);
+        for (auto *host : {m_colorsHost, m_styleHost}) {
+            QWidget *controls = host->currentWidget();
+            host->removeWidget(controls);
+            controls->setParent(old);
+            controls->hide();
+        }
+    }
+    for (const auto &field : m_pageFields)
+        field.edit->setModified(false);
+    for (auto *edit : m_zoomFields)
+        edit->setModified(false);
+    m_activeWorkspace = workspace;
+    if (!workspace)
+        return;
+    for (auto *action : m_toolActions)
+        workspace->view()->addAction(action);
+    for (auto *action : m_canvasShortcuts)
+        workspace->view()->addAction(action);
+    for (auto *action : m_workspaceShortcuts)
+        workspace->addAction(action);
+    workspace->reloadToolPreset();
+    m_colorsHost->addWidget(workspace->quickColorsWidget());
+    m_styleHost->addWidget(workspace->toolStyleWidget());
+}
+
+void MainWindow::updateRibbonState()
+{
+    auto *workspace = currentWorkspace();
+    auto *view = workspace ? workspace->view() : nullptr;
+    const bool libraryOpen = m_manager->isOpen();
+    const int scene = view ? Reading : (libraryOpen ? Library : File);
+    m_closeLibraryAction->setEnabled(libraryOpen);
+    if (m_ribbonScene != scene) {
+        auto *bar = ribbonBar();
+        auto *tabs = bar->ribbonTabBar();
+        const QSignalBlocker blocker(tabs);
+        for (int index = Reading; index <= Notes; ++index)
+            tabs->setTabEnabled(index, view != nullptr);
+        m_ribbonScene = scene;
+        // Tab enabling may change QTabBar's current index while its signals are blocked.
+        // Raise the corresponding category explicitly to synchronize its stack.
+        bar->setCurrentIndex(view ? m_lastReaderRibbon : scene);
+    }
+    for (auto it = m_libraryActions.cbegin(); it != m_libraryActions.cend(); ++it)
+        it.value()->setEnabled(!view && libraryOpen && m_libraryView->canRunCommand(LibraryView::Command(it.key())));
+    m_libraryActions.value(int(LibraryView::Command::Covers))->setChecked(m_libraryView->coverView());
+    m_libraryActions.value(int(LibraryView::Command::List))->setChecked(!m_libraryView->coverView());
+    for (auto *action : m_readerActions)
+        action->setEnabled(view != nullptr);
+    for (auto it = m_noteActions.cbegin(); it != m_noteActions.cend(); ++it) {
+        it.value()->setEnabled(workspace
+            && workspace->canRunNoteCommand(ReaderWorkspace::NoteCommand(it.key())));
+    }
+
+    if (view) {
+        if (auto *action = toolAction(view->tool()))
+            action->setChecked(true);
+        else {
+            const bool exclusive = m_toolGroup->isExclusive();
+            m_toolGroup->setExclusive(false);
+            if (auto *action = m_toolGroup->checkedAction())
+                action->setChecked(false);
+            m_toolGroup->setExclusive(exclusive);
+        }
+    }
+    const auto selectedTool = view ? view->tool() : Tool::Select;
+    const bool arrow = selectedTool == Tool::ArrowSingle || selectedTool == Tool::ArrowDouble;
+    auto *shownArrow = arrow ? toolAction(selectedTool) : m_lastArrowTool;
+    m_arrowTool->setChecked(arrow);
+    m_arrowTool->setText(shownArrow->text());
+    m_arrowTool->setToolTip(tr("%1（箭头菜单可切换）").arg(shownArrow->text()));
+    m_arrowTool->setIcon(shownArrow->icon());
+
+    m_back->setEnabled(workspace && workspace->canNavigateBack());
+    m_forward->setEnabled(workspace && workspace->canNavigateForward());
+    const int page = view ? view->currentPage() : 0;
+    const int last = view ? view->pageCount() - 1 : 0;
+    m_firstPage->setEnabled(view && page > 0);
+    const auto spread = view ? view->layout().spreadPages(page) : QVector<int>();
+    m_prevPage->setEnabled(view && (spread.isEmpty() ? page : spread.first()) > 0);
+    m_nextPage->setEnabled(view && (spread.isEmpty() ? page : spread.last()) < last);
+    m_lastPage->setEnabled(view && page < last);
+    const bool facing = view && view->layout().isFacing();
+    m_singlePage->setChecked(view && !facing);
+    m_facingPages->setChecked(facing);
+    m_continuous->setChecked(view && view->layout().isContinuous());
+    m_firstPageAlone->setEnabled(facing);
+    m_firstPageAlone->setChecked(view && view->firstPageAlone());
+    m_leftSidebar->setChecked(workspace && workspace->sidebarVisible(true));
+    m_rightSidebar->setChecked(workspace && workspace->sidebarVisible(false));
+    m_formatPanel->setEnabled(view && !view->selectedAnnotationId().isEmpty());
+    m_fitWidthAction->setChecked(view && view->zoomMode() == ZoomMode::FitWidth);
+    m_fitPageAction->setChecked(view && view->zoomMode() == ZoomMode::FitPage);
+    m_rotateAction->setToolTip(view ? tr("顺时针旋转 90° (Ctrl+R) · 当前 %1°").arg(view->rotation())
+                                    : tr("顺时针旋转 90° (Ctrl+R)"));
+}
+
+QLineEdit *MainWindow::addPageField(QWidget *parent)
+{
+    auto *edit = new QLineEdit(parent);
+    edit->setObjectName(QStringLiteral("ribbonPageEdit"));
+    edit->setAccessibleName(tr("页码"));
+    edit->setAlignment(Qt::AlignCenter);
+    edit->setFixedWidth(fontMetrics().horizontalAdvance(QStringLiteral("000000")) + 14);
+    edit->setMaxLength(7);
+    auto *total = new QLabel(parent);
+    m_pageFields.append({edit, total});
+    connect(edit, &QLineEdit::returnPressed, this, [this, edit] {
+        edit->setModified(false);
+        bool ok = false;
+        const int page = edit->text().trimmed().toInt(&ok);
+        if (auto *session = currentSession(); session && ok && page >= 1 && page <= session->view()->pageCount())
+            session->view()->goToPage(page - 1);
+        updateSessionStatus();
+    });
+    connect(edit, &QLineEdit::editingFinished, this, [this, edit] {
+        edit->setModified(false);
+        updateSessionStatus();
+    });
+    return edit;
+}
+
+QLineEdit *MainWindow::addZoomField(QWidget *parent)
+{
+    auto *edit = new QLineEdit(parent);
+    edit->setObjectName(QStringLiteral("readerZoomEdit"));
+    edit->setAccessibleName(tr("缩放比例"));
+    edit->setAlignment(Qt::AlignCenter);
+    edit->setFixedWidth(fontMetrics().horizontalAdvance(QStringLiteral("0000.0%")) + 14);
+    m_zoomFields.append(edit);
+    connect(edit, &QLineEdit::returnPressed, this, [this, edit] {
+        edit->setModified(false);
+        QString text = edit->text().trimmed();
+        if (text.endsWith(QLatin1Char('%')))
+            text.chop(1);
+        bool ok = false;
+        const double zoom = text.toDouble(&ok) / 100.0;
+        if (auto *session = currentSession(); session && ok && zoom >= MinZoom && zoom <= MaxZoom)
+            session->view()->setZoom(zoom);
+        updateSessionStatus();
+    });
+    connect(edit, &QLineEdit::editingFinished, this, [this, edit] {
+        edit->setModified(false);
+        updateSessionStatus();
+    });
+    return edit;
+}
+
+void MainWindow::buildStatusBar()
+{
+    auto *bar = statusBar();
+    bar->setObjectName(QStringLiteral("sharedReaderStatusBar"));
+    bar->setSizeGripEnabled(false);
+    auto *content = new QWidget(bar);
+    auto *row = new QHBoxLayout(content);
+    row->setContentsMargins(2, 0, 2, 0);
+    row->setSpacing(2);
+    for (auto *action : {m_leftSidebar, m_firstPage, m_prevPage})
+        row->addWidget(statusButton(content, action));
+    auto *page = addPageField(content);
+    page->setObjectName(QStringLiteral("readerPageEdit"));
+    row->addWidget(page);
+    row->addWidget(m_pageFields.last().total);
+    for (auto *action : {m_nextPage, m_lastPage})
+        row->addWidget(statusButton(content, action));
+
+    m_statusLabel = new QLabel(content);
+    m_statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    row->addWidget(m_statusLabel, 2);
+    m_feedbackLabel = new QLabel(content);
+    m_feedbackLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    row->addWidget(m_feedbackLabel, 3);
+    m_feedbackTimer = new QTimer(this);
+    m_feedbackTimer->setSingleShot(true);
+    m_feedbackTimer->setInterval(5000);
+    connect(m_feedbackTimer, &QTimer::timeout, this, [this] { setStatus({}); });
+
+    for (auto *action : {m_fitWidthAction, m_fitPageAction, m_zoomOutAction})
+        row->addWidget(statusButton(content, action));
+    m_zoomSlider = new QSlider(Qt::Horizontal, content);
+    m_zoomSlider->setObjectName(QStringLiteral("readerZoomSlider"));
+    m_zoomSlider->setRange(0, ZoomSliderSteps);
+    m_zoomSlider->setMaximumWidth(120);
+    m_zoomSlider->setAccessibleName(tr("缩放"));
+    row->addWidget(m_zoomSlider, 2);
+    const auto applyZoom = [this](int value) {
+        if (auto *session = currentSession())
+            session->view()->setZoom(sliderToZoom(value));
+    };
+    connect(m_zoomSlider, &QSlider::valueChanged, this, applyZoom);
+    connect(m_zoomSlider, &QSlider::sliderMoved, this, [this, applyZoom](int value) {
+        if (const auto *session = currentSession(); session && session->view()->zoomMode() != ZoomMode::Fixed)
+            applyZoom(value);
+    });
+    row->addWidget(statusButton(content, m_zoomInAction));
+    row->addWidget(addZoomField(content));
+    row->addWidget(statusButton(content, m_fullscreenAction));
+    row->addWidget(statusButton(content, m_rightSidebar));
+    bar->addPermanentWidget(content, 1);
+}
+
+void MainWindow::updateSessionStatus()
+{
+    const auto *session = currentSession();
+    const auto *view = session ? session->view() : nullptr;
+    for (const auto &field : m_pageFields) {
+        const QSignalBlocker blocker(field.edit);
+        field.edit->setEnabled(view);
+        if (!field.edit->hasFocus() || !field.edit->isModified()) {
+            const QString text = view ? QString::number(view->currentPage() + 1) : QString();
+            if (field.edit->text() != text)
+                field.edit->setText(text);
+        }
+        field.total->setText(view ? QStringLiteral("/ %1").arg(view->pageCount()) : QString());
+    }
+    for (auto *edit : m_zoomFields) {
+        const QSignalBlocker blocker(edit);
+        edit->setEnabled(view);
+        if (!edit->hasFocus() || !edit->isModified()) {
+            const QString text = view ? tr("%1%").arg(view->zoom() * 100, 0, 'f', 1) : QString();
+            if (edit->text() != text)
+                edit->setText(text);
+        }
+    }
+    const QSignalBlocker blocker(m_zoomSlider);
+    m_zoomSlider->setEnabled(view);
+    m_zoomSlider->setValue(view ? zoomToSlider(view->zoom()) : 0);
+    if (view)
+        m_statusLabel->setText(tr("%1 · %2").arg(PdfView::toolDisplayName(view->tool()),
+                                                session->isDirty() ? tr("未保存") : tr("已保存")));
+    else
+        m_statusLabel->setText(m_manager->isOpen() ? tr("书库") : tr("尚未打开书库"));
+    m_statusLabel->setToolTip(m_statusLabel->text());
+}
+
+void MainWindow::applyRibbonAppearance()
+{
+    const ThemeId theme = m_themes->currentTheme();
+    const auto base = theme == ThemeId::ModernDark ? SARibbonTheme::RibbonThemeDark
+                                                   : SARibbonTheme::RibbonThemeOffice2021Blue;
+    auto *bar = ribbonBar();
+    setRibbonTheme(base);
+    SA::applyRibbonTheme(this, bar, base);
+    const auto c = ThemeManager::colors(theme);
+    setStyleSheet(styleSheet() + QStringLiteral(R"(
+SARibbonBar, SARibbonTabBar { background: %1; color: %2; }
+SARibbonCategory, SARibbonPanel, SARibbonPanelLabel { background: %3; color: %2; }
+SARibbonPanelLabel { color: %4; }
+SARibbonTabBar::tab:!selected { background: %1; color: %4; }
+SARibbonTabBar::tab:hover:!selected { background: %5; color: %2; }
+SARibbonTabBar::tab:selected { background: %3; color: %2; border-bottom: 2px solid %6; }
+SARibbonTabBar::tab:disabled { color: %7; }
+SARibbonToolButton, SARibbonCategoryScrollButton { background: %3; color: %2; }
+SARibbonToolButton:disabled, SARibbonCategoryScrollButton:disabled { color: %7; }
+SARibbonToolButton:hover, SARibbonCategoryScrollButton:hover { background: %5; }
+SARibbonToolButton:checked { background: %5; border-bottom: 2px solid %6; }
+QWidget#ribbonToolStyle QComboBox, QWidget#ribbonToolStyle QSpinBox,
+QWidget#ribbonToolStyle QDoubleSpinBox, SARibbonPanel QLineEdit { padding: 0px 3px; }
+)").arg(c.window.name(), c.text.name(), c.panel.name(), c.muted.name(),
+         c.hover.name(), c.accent.name(), c.disabled.name()));
+    const int icon = m_settings->settings().iconSize;
+    for (auto *action : findChildren<QAction *>(QString(), Qt::FindDirectChildrenOnly)) {
+        const auto name = action->property("panoRibbonIcon").toString();
+        if (!name.isEmpty())
+            action->setIcon(IconManager::instance()->icon(name, icon));
+    }
+    if (m_arrowTool)
+        updateRibbonState();
+    bar->setPanelToolButtonIconSize(QSize(icon, icon), QSize(icon + 10, icon + 10));
+    const int height = fontMetrics().height();
+    bar->setTabBarHeight(qMax(30, height + 10));
+    bar->setPanelTitleHeight(qMax(20, height + 4));
+    for (const auto &field : m_pageFields)
+        field.edit->setFixedWidth(field.edit->fontMetrics().horizontalAdvance(QStringLiteral("000000")) + 14);
+    for (auto *edit : m_zoomFields)
+        edit->setFixedWidth(edit->fontMetrics().horizontalAdvance(QStringLiteral("0000.0%")) + 14);
+}
+
+} // namespace pano

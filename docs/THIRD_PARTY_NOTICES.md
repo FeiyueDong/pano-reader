@@ -48,8 +48,9 @@ Qt 6（Widgets、Gui、Core、Pdf、Svg）按 Qt 自身许可证使用；本项�
 
 ## SARibbon
 
-- 版本为 [v2.9.8](https://github.com/czyt1988/SARibbon/releases/tag/v2.9.8)。仅供可选的
-  `pano-ribbon-demo` 静态链接，构建配置见 [Ribbon Demo](../demo/ribbon/README.md)。
+- 版本为 [v2.9.8](https://github.com/czyt1988/SARibbon/releases/tag/v2.9.8)，提交
+  `26c8e0b22f904c23a0acbefb5b61f3358e1c47bb`。正式程序与可选
+  `pano-ribbon-demo` 静态链接同一版本。依赖准备见 [README](../README.md#构建)。
 - MIT 许可及 2020 czyt1988 版权声明原文见 [LICENSE-SARibbon](../demo/ribbon/LICENSE-SARibbon)。
   核对该标签的静态库构建清单及资源清单，随库编入的内容包括 SARibbon 控件、同仓库的
   SAColorWidgets 源码和内置主题及箭头、标题栏图形。上述目录与资源清单中未发现额外许可声明。

@@ -47,6 +47,7 @@ function pano_qt_prefix()
 end
 
 
+includes("src/buildcfg/saribbon.lua")
 includes("src/xmake.lua")
 
 if has_config("build_tests") then

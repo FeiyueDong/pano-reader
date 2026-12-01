@@ -1,5 +1,7 @@
 #include "app/ReaderWorkspace.h"
 
+#include <utility>
+
 #include <QAction>
 #include <functional>
 #include <QActionGroup>
@@ -57,13 +59,11 @@
 #include <QSplitter>
 #include <QTabWidget>
 #include <QTimer>
-#include <QToolBar>
 #include <QToolButton>
 #include <QTreeView>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
-#include <QWidgetAction>
 
 #include "annotation/AnnotationRenderer.h"
 #include "common/JsonUtils.h"
@@ -86,94 +86,6 @@
 namespace pano {
 
 namespace {
-
-QString toolIconName(PdfView::Tool tool)
-{
-    switch (tool) {
-    case PdfView::Tool::Select: return QStringLiteral("mouse-pointer-2");
-    case PdfView::Tool::Hand: return QStringLiteral("hand");
-    case PdfView::Tool::RegionSelect: return QStringLiteral("scan");
-    case PdfView::Tool::Highlight: return QStringLiteral("annotation-text-highlight");
-    case PdfView::Tool::Underline: return QStringLiteral("underline");
-    case PdfView::Tool::StrikeOut: return QStringLiteral("strikethrough");
-    case PdfView::Tool::Squiggly: return QStringLiteral("annotation-squiggly");
-    case PdfView::Tool::Line: return QStringLiteral("annotation-line");
-    case PdfView::Tool::ArrowSingle: return QStringLiteral("arrow-up-right");
-    case PdfView::Tool::ArrowDouble: return QStringLiteral("move-diagonal");
-    case PdfView::Tool::Polyline: return QStringLiteral("annotation-polyline");
-    case PdfView::Tool::Polygon: return QStringLiteral("pentagon");
-    case PdfView::Tool::Rectangle: return QStringLiteral("square");
-    case PdfView::Tool::Ellipse: return QStringLiteral("circle");
-    case PdfView::Tool::Pencil: return QStringLiteral("pencil");
-    case PdfView::Tool::Highlighter: return QStringLiteral("highlighter");
-    case PdfView::Tool::Eraser: return QStringLiteral("eraser");
-    case PdfView::Tool::Note: return QStringLiteral("sticky-note");
-    default: return QStringLiteral("mouse-pointer-2");
-    }
-}
-
-QString toolStableId(PdfView::Tool tool)
-{
-    switch (tool) {
-    case PdfView::Tool::Select: return QStringLiteral("select");
-    case PdfView::Tool::Hand: return QStringLiteral("hand");
-    case PdfView::Tool::RegionSelect: return QStringLiteral("region");
-    case PdfView::Tool::Highlight: return QStringLiteral("text_highlight");
-    case PdfView::Tool::Underline: return QStringLiteral("underline");
-    case PdfView::Tool::StrikeOut: return QStringLiteral("strikeout");
-    case PdfView::Tool::Squiggly: return QStringLiteral("squiggly");
-    case PdfView::Tool::Line: return QStringLiteral("line");
-    case PdfView::Tool::ArrowSingle: return QStringLiteral("arrow_single");
-    case PdfView::Tool::ArrowDouble: return QStringLiteral("arrow_double");
-    case PdfView::Tool::Polyline: return QStringLiteral("polyline");
-    case PdfView::Tool::Polygon: return QStringLiteral("polygon");
-    case PdfView::Tool::Rectangle: return QStringLiteral("rectangle");
-    case PdfView::Tool::Ellipse: return QStringLiteral("ellipse");
-    case PdfView::Tool::Pencil: return QStringLiteral("pencil");
-    case PdfView::Tool::Highlighter: return QStringLiteral("highlighter");
-    case PdfView::Tool::Eraser: return QStringLiteral("eraser");
-    case PdfView::Tool::Note: return QStringLiteral("note_point");
-    default: return QString();
-    }
-}
-
-QString toolGroupForTool(PdfView::Tool tool)
-{
-    switch (tool) {
-    case PdfView::Tool::Highlight:
-    case PdfView::Tool::Underline:
-    case PdfView::Tool::StrikeOut:
-    case PdfView::Tool::Squiggly:
-        return QStringLiteral("text");
-    case PdfView::Tool::Line:
-    case PdfView::Tool::ArrowSingle:
-    case PdfView::Tool::ArrowDouble:
-    case PdfView::Tool::Polyline:
-        return QStringLiteral("line");
-    case PdfView::Tool::Rectangle:
-    case PdfView::Tool::Ellipse:
-    case PdfView::Tool::Polygon:
-        return QStringLiteral("shape");
-    case PdfView::Tool::Pencil:
-    case PdfView::Tool::Highlighter:
-        return QStringLiteral("brush");
-    default:
-        return QString();
-    }
-}
-
-QString toolGroupLabel(const QString &group)
-{
-    if (group == QStringLiteral("text"))
-        return QObject::tr("文本标注");
-    if (group == QStringLiteral("line"))
-        return QObject::tr("线与箭头");
-    if (group == QStringLiteral("shape"))
-        return QObject::tr("形状");
-    if (group == QStringLiteral("brush"))
-        return QObject::tr("画笔");
-    return QString();
-}
 
 QPixmap quickColorPreview(PdfView::Tool tool, const QColor &color)
 {
@@ -313,31 +225,17 @@ ReaderWorkspace::ReaderWorkspace(DocumentSession *session, QWidget *parent)
     m_styleTimer = new QTimer(this);
     m_styleTimer->setSingleShot(true);
     m_styleTimer->setInterval(140);
-    connect(m_styleTimer, &QTimer::timeout, this, &ReaderWorkspace::applyStyleFromControls);
+    connect(m_styleTimer, &QTimer::timeout, this, &ReaderWorkspace::flushPendingStyle);
 
     m_presetTimer = new QTimer(this);
     m_presetTimer->setSingleShot(true);
     m_presetTimer->setInterval(350);
-    connect(m_presetTimer, &QTimer::timeout, this, [this] {
-        if (ToolPresets *presets = m_session ? m_session->toolPresets() : nullptr) {
-            QString error;
-            if (!presets->save(&error) && !error.isEmpty())
-                showStatus(error);
-        }
-    });
+    connect(m_presetTimer, &QTimer::timeout, this, &ReaderWorkspace::saveToolPresets);
 
     m_panelSaveTimer = new QTimer(this);
     m_panelSaveTimer->setSingleShot(true);
     m_panelSaveTimer->setInterval(450);
     connect(m_panelSaveTimer, &QTimer::timeout, this, &ReaderWorkspace::persistPanelState);
-
-    m_statusTimer = new QTimer(this);
-    m_statusTimer->setSingleShot(true);
-    m_statusTimer->setInterval(4000);
-    connect(m_statusTimer, &QTimer::timeout, this, [this] {
-        if (m_statusLabel)
-            m_statusLabel->clear();
-    });
 
     m_searchModel = new QPdfSearchModel(this);
     m_searchTimer = new QTimer(this);
@@ -347,12 +245,6 @@ ReaderWorkspace::ReaderWorkspace(DocumentSession *session, QWidget *parent)
 
     buildUi();
     buildFloatingToolBars();
-    if (ToolPresets *presets = m_session ? m_session->toolPresets() : nullptr) {
-        m_view->setEraserRadius(presets->eraserRadius());
-        if (m_eraserRadiusSpin)
-            m_eraserRadiusSpin->setValue(presets->eraserRadius());
-    }
-
     connect(m_searchModel, &QPdfSearchModel::countChanged, this, [this]() {
         if (m_searchCount && m_searchModel && m_searchEdit
             && !m_searchModel->searchString().isEmpty()
@@ -365,14 +257,9 @@ ReaderWorkspace::ReaderWorkspace(DocumentSession *session, QWidget *parent)
     });
 
     connect(m_view, &PdfView::pageChanged, this, &ReaderWorkspace::onPageChanged);
-    connect(m_view, &PdfView::zoomChanged, this, &ReaderWorkspace::onZoomChanged);
     connect(m_view, &PdfView::rotationChanged, this, &ReaderWorkspace::onRotationChanged);
     connect(m_view, &PdfView::navigated, this, &ReaderWorkspace::onNavigated);
     connect(m_view, &PdfView::aboutToNavigate, this, &ReaderWorkspace::onAboutToNavigate);
-    connect(m_view, &PdfView::layoutModeChanged, this,
-            &ReaderWorkspace::onLayoutModeChanged);
-    connect(m_view, &PdfView::firstPageAloneChanged, this,
-            &ReaderWorkspace::onFirstPageAloneChanged);
     connect(m_view, &PdfView::bookmarkRequested, this, &ReaderWorkspace::addBookmarkAt);
     if (m_session && m_session->bookmarks()) {
         connect(m_session->bookmarks(), &BookmarkStore::bookmarksChanged, this,
@@ -424,26 +311,8 @@ ReaderWorkspace::ReaderWorkspace(DocumentSession *session, QWidget *parent)
                 m_thumbRefreshTimer, [this] { m_thumbRefreshTimer->start(); });
     }
 
-    if (m_session) {
-        connect(m_session, &DocumentSession::dirtyChanged, this, [this](bool dirty) {
-            if (m_saveStateLabel)
-                m_saveStateLabel->setText(dirty ? tr("未保存") : tr("已保存"));
-        });
-        connect(m_session, &DocumentSession::saveFailed, this,
-                [this](const QString &message) {
-            if (m_saveStateLabel)
-                m_saveStateLabel->setText(tr("保存失败"));
-            showStatus(message);
-        });
-        connect(m_session, &DocumentSession::statusMessage, this, &ReaderWorkspace::showStatus);
-    }
-
-    applyToolPreset(PdfView::Tool::Select);
-    updatePanelVisibility();
+    reloadToolPreset();
     refreshAll();
-    if (m_saveStateLabel)
-        m_saveStateLabel->setText(m_session && m_session->isDirty() ? tr("未保存")
-                                                                   : tr("已保存"));
 }
 
 ReaderWorkspace::~ReaderWorkspace()
@@ -468,10 +337,8 @@ void ReaderWorkspace::buildUi()
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    m_primaryToolBar = buildPrimaryToolBar();
-    m_contextToolBar = buildContextToolBar();
-    root->addWidget(m_primaryToolBar);
-    root->addWidget(m_contextToolBar);
+    buildToolStyleWidget();
+    buildQuickColorsWidget();
 
     m_searchBar = buildSearchBar();
 
@@ -487,7 +354,9 @@ void ReaderWorkspace::buildUi()
     m_splitter->setChildrenCollapsible(true);
     if (m_session && m_session->settings()) {
         const AppSettings &settings = m_session->settings()->settings();
-        m_splitter->setSizes({settings.readerLeftWidth, 800, settings.readerRightWidth});
+        m_leftWidth = settings.readerLeftWidth;
+        m_rightWidth = settings.readerRightWidth;
+        m_splitter->setSizes({m_leftWidth, 800, m_rightWidth});
         if (m_leftDock)
             m_leftDock->setVisible(settings.readerLeftVisible);
         if (m_rightDock)
@@ -496,9 +365,6 @@ void ReaderWorkspace::buildUi()
         m_splitter->setSizes({250, 900, 340});
     }
     root->addWidget(m_splitter, 1);
-
-    m_bottomBar = buildBottomBar();
-    root->addWidget(m_bottomBar);
 
     m_exitFullscreenButton = new QToolButton(m_view);
     m_exitFullscreenButton->setObjectName(QStringLiteral("readerExitFullscreen"));
@@ -517,7 +383,15 @@ void ReaderWorkspace::buildUi()
             [this] { emit fullscreenRequested(); });
 
     connect(m_splitter, &QSplitter::splitterMoved, this, [this] {
-        m_panelSaveTimer->start();
+        if (!m_fullscreen) {
+            const auto sizes = m_splitter->sizes();
+            if (sidebarVisible(true))
+                m_leftWidth = sizes.at(0);
+            if (sidebarVisible(false))
+                m_rightWidth = sizes.at(2);
+            m_panelSaveTimer->start();
+            emit commandStateChanged();
+        }
     });
 }
 
@@ -895,334 +769,14 @@ void ReaderWorkspace::applyRegionFloatingAction(int action)
     }
 }
 
-QToolBar *ReaderWorkspace::buildPrimaryToolBar()
+void ReaderWorkspace::buildToolStyleWidget()
 {
-    auto *bar = new QToolBar(this);
-    bar->setObjectName(QStringLiteral("readerPrimaryToolBar"));
-    bar->setMovable(false);
-    bar->setFloatable(false);
-    const int configuredIcon = qApp->property("panoIconSize").toInt();
-    bar->setIconSize(QSize(configuredIcon > 0 ? configuredIcon : 20,
-                           configuredIcon > 0 ? configuredIcon : 20));
-    bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
-
-    m_saveAction = bar->addAction(IconManager::instance()->icon(QStringLiteral("save")),
-                                  tr("保存"));
-    m_saveAction->setToolTip(tr("保存 (Ctrl+S)"));
-    connect(m_saveAction, &QAction::triggered, this, &ReaderWorkspace::saveCurrent);
-
-    m_undoAction = m_view->undoStack()->createUndoAction(this, tr("撤销"));
-    m_undoAction->setIcon(IconManager::instance()->icon(QStringLiteral("undo-2")));
-    m_undoAction->setToolTip(tr("撤销 (Ctrl+Z)"));
-    m_redoAction = m_view->undoStack()->createRedoAction(this, tr("重做"));
-    m_redoAction->setIcon(IconManager::instance()->icon(QStringLiteral("redo-2")));
-    m_redoAction->setToolTip(tr("重做 (Ctrl+Shift+Z)"));
-    bar->addAction(m_undoAction);
-    bar->addAction(m_redoAction);
-    m_deleteAction = bar->addAction(IconManager::instance()->icon(QStringLiteral("trash-2")),
-                                    tr("删除"));
-    m_deleteAction->setToolTip(tr("删除选中对象 (Delete)"));
-    connect(m_deleteAction, &QAction::triggered, this, &ReaderWorkspace::deleteSelected);
-    bar->addSeparator();
-
-    // Reading navigation: history, previous/next page, page input and total.
-    m_backAction = new QAction(tr("导航后退"), this);
-    m_backAction->setIcon(IconManager::instance()->icon(QStringLiteral("chevron-right")));
-    m_backAction->setToolTip(tr("导航后退 (Alt+Left)"));
-    m_backAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Left));
-    m_backAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    addAction(m_backAction);
-    connect(m_backAction, &QAction::triggered, this, &ReaderWorkspace::navigateBack);
-    m_forwardAction = new QAction(tr("导航前进"), this);
-    m_forwardAction->setIcon(IconManager::instance()->icon(QStringLiteral("chevron-right")));
-    m_forwardAction->setToolTip(tr("导航前进 (Alt+Right)"));
-    m_forwardAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Right));
-    m_forwardAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    addAction(m_forwardAction);
-    connect(m_forwardAction, &QAction::triggered, this, &ReaderWorkspace::navigateForward);
-    // Mirror the chevron for Back so the two history buttons are unambiguous.
-    m_backAction->setIcon(QIcon(IconManager::instance()->icon(QStringLiteral("chevron-right"))
-                                    .pixmap(18, 18).transformed(QTransform::fromScale(-1, 1))));
-    bar->addAction(m_backAction);
-    bar->addAction(m_forwardAction);
-
-    m_prevPageButton = new QToolButton(bar);
-    m_prevPageButton->setText(QStringLiteral("‹"));
-    m_prevPageButton->setToolTip(tr("上一页 / 上一组 (PageUp)"));
-    m_prevPageButton->setAutoRaise(true);
-    connect(m_prevPageButton, &QToolButton::clicked, this, &ReaderWorkspace::goToPreviousPage);
-    bar->addWidget(m_prevPageButton);
-
-    m_pageSpin = new QLineEdit(bar);
-    m_pageSpin->setObjectName(QStringLiteral("readerPageEdit"));
-    m_pageValidator = new QIntValidator(1, 1, m_pageSpin);
-    m_pageSpin->setValidator(m_pageValidator);
-    m_pageSpin->setAlignment(Qt::AlignCenter);
-    m_pageSpin->setFixedWidth(54);
-    m_pageSpin->setToolTip(tr("输入页码后回车"));
-    connect(m_pageSpin, &QLineEdit::returnPressed, this, [this] {
-        bool ok = false;
-        const int page = m_pageSpin->text().toInt(&ok);
-        if (ok)
-            goToPageFromSpin(page);
-        else
-            onPageChanged(m_view ? m_view->currentPage() : 0);
-    });
-    bar->addWidget(m_pageSpin);
-    m_pageTotalLabel = new QLabel(QStringLiteral("/ 1"), bar);
-    m_pageTotalLabel->setMinimumWidth(34);
-    bar->addWidget(m_pageTotalLabel);
-
-    m_nextPageButton = new QToolButton(bar);
-    m_nextPageButton->setText(QStringLiteral("›"));
-    m_nextPageButton->setToolTip(tr("下一页 / 下一组 (PageDown)"));
-    m_nextPageButton->setAutoRaise(true);
-    connect(m_nextPageButton, &QToolButton::clicked, this, &ReaderWorkspace::goToNextPage);
-    bar->addWidget(m_nextPageButton);
-    bar->addSeparator();
-
-    // Zoom group.
-    auto *zoomOut = bar->addAction(IconManager::instance()->icon(QStringLiteral("zoom-out")),
-                                   tr("缩小"));
-    connect(zoomOut, &QAction::triggered, m_view, &PdfView::zoomOut);
-    m_zoomCombo = new QComboBox(bar);
-    m_zoomCombo->setEditable(true);
-    m_zoomCombo->setFixedWidth(84);
-    for (int percent : {25, 50, 75, 100, 125, 150, 200, 300, 400})
-        m_zoomCombo->addItem(QStringLiteral("%1%").arg(percent), percent);
-    connect(m_zoomCombo, &QComboBox::activated, this, &ReaderWorkspace::zoomEdited);
-    if (m_zoomCombo->lineEdit())
-        connect(m_zoomCombo->lineEdit(), &QLineEdit::editingFinished, this,
-                &ReaderWorkspace::zoomEdited);
-    bar->addWidget(m_zoomCombo);
-    auto *zoomIn = bar->addAction(IconManager::instance()->icon(QStringLiteral("zoom-in")),
-                                  tr("放大"));
-    connect(zoomIn, &QAction::triggered, m_view, &PdfView::zoomIn);
-    auto *fitWidth = bar->addAction(tr("适宽"), m_view, &PdfView::fitWidth);
-    fitWidth->setToolTip(tr("适合宽度"));
-    auto *fitPage = bar->addAction(tr("适页"), m_view, &PdfView::fitPage);
-    fitPage->setToolTip(tr("适合页面"));
-    bar->addSeparator();
-
-    // Layout: orthogonal single/double + continuous toggle.
-    auto *layoutGroup = new QActionGroup(this);
-    layoutGroup->setExclusive(true);
-    m_singlePageAction = bar->addAction(IconManager::instance()->icon(QStringLiteral("file-text")),
-                                        tr("单页"));
-    m_singlePageAction->setCheckable(true);
-    m_singlePageAction->setToolTip(tr("单页阅读"));
-    layoutGroup->addAction(m_singlePageAction);
-    m_doublePageAction = bar->addAction(IconManager::instance()->icon(QStringLiteral("book-open")),
-                                        tr("双页"));
-    m_doublePageAction->setCheckable(true);
-    m_doublePageAction->setToolTip(tr("双页/页对阅读"));
-    layoutGroup->addAction(m_doublePageAction);
-    connect(m_singlePageAction, &QAction::triggered, this, &ReaderWorkspace::onLayoutControlsChanged);
-    connect(m_doublePageAction, &QAction::triggered, this, &ReaderWorkspace::onLayoutControlsChanged);
-    m_continuousCheck = new QCheckBox(tr("连续"), bar);
-    m_continuousCheck->setToolTip(tr("连续滚动阅读"));
-    connect(m_continuousCheck, &QCheckBox::toggled, this, &ReaderWorkspace::onLayoutControlsChanged);
-    bar->addWidget(m_continuousCheck);
-    m_firstPageAloneCheck = new QCheckBox(tr("首页单独"), bar);
-    m_firstPageAloneCheck->setToolTip(tr("双页模式下首页单独显示"));
-    connect(m_firstPageAloneCheck, &QCheckBox::toggled, this,
-            &ReaderWorkspace::onFirstPageAloneChanged);
-    bar->addWidget(m_firstPageAloneCheck);
-    auto *rotateButton = new QToolButton(bar);
-    rotateButton->setObjectName(QStringLiteral("readerRotateButton"));
-    rotateButton->setIcon(IconManager::instance()->icon(QStringLiteral("rotate-cw")));
-    rotateButton->setToolTip(tr("顺时针旋转 90° (Ctrl+R)"));
-    rotateButton->setPopupMode(QToolButton::MenuButtonPopup);
-    auto *rotateMenu = new QMenu(rotateButton);
-    rotateMenu->setObjectName(QStringLiteral("readerRotateMenu"));
-    QAction *angleInfo = rotateMenu->addAction(tr("当前旋转：0°"));
-    angleInfo->setEnabled(false);
-    rotateMenu->addSeparator();
-    QAction *cw = rotateMenu->addAction(tr("顺时针旋转 90°"));
-    QAction *ccw = rotateMenu->addAction(tr("逆时针旋转 90°"));
-    QAction *half = rotateMenu->addAction(tr("旋转 180°"));
-    QAction *reset = rotateMenu->addAction(tr("恢复原始方向"));
-    connect(cw, &QAction::triggered, this, [this] { m_view->rotateBy(90); });
-    connect(ccw, &QAction::triggered, this, [this] { m_view->rotateBy(-90); });
-    connect(half, &QAction::triggered, this, [this] { m_view->rotateBy(180); });
-    connect(reset, &QAction::triggered, this, [this] { m_view->setRotation(0); });
-    rotateButton->setMenu(rotateMenu);
-    connect(rotateButton, &QToolButton::clicked, this, [this] { m_view->rotateBy(90); });
-    bar->addWidget(rotateButton);
-    bar->addSeparator();
-
-    auto *group = new QActionGroup(this);
-    group->setExclusive(true);
-    auto addTool = [&](PdfView::Tool tool, const QString &iconName, const QString &text) {
-        QAction *action = bar->addAction(IconManager::instance()->icon(iconName), text);
-        action->setCheckable(true);
-        action->setToolTip(text);
-        group->addAction(action);
-        m_toolActions.insert(action, tool);
-        connect(action, &QAction::triggered, this, [this, tool] {
-            if (m_syncingTool)
-                return;
-            m_view->setTool(tool);
-        });
-        return action;
-    };
-    auto addToolGroup = [&](const QString &groupId, PdfView::Tool defaultTool,
-                            const QVector<QPair<PdfView::Tool, QString>> &members) {
-        auto *button = new QToolButton(bar);
-        button->setObjectName(QStringLiteral("toolGroup_") + groupId);
-        button->setPopupMode(QToolButton::MenuButtonPopup);
-        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        button->setAutoRaise(true);
-        button->setCheckable(true);
-        button->setIcon(IconManager::instance()->icon(toolIconName(defaultTool)));
-        button->setToolTip(tr("%1（左键使用上次工具，箭头选择）").arg(toolGroupLabel(groupId)));
-        auto *menu = new QMenu(button);
-        menu->setToolTipsVisible(true);
-        for (const auto &member : members) {
-            QAction *action = menu->addAction(IconManager::instance()->icon(toolIconName(member.first)),
-                                              member.second);
-            action->setCheckable(true);
-            m_toolActions.insert(action, member.first);
-            connect(action, &QAction::triggered, this, [this, groupId, button, member] {
-                if (m_syncingTool)
-                    return;
-                m_toolGroupLast.insert(groupId, member.first);
-                QSettings settings;
-                settings.setValue(QStringLiteral("reader/toolGroup/") + groupId,
-                                  toolStableId(member.first));
-                button->setIcon(IconManager::instance()->icon(toolIconName(member.first)));
-                m_view->setTool(member.first);
-            });
-        }
-        button->setMenu(menu);
-        const QSettings settings;
-        const QString stored = settings.value(QStringLiteral("reader/toolGroup/") + groupId).toString();
-        PdfView::Tool last = defaultTool;
-        for (const auto &member : members) {
-            if (toolStableId(member.first) == stored)
-                last = member.first;
-        }
-        m_toolGroupLast.insert(groupId, last);
-        m_toolGroupButtons.insert(groupId, button);
-        button->setIcon(IconManager::instance()->icon(toolIconName(last)));
-        connect(button, &QToolButton::clicked, this, [this, groupId] {
-            if (m_syncingTool)
-                return;
-            m_view->setTool(m_toolGroupLast.value(groupId, PdfView::Tool::Select));
-        });
-        bar->addWidget(button);
-    };
-    addTool(PdfView::Tool::Select, QStringLiteral("mouse-pointer-2"), tr("选择/移动"));
-    addTool(PdfView::Tool::Hand, QStringLiteral("hand"), tr("抓手"));
-    addTool(PdfView::Tool::RegionSelect, QStringLiteral("scan"), tr("框选"));
-    bar->addSeparator();
-    addToolGroup(QStringLiteral("text"), PdfView::Tool::Highlight,
-                 {{PdfView::Tool::Highlight, tr("文本高亮")},
-                  {PdfView::Tool::Underline, tr("下划线")},
-                  {PdfView::Tool::StrikeOut, tr("删除线")},
-                  {PdfView::Tool::Squiggly, tr("波浪线")}});
-    addToolGroup(QStringLiteral("line"), PdfView::Tool::Line,
-                 {{PdfView::Tool::Line, tr("直线")},
-                  {PdfView::Tool::ArrowSingle, tr("单向箭头")},
-                  {PdfView::Tool::ArrowDouble, tr("双向箭头")},
-                  {PdfView::Tool::Polyline, tr("折线")}});
-    addToolGroup(QStringLiteral("shape"), PdfView::Tool::Rectangle,
-                 {{PdfView::Tool::Rectangle, tr("矩形")},
-                  {PdfView::Tool::Ellipse, tr("椭圆")},
-                  {PdfView::Tool::Polygon, tr("多边形")}});
-    addToolGroup(QStringLiteral("brush"), PdfView::Tool::Pencil,
-                 {{PdfView::Tool::Pencil, tr("铅笔")},
-                  {PdfView::Tool::Highlighter, tr("荧光笔")}});
-    addTool(PdfView::Tool::Eraser, QStringLiteral("eraser"), tr("对象橡皮"));
-    bar->addSeparator();
-    addTool(PdfView::Tool::Note, QStringLiteral("sticky-note"), tr("附着笔记"));
-    for (auto it = m_toolActions.constBegin(); it != m_toolActions.constEnd(); ++it) {
-        auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(it.key()));
-        if (!button)
-            continue;
-        button->setContextMenuPolicy(Qt::CustomContextMenu);
-        const PdfView::Tool tool = it.value();
-        connect(button, &QWidget::customContextMenuRequested, this,
-                [this, tool, button](const QPoint &pos) {
-                    openQuickColorMenu(tool, button->mapToGlobal(pos));
-                });
-    }
-
-    m_captureAction = bar->addAction(IconManager::instance()->icon(QStringLiteral("scan")),
-                                     tr("区域摘录"));
-    m_captureAction->setToolTip(tr("把当前页区域截图插入笔记"));
-    connect(m_captureAction, &QAction::triggered, this, &ReaderWorkspace::startRegionCapture);
-    bar->addSeparator();
-
-    m_searchAction = new QAction(tr("查找"), this);
-    m_searchAction->setIcon(IconManager::instance()->icon(QStringLiteral("search")));
-    m_searchAction->setShortcut(QKeySequence::Find);
-    m_searchAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    m_searchAction->setToolTip(tr("查找 (Ctrl+F)"));
-    addAction(m_searchAction);
-    connect(m_searchAction, &QAction::triggered, this, &ReaderWorkspace::openSearchPanel);
-    bar->addAction(m_searchAction);
-    m_bookmarkAction = new QAction(tr("添加书签"), this);
-    m_bookmarkAction->setIcon(IconManager::instance()->icon(QStringLiteral("bookmark")));
-    m_bookmarkAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_B));
-    m_bookmarkAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    m_bookmarkAction->setToolTip(tr("添加书签 (Ctrl+B)"));
-    addAction(m_bookmarkAction);
-    connect(m_bookmarkAction, &QAction::triggered, this, &ReaderWorkspace::addBookmarkHere);
-    bar->addAction(m_bookmarkAction);
-
-    m_leftToggle = new QToolButton(bar);
-    m_leftToggle->setIcon(IconManager::instance()->icon(QStringLiteral("panel-left-close")));
-    m_leftToggle->setCheckable(true);
-    m_leftToggle->setChecked(true);
-    m_leftToggle->setAutoRaise(true);
-    m_leftToggle->setToolTip(tr("显示/隐藏左侧栏"));
-    connect(m_leftToggle, &QToolButton::toggled, this, &ReaderWorkspace::updatePanelVisibility);
-    bar->addWidget(m_leftToggle);
-    m_rightToggle = new QToolButton(bar);
-    m_rightToggle->setIcon(IconManager::instance()->icon(QStringLiteral("panel-right-close")));
-    m_rightToggle->setCheckable(true);
-    m_rightToggle->setChecked(true);
-    m_rightToggle->setAutoRaise(true);
-    m_rightToggle->setToolTip(tr("显示/隐藏右侧栏"));
-    connect(m_rightToggle, &QToolButton::toggled, this, &ReaderWorkspace::updatePanelVisibility);
-    bar->addWidget(m_rightToggle);
-    m_fullscreenAction = new QAction(tr("全屏"), this);
-    m_fullscreenAction->setIcon(IconManager::instance()->icon(QStringLiteral("layout-grid")));
-    m_fullscreenAction->setToolTip(tr("全屏 (F11)"));
-    connect(m_fullscreenAction, &QAction::triggered, this, [this] { emit fullscreenRequested(); });
-    bar->addAction(m_fullscreenAction);
-
-    updateToolActions();
-    return bar;
-}
-
-QToolBar *ReaderWorkspace::buildContextToolBar()
-{
-    auto *bar = new QToolBar(this);
-    bar->setMovable(false);
-    bar->setFloatable(false);
-    bar->setIconSize(QSize(16, 16));
-
-    m_contextWidget = new QWidget(bar);
-    auto *layout = new QHBoxLayout(m_contextWidget);
-    layout->setContentsMargins(6, 2, 6, 2);
-    layout->setSpacing(8);
-
-    m_contextHint = new QLabel(tr("选择工具或对象后调整样式"), m_contextWidget);
-    m_contextHint->setObjectName(QStringLiteral("readerContextHint"));
-    layout->addWidget(m_contextHint);
-    m_contextFormatButton = new QToolButton(m_contextWidget);
-    m_contextFormatButton->setObjectName(QStringLiteral("readerContextFormatButton"));
-    m_contextFormatButton->setText(tr("设置格式"));
-    m_contextFormatButton->setIcon(IconManager::instance()->icon(QStringLiteral("settings")));
-    m_contextFormatButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    m_contextFormatButton->setVisible(false);
-    connect(m_contextFormatButton, &QToolButton::clicked, this, [this] {
-        if (m_rightTabs)
-            m_rightTabs->setCurrentIndex(2);
-    });
-    layout->addWidget(m_contextFormatButton);
+    m_contextWidget = new QWidget(this);
+    m_contextWidget->setObjectName(QStringLiteral("ribbonToolStyle"));
+    auto *layout = new QGridLayout(m_contextWidget);
+    layout->setContentsMargins(3, 0, 3, 0);
+    layout->setVerticalSpacing(1);
+    layout->setHorizontalSpacing(8);
 
     m_colorWidget = new QWidget(m_contextWidget);
     auto *colorLayout = new QHBoxLayout(m_colorWidget);
@@ -1234,7 +788,7 @@ QToolBar *ReaderWorkspace::buildContextToolBar()
     m_colorButton->setFlat(true);
     colorLayout->addWidget(m_colorButton);
     connect(m_colorButton, &QPushButton::clicked, this, &ReaderWorkspace::chooseStrokeColor);
-    layout->addWidget(m_colorWidget);
+    layout->addWidget(m_colorWidget, 0, 0);
 
     m_fillWidget = new QWidget(m_contextWidget);
     auto *fillLayout = new QHBoxLayout(m_fillWidget);
@@ -1248,7 +802,7 @@ QToolBar *ReaderWorkspace::buildContextToolBar()
     fillLayout->addWidget(m_fillButton);
     connect(m_fillButton, &QPushButton::clicked, this, &ReaderWorkspace::chooseFillColor);
     connect(m_fillCheck, &QCheckBox::toggled, this, [this] { scheduleStyleApply(); });
-    layout->addWidget(m_fillWidget);
+    layout->addWidget(m_fillWidget, 1, 1);
 
     m_widthWidget = new QWidget(m_contextWidget);
     auto *widthLayout = new QHBoxLayout(m_widthWidget);
@@ -1256,6 +810,7 @@ QToolBar *ReaderWorkspace::buildContextToolBar()
     widthLayout->setSpacing(4);
     widthLayout->addWidget(new QLabel(tr("线宽"), m_widthWidget));
     m_widthSpin = new QDoubleSpinBox(m_widthWidget);
+    m_widthSpin->setObjectName(QStringLiteral("ribbonToolWidth"));
     m_widthSpin->setRange(0.25, 200.0);
     m_widthSpin->setSingleStep(0.25);
     m_widthSpin->setDecimals(2);
@@ -1263,7 +818,7 @@ QToolBar *ReaderWorkspace::buildContextToolBar()
     m_widthSpin->setKeyboardTracking(true);
     widthLayout->addWidget(m_widthSpin);
     connect(m_widthSpin, &QDoubleSpinBox::valueChanged, this, [this] { scheduleStyleApply(); });
-    layout->addWidget(m_widthWidget);
+    layout->addWidget(m_widthWidget, 1, 0);
 
     m_lineStyleWidget = new QWidget(m_contextWidget);
     auto *lineStyleLayout = new QHBoxLayout(m_lineStyleWidget);
@@ -1282,7 +837,7 @@ QToolBar *ReaderWorkspace::buildContextToolBar()
     connect(m_strokeCheck, &QCheckBox::toggled, this, [this] { scheduleStyleApply(); });
     connect(m_lineStyleCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this] { scheduleStyleApply(); });
-    layout->addWidget(m_lineStyleWidget);
+    layout->addWidget(m_lineStyleWidget, 2, 0);
 
     m_opacityWidget = new QWidget(m_contextWidget);
     auto *opacityLayout = new QHBoxLayout(m_opacityWidget);
@@ -1302,7 +857,7 @@ QToolBar *ReaderWorkspace::buildContextToolBar()
     });
     connect(m_opacitySlider, &QSlider::sliderReleased, this,
             &ReaderWorkspace::flushPendingStyle);
-    layout->addWidget(m_opacityWidget);
+    layout->addWidget(m_opacityWidget, 0, 1);
 
     m_blendWidget = new QWidget(m_contextWidget);
     auto *blendLayout = new QHBoxLayout(m_blendWidget);
@@ -1315,7 +870,7 @@ QToolBar *ReaderWorkspace::buildContextToolBar()
     blendLayout->addWidget(m_blendCombo);
     connect(m_blendCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this] { scheduleStyleApply(); });
-    layout->addWidget(m_blendWidget);
+    layout->addWidget(m_blendWidget, 2, 1);
 
     m_eraserWidget = new QWidget(m_contextWidget);
     auto *eraserLayout = new QHBoxLayout(m_eraserWidget);
@@ -1334,85 +889,14 @@ QToolBar *ReaderWorkspace::buildContextToolBar()
                     m_session->settings()->save();
                 }
             });
-    layout->addWidget(m_eraserWidget);
-    m_eraserWidget->hide();
-    layout->addStretch(1);
-
-    bar->addWidget(m_contextWidget);
-    updateContextBarHeight();
-    return bar;
-}
-
-QWidget *ReaderWorkspace::buildBottomBar()
-{
-    auto *bar = new QWidget(this);
-    bar->setObjectName(QStringLiteral("readerStatusBar"));
-    auto *layout = new QHBoxLayout(bar);
-    layout->setContentsMargins(8, 2, 8, 2);
-    layout->setSpacing(12);
-
-    m_saveStateLabel = new QLabel(bar);
-    m_saveStateLabel->setObjectName(QStringLiteral("readerSaveState"));
-    layout->addWidget(m_saveStateLabel);
-    m_statusLabel = new QLabel(bar);
-    m_statusLabel->setObjectName(QStringLiteral("readerStatusMessage"));
-    m_statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    layout->addWidget(m_statusLabel, 1);
-    m_statusInfoLabel = new QLabel(bar);
-    m_statusInfoLabel->setObjectName(QStringLiteral("readerStatusInfo"));
-    m_statusInfoLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    layout->addWidget(m_statusInfoLabel);
-    return bar;
-}
-
-void ReaderWorkspace::goToPreviousPage()
-{
-    m_view->navigatePageStep(-1);
-}
-
-void ReaderWorkspace::goToNextPage()
-{
-    m_view->navigatePageStep(1);
-}
-
-void ReaderWorkspace::onLayoutControlsChanged()
-{
-    if (!m_view || m_syncingControls)
-        return;
-    const bool doublePage = m_doublePageAction && m_doublePageAction->isChecked();
-    const bool continuous = m_continuousCheck && m_continuousCheck->isChecked();
-    PageLayoutMode mode = PageLayoutMode::ContinuousSingle;
-    if (doublePage)
-        mode = continuous ? PageLayoutMode::ContinuousFacing : PageLayoutMode::FacingPages;
-    else
-        mode = continuous ? PageLayoutMode::ContinuousSingle : PageLayoutMode::SinglePage;
-    if (m_view->layoutMode() != mode)
-        m_view->setLayoutMode(mode);
-    updateLayoutControls();
-}
-
-void ReaderWorkspace::updateLayoutControls()
-{
-    if (!m_view)
-        return;
-    m_syncingControls = true;
-    const PageLayoutMode mode = m_view->layoutMode();
-    const bool facing = mode == PageLayoutMode::FacingPages
-                        || mode == PageLayoutMode::ContinuousFacing;
-    const bool continuous = mode == PageLayoutMode::ContinuousSingle
-                            || mode == PageLayoutMode::ContinuousFacing;
-    if (m_singlePageAction)
-        m_singlePageAction->setChecked(!facing);
-    if (m_doublePageAction)
-        m_doublePageAction->setChecked(facing);
-    if (m_continuousCheck)
-        m_continuousCheck->setChecked(continuous);
-    if (m_firstPageAloneCheck) {
-        m_firstPageAloneCheck->setVisible(facing);
-        m_firstPageAloneCheck->setEnabled(facing);
-        m_firstPageAloneCheck->setChecked(m_view->firstPageAlone());
+    layout->addWidget(m_eraserWidget, 0, 0);
+    for (QWidget *row : {m_colorWidget, m_widthWidget, m_lineStyleWidget, m_opacityWidget,
+                         m_fillWidget, m_blendWidget}) {
+        QSizePolicy policy = row->sizePolicy();
+        policy.setRetainSizeWhenHidden(true);
+        row->setSizePolicy(policy);
     }
-    m_syncingControls = false;
+    m_contextWidget->hide();
 }
 
 QWidget *ReaderWorkspace::buildLeftDock()
@@ -1576,7 +1060,7 @@ QWidget *ReaderWorkspace::buildAnnotationTab()
             m_view->revealAnnotation(annotation->id);
     });
     connect(noteButton, &QPushButton::clicked, this, &ReaderWorkspace::beginNoteEdit);
-    connect(deleteButton, &QPushButton::clicked, this, &ReaderWorkspace::deleteSelected);
+    connect(deleteButton, &QPushButton::clicked, m_view, &PdfView::deleteSelected);
     connect(linkMenu, &QMenu::aboutToShow, this, [this, linkExisting, unlinkAction] {
         const Annotation *annotation = currentAnnotation();
         const Note *linked = (annotation && m_session)
@@ -1640,91 +1124,6 @@ QWidget *ReaderWorkspace::buildNoteTab()
     layout->setContentsMargins(6, 6, 6, 6);
     layout->setSpacing(6);
 
-    auto *bar = new QHBoxLayout;
-    bar->setContentsMargins(0, 0, 0, 0);
-    auto makeButton = [&](const QString &icon, const QString &tooltip, const QString &text = QString()) {
-        auto *button = new QToolButton(page);
-        button->setIcon(IconManager::instance()->icon(icon, 18));
-        button->setToolTip(tooltip);
-        button->setAutoRaise(true);
-        if (!text.isEmpty())
-            button->setText(text);
-        bar->addWidget(button);
-        return button;
-    };
-    auto *newNoteButton = makeButton(QStringLiteral("file-plus"), tr("新建笔记"));
-    auto *newGroupButton = makeButton(QStringLiteral("folder-plus"), tr("新建分组"));
-    auto *renameButton = makeButton(QStringLiteral("pen-line"), tr("重命名"));
-    auto *moveButton = makeButton(QStringLiteral("folder-input"), tr("移动到…"));
-    auto *upButton = makeButton(QStringLiteral("chevron-right"), tr("上移"));
-    upButton->setText(QStringLiteral("↑"));
-    auto *downButton = makeButton(QStringLiteral("chevron-right"), tr("下移"));
-    downButton->setText(QStringLiteral("↓"));
-    auto *deleteButton = makeButton(QStringLiteral("trash-2"), tr("删除"));
-    auto *linkButton = makeButton(QStringLiteral("link"), tr("关联/解除关联所选标注"));
-    linkButton->setPopupMode(QToolButton::InstantPopup);
-    auto *linkMenu = new QMenu(linkButton);
-    QAction *linkToSelection = linkMenu->addAction(tr("关联到已有标注…"));
-    QAction *unlinkSelection = linkMenu->addAction(tr("解除关联"));
-    linkButton->setMenu(linkMenu);
-    auto *locateButton = makeButton(QStringLiteral("scan"), tr("定位关联页"));
-    auto *exportButton = new QToolButton(page);
-    exportButton->setIcon(IconManager::instance()->icon(QStringLiteral("download"), 18));
-    exportButton->setToolTip(tr("导出笔记"));
-    exportButton->setAutoRaise(true);
-    auto *exportMenu = new QMenu(exportButton);
-    exportMenu->addAction(tr("导出当前笔记为 Markdown…"), this, [this] {
-        const QString nodeId = selectedNoteNodeId();
-        const NoteTreeNode *node = m_session ? m_session->noteTree().findNode(nodeId) : nullptr;
-        if (!node || node->type != NoteNodeType::Note) {
-            showStatus(tr("请先选择一条笔记。"));
-            return;
-        }
-        const Note *note = m_session->note(node->noteId);
-        if (!note)
-            return;
-        const QString path = QFileDialog::getSaveFileName(
-            this, tr("导出 Markdown"), note->displayTitle() + QStringLiteral(".md"),
-            tr("Markdown (*.md)"));
-        if (path.isEmpty())
-            return;
-        QString error;
-        exportNoteMarkdown(note->id, path, &error);
-        if (!error.isEmpty())
-            showStatus(error);
-        else
-            showStatus(tr("已导出笔记：%1").arg(path));
-    });
-    exportMenu->addAction(tr("导出全部笔记为 Markdown 目录…"), this, [this] {
-        const QString dir = QFileDialog::getExistingDirectory(this, tr("导出全部笔记"));
-        if (dir.isEmpty())
-            return;
-        QString error;
-        exportBookMarkdown(dir, &error);
-        showStatus(error.isEmpty() ? tr("已导出全部笔记") : error);
-    });
-    exportMenu->addAction(tr("导出笔记数据为 JSON…"), this, [this] {
-        const QString path = QFileDialog::getSaveFileName(
-            this, tr("导出笔记数据"), QStringLiteral("notes.json"),
-            tr("JSON (*.json)"));
-        if (path.isEmpty())
-            return;
-        QString error;
-        exportBookJson(path, &error);
-        showStatus(error.isEmpty() ? tr("已导出笔记数据") : error);
-    });
-    exportButton->setMenu(exportMenu);
-    exportButton->setPopupMode(QToolButton::InstantPopup);
-    bar->addWidget(exportButton);
-    auto *reviewButton = new QToolButton(page);
-    reviewButton->setIcon(IconManager::instance()->icon(QStringLiteral("book-open"), 18));
-    reviewButton->setToolTip(tr("阅读笔记 / 笔记总览"));
-    reviewButton->setAutoRaise(true);
-    connect(reviewButton, &QToolButton::clicked, this, &ReaderWorkspace::openNoteReview);
-    bar->addWidget(reviewButton);
-    bar->addStretch(1);
-    layout->addLayout(bar);
-
     m_noteFilterEdit = new QLineEdit(page);
     m_noteFilterEdit->setPlaceholderText(tr("过滤笔记树…"));
     m_noteFilterEdit->setClearButtonEnabled(true);
@@ -1761,120 +1160,8 @@ QWidget *ReaderWorkspace::buildNoteTab()
     noteSplitter->setStretchFactor(1, 2);
     layout->addWidget(noteSplitter, 1);
 
-    connect(newNoteButton, &QToolButton::clicked, this, [this] {
-        createIndependentNote(selectedParentGroupId());
-    });
-    connect(newGroupButton, &QToolButton::clicked, this, [this] {
-        createGroupUnder(selectedParentGroupId());
-    });
-    connect(renameButton, &QToolButton::clicked, this,
-            &ReaderWorkspace::renameSelectedNoteNode);
-    connect(moveButton, &QToolButton::clicked, this,
-            &ReaderWorkspace::moveSelectedNoteNode);
-    connect(upButton, &QToolButton::clicked, this, [this] {
-        const QString nodeId = selectedNoteNodeId();
-        if (nodeId.isEmpty() || !m_session)
-            return;
-        QString error;
-        if (!m_session->moveTreeNodeUp(nodeId, &error))
-            showStatus(error);
-        refreshNoteTree();
-    });
-    connect(downButton, &QToolButton::clicked, this, [this] {
-        const QString nodeId = selectedNoteNodeId();
-        if (nodeId.isEmpty() || !m_session)
-            return;
-        QString error;
-        if (!m_session->moveTreeNodeDown(nodeId, &error))
-            showStatus(error);
-        refreshNoteTree();
-    });
-    connect(deleteButton, &QToolButton::clicked, this,
-            &ReaderWorkspace::deleteSelectedNoteNode);
-    connect(linkMenu, &QMenu::aboutToShow, this, [this, linkToSelection, unlinkSelection] {
-        const QString nodeId = selectedNoteNodeId();
-        const NoteTreeNode *node = m_session ? m_session->noteTree().findNode(nodeId) : nullptr;
-        const Note *note = (node && node->type == NoteNodeType::Note)
-            ? m_session->note(node->noteId) : nullptr;
-        linkToSelection->setEnabled(note && note->annotationId.isEmpty());
-        unlinkSelection->setEnabled(note && !note->annotationId.isEmpty());
-    });
-    connect(linkToSelection, &QAction::triggered, this, [this] {
-        if (!m_session)
-            return;
-        const QString nodeId = selectedNoteNodeId();
-        const NoteTreeNode *node = m_session->noteTree().findNode(nodeId);
-        const Note *note = (node && node->type == NoteNodeType::Note)
-            ? m_session->note(node->noteId) : nullptr;
-        if (!note) {
-            showStatus(tr("请先选择一条笔记。"));
-            return;
-        }
-        QStringList labels;
-        QStringList ids;
-        for (const Annotation &annotation : m_session->view()->annotations()->annotations()) {
-            if (m_session->hasLinkedNote(annotation.id))
-                continue;
-            const QString excerpt = annotation.text.simplified().left(28);
-            labels << QStringLiteral("%1 · 第%2页%3")
-                          .arg(annotationTypeDisplayName(annotation.type))
-                          .arg(annotation.pageIndex + 1)
-                          .arg(excerpt.isEmpty() ? QString() : QStringLiteral(" · %1").arg(excerpt));
-            ids << annotation.id;
-        }
-        if (ids.isEmpty()) {
-            showStatus(tr("没有可关联的未关联标注。"));
-            return;
-        }
-        bool ok = false;
-        const QString choice = QInputDialog::getItem(this, tr("关联到已有标注"), tr("标注"),
-                                                     labels, 0, false, &ok);
-        if (!ok)
-            return;
-        const int index = labels.indexOf(choice);
-        if (index < 0 || index >= ids.size())
-            return;
-        QString error;
-        if (!m_session->linkNoteToAnnotation(note->id, ids.at(index), &error))
-            showStatus(error);
-        refreshReadingData();
-    });
-    connect(unlinkSelection, &QAction::triggered, this, [this] {
-        if (!m_session)
-            return;
-        const QString nodeId = selectedNoteNodeId();
-        const NoteTreeNode *node = m_session->noteTree().findNode(nodeId);
-        const Note *note = (node && node->type == NoteNodeType::Note)
-            ? m_session->note(node->noteId) : nullptr;
-        if (!note || note->annotationId.isEmpty())
-            return;
-        const Annotation *linked = m_session->view()->annotations()->find(note->annotationId);
-        QString error;
-        if (linked && linked->type == AnnotationType::NotePoint) {
-            if (!m_session->deleteAnnotationKeepingNote(linked->id, &error)) {
-                showStatus(error);
-            } else {
-                m_view->selectAnnotation(QString());
-            }
-        } else if (!m_session->unlinkNote(note->id, &error)) {
-            showStatus(error);
-        }
-        refreshReadingData();
-    });
-    connect(locateButton, &QToolButton::clicked, this, [this] {
-        const QString nodeId = selectedNoteNodeId();
-        if (!m_session || nodeId.isEmpty())
-            return;
-        const NoteTreeNode *node = m_session->noteTree().findNode(nodeId);
-        if (!node || node->type != NoteNodeType::Note)
-            return;
-        const Note *note = m_session->note(node->noteId);
-        if (!note || note->annotationId.isEmpty())
-            return;
-        m_view->revealAnnotation(note->annotationId);
-    });
-    connect(m_noteTreeWidget, &QTreeWidget::itemClicked, this,
-            [this](QTreeWidgetItem *, int) { updateNotePreview(); });
+    connect(m_noteTreeWidget, &QTreeWidget::currentItemChanged, this,
+            &ReaderWorkspace::updateNotePreview);
     connect(m_noteTreeWidget, &QTreeWidget::itemDoubleClicked, this,
             [this](QTreeWidgetItem *item, int) {
                 if (!item)
@@ -2043,8 +1330,12 @@ QWidget *ReaderWorkspace::buildDetailPane()
 
 void ReaderWorkspace::reloadToolPreset()
 {
+    flushPendingStyle();
     m_view->refreshToolPreset();
-    updateStylePanel();
+    applyToolPreset(m_view->tool());
+    if (auto *presets = m_session->toolPresets())
+        m_view->setEraserRadius(presets->eraserRadius());
+    syncToolControls();
 }
 
 void ReaderWorkspace::refreshAll()
@@ -2067,13 +1358,9 @@ void ReaderWorkspace::refreshAll()
         m_historyIndex = 0;
     }
     updateHistoryActions();
-    updateLayoutControls();
-    updateBottomStatus();
     updateDetailPanel();
     refreshNoteTree();
     updateNotePreview();
-    updateContextToolBar();
-    updatePanelVisibility();
 }
 
 void ReaderWorkspace::refreshOutline()
@@ -2394,8 +1681,6 @@ void ReaderWorkspace::onAnnotationsChanged()
     refreshAnnotationList();
     updateDetailPanel();
     updateNotePreview();
-    updateContextToolBar();
-    updateBottomStatus();
 }
 
 void ReaderWorkspace::onSelectionChanged(const QString &annotationId)
@@ -2407,7 +1692,6 @@ void ReaderWorkspace::onSelectionChanged(const QString &annotationId)
     refreshAnnotationList();
     updateDetailPanel();
     updateNotePreview();
-    updateContextToolBar();
     // Selection is deliberately not navigation.  The annotation list, outline,
     // thumbnails and explicit "reveal" actions call revealAnnotation().
 }
@@ -3036,6 +2320,7 @@ void ReaderWorkspace::applyNoteFilter()
 
 void ReaderWorkspace::updateNotePreview()
 {
+    emit commandStateChanged();
     if (!m_notePreview || !m_noteInfoLabel || !m_session)
         return;
     const Note *note = nullptr;
@@ -3203,6 +2488,9 @@ void ReaderWorkspace::onNotePointRequested(int pageIndex, const QPointF &pagePoi
 
 bool ReaderWorkspace::prepareToClose()
 {
+    flushPendingStyle();
+    if (m_presetTimer->isActive())
+        saveToolPresets();
     if (!m_noteDialog || !m_noteDialog->isVisible() || !m_noteDialog->hasUnsavedChanges())
         return true;
     QString error;
@@ -3356,39 +2644,231 @@ void ReaderWorkspace::deleteSelectedNoteNode()
     refreshReadingData();
 }
 
+void ReaderWorkspace::exportSelectedMarkdown()
+{
+    const QString nodeId = selectedNoteNodeId();
+    const NoteTreeNode *node = m_session ? m_session->noteTree().findNode(nodeId) : nullptr;
+    if (!node || node->type != NoteNodeType::Note) {
+        showStatus(tr("请先选择一条笔记。"));
+        return;
+    }
+    const Note *note = m_session->note(node->noteId);
+    if (!note)
+        return;
+    const QString noteId = note->id;
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("导出 Markdown"), note->displayTitle() + QStringLiteral(".md"),
+        tr("Markdown (*.md)"));
+    if (path.isEmpty())
+        return;
+    QString error;
+    exportNoteMarkdown(noteId, path, &error);
+    if (!error.isEmpty())
+        showStatus(error);
+    else
+        showStatus(tr("已导出笔记：%1").arg(path));
+}
+
+void ReaderWorkspace::chooseBookMarkdown()
+{
+    const QString dir = QFileDialog::getExistingDirectory(this, tr("导出全部笔记"));
+    if (dir.isEmpty())
+        return;
+    QString error;
+    exportBookMarkdown(dir, &error);
+    showStatus(error.isEmpty() ? tr("已导出全部笔记") : error);
+}
+
+void ReaderWorkspace::chooseBookJson()
+{
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("导出笔记数据"), QStringLiteral("notes.json"),
+        tr("JSON (*.json)"));
+    if (path.isEmpty())
+        return;
+    QString error;
+    exportBookJson(path, &error);
+    showStatus(error.isEmpty() ? tr("已导出笔记数据") : error);
+}
+
+void ReaderWorkspace::linkSelectedNote()
+{
+    if (!m_session)
+        return;
+    const QString nodeId = selectedNoteNodeId();
+    const NoteTreeNode *node = m_session->noteTree().findNode(nodeId);
+    const Note *note = (node && node->type == NoteNodeType::Note)
+        ? m_session->note(node->noteId) : nullptr;
+    if (!note) {
+        showStatus(tr("请先选择一条笔记。"));
+        return;
+    }
+    QStringList labels;
+    QStringList ids;
+    for (const Annotation &annotation : m_session->view()->annotations()->annotations()) {
+        if (m_session->hasLinkedNote(annotation.id))
+            continue;
+        const QString excerpt = annotation.text.simplified().left(28);
+        labels << tr("%1. %2 · 第 %3 页%4")
+                      .arg(ids.size() + 1)
+                      .arg(annotationTypeDisplayName(annotation.type))
+                      .arg(annotation.pageIndex + 1)
+                      .arg(excerpt.isEmpty() ? QString() : QStringLiteral(" · %1").arg(excerpt));
+        ids << annotation.id;
+    }
+    if (ids.isEmpty()) {
+        showStatus(tr("没有可关联的未关联标注。"));
+        return;
+    }
+    const QString noteId = note->id;
+    bool ok = false;
+    const QString choice = QInputDialog::getItem(this, tr("关联到已有标注"), tr("标注"),
+                                                 labels, 0, false, &ok);
+    if (!ok)
+        return;
+    const int index = labels.indexOf(choice);
+    if (index < 0 || index >= ids.size())
+        return;
+    QString error;
+    if (!m_session->linkNoteToAnnotation(noteId, ids.at(index), &error))
+        showStatus(error);
+    refreshReadingData();
+}
+
+void ReaderWorkspace::unlinkSelectedNote()
+{
+    if (!m_session)
+        return;
+    const QString nodeId = selectedNoteNodeId();
+    const NoteTreeNode *node = m_session->noteTree().findNode(nodeId);
+    const Note *note = (node && node->type == NoteNodeType::Note)
+        ? m_session->note(node->noteId) : nullptr;
+    if (!note || note->annotationId.isEmpty())
+        return;
+    const Annotation *linked = m_session->view()->annotations()->find(note->annotationId);
+    QString error;
+    if (linked && linked->type == AnnotationType::NotePoint) {
+        if (!m_session->deleteAnnotationKeepingNote(linked->id, &error)) {
+            showStatus(error);
+        } else {
+            m_view->selectAnnotation(QString());
+        }
+    } else if (!m_session->unlinkNote(note->id, &error)) {
+        showStatus(error);
+    }
+    refreshReadingData();
+}
+
+void ReaderWorkspace::locateSelectedNote()
+{
+    const QString nodeId = selectedNoteNodeId();
+    if (!m_session || nodeId.isEmpty())
+        return;
+    const NoteTreeNode *node = m_session->noteTree().findNode(nodeId);
+    if (!node || node->type != NoteNodeType::Note)
+        return;
+    const Note *note = m_session->note(node->noteId);
+    if (!note || note->annotationId.isEmpty())
+        return;
+    m_view->revealAnnotation(note->annotationId);
+}
+
+bool ReaderWorkspace::canRunNoteCommand(NoteCommand command) const
+{
+    const auto *node = m_session->noteTree().findNode(selectedNoteNodeId());
+    const auto *note = node && node->type == NoteNodeType::Note ? m_session->note(node->noteId) : nullptr;
+    using N = NoteCommand;
+    switch (command) {
+    case N::NewNote: case N::NewGroup: case N::Review: case N::BookMarkdown: case N::Json:
+        return true;
+    case N::Rename: case N::Move: case N::Delete:
+        return node != nullptr;
+    case N::Up: case N::Down: {
+        if (!node)
+            return false;
+        const auto siblings = m_session->noteTree().childIds(node->parentId);
+        const qsizetype index = siblings.indexOf(node->id);
+        return index >= 0 && (command == N::Up ? index > 0 : index + 1 < siblings.size());
+    }
+    case N::Edit: case N::Markdown:
+        return note != nullptr;
+    case N::Link:
+        if (!note || !note->annotationId.isEmpty())
+            return false;
+        for (const auto &annotation : m_view->annotations()->annotations()) {
+            if (!m_session->hasLinkedNote(annotation.id))
+                return true;
+        }
+        return false;
+    case N::Unlink:
+        return note && !note->annotationId.isEmpty();
+    case N::Locate:
+        return note && m_view->annotations()->find(note->annotationId);
+    }
+    return false;
+}
+
+void ReaderWorkspace::runNoteCommand(NoteCommand command)
+{
+    if (!canRunNoteCommand(command))
+        return;
+    using N = NoteCommand;
+    const QString nodeId = selectedNoteNodeId();
+    switch (command) {
+    case N::NewNote: createIndependentNote(selectedParentGroupId()); break;
+    case N::NewGroup:
+        setSidebarVisible(false, true);
+        m_rightTabs->setCurrentIndex(1);
+        createGroupUnder(selectedParentGroupId());
+        break;
+    case N::Edit: openNoteEditor(m_session->noteTree().findNode(nodeId)->noteId); break;
+    case N::Rename: renameSelectedNoteNode(); break;
+    case N::Move: moveSelectedNoteNode(); break;
+    case N::Delete: deleteSelectedNoteNode(); break;
+    case N::Up: case N::Down: {
+        QString error;
+        const bool moved = command == N::Up ? m_session->moveTreeNodeUp(nodeId, &error)
+                                            : m_session->moveTreeNodeDown(nodeId, &error);
+        if (!moved)
+            showStatus(error);
+        refreshNoteTree();
+        break;
+    }
+    case N::Link: linkSelectedNote(); break;
+    case N::Unlink: unlinkSelectedNote(); break;
+    case N::Locate: locateSelectedNote(); break;
+    case N::Review: openNoteReview(); break;
+    case N::Markdown: exportSelectedMarkdown(); break;
+    case N::BookMarkdown: chooseBookMarkdown(); break;
+    case N::Json: chooseBookJson(); break;
+    }
+}
+
 void ReaderWorkspace::showNoteContextMenu(const QPoint &pos)
 {
-    QTreeWidgetItem *item = m_noteTreeWidget ? m_noteTreeWidget->itemAt(pos) : nullptr;
-    if (item)
-        m_noteTreeWidget->setCurrentItem(item);
+    m_noteTreeWidget->setCurrentItem(m_noteTreeWidget->itemAt(pos));
     QMenu menu(this);
-    QAction *review = menu.addAction(tr("阅读笔记 / 笔记总览"));
+    const auto add = [this, &menu](const QString &text, NoteCommand command) {
+        QAction *action = menu.addAction(text, this, [this, command] { runNoteCommand(command); });
+        action->setEnabled(canRunNoteCommand(command));
+    };
+    using N = NoteCommand;
+    add(tr("阅读笔记 / 笔记总览"), N::Review);
     menu.addSeparator();
-    QAction *newNote = menu.addAction(tr("新建笔记"));
-    QAction *newGroup = menu.addAction(tr("新建分组"));
+    add(tr("新建笔记"), N::NewNote);
+    add(tr("新建分组"), N::NewGroup);
     menu.addSeparator();
-    QAction *rename = menu.addAction(tr("重命名"));
-    QAction *move = menu.addAction(tr("移动到…"));
-    QAction *remove = menu.addAction(tr("删除"));
-    const QString contextId = item ? item->data(0, Qt::UserRole).toString() : QString();
-    if (!item || contextId.isEmpty() || contextId == QStringLiteral("__book_root__")) {
-        rename->setEnabled(false);
-        move->setEnabled(false);
-        remove->setEnabled(false);
-    }
-    QAction *chosen = menu.exec(m_noteTreeWidget->viewport()->mapToGlobal(pos));
-    if (chosen == review)
-        openNoteReview();
-    else if (chosen == newNote)
-        createIndependentNote(selectedParentGroupId());
-    else if (chosen == newGroup)
-        createGroupUnder(selectedParentGroupId());
-    else if (chosen == rename)
-        renameSelectedNoteNode();
-    else if (chosen == move)
-        moveSelectedNoteNode();
-    else if (chosen == remove)
-        deleteSelectedNoteNode();
+    add(tr("编辑"), N::Edit);
+    add(tr("重命名"), N::Rename);
+    add(tr("移动到…"), N::Move);
+    add(tr("上移"), N::Up);
+    add(tr("下移"), N::Down);
+    add(tr("删除"), N::Delete);
+    menu.addSeparator();
+    add(tr("关联到已有标注"), N::Link);
+    add(tr("解除关联"), N::Unlink);
+    add(tr("定位原文"), N::Locate);
+    menu.exec(m_noteTreeWidget->viewport()->mapToGlobal(pos));
 }
 
 bool ReaderWorkspace::isEditingNote() const
@@ -3449,140 +2929,121 @@ void ReaderWorkspace::refreshReadingData()
     refreshNoteTree();
     updateNotePreview();
     updateDetailPanel();
-    updateContextToolBar();
-    updateBottomStatus();
 }
 
 void ReaderWorkspace::onToolChanged(PdfView::Tool tool)
 {
-    updateFloatingToolBars();
     flushPendingStyle();
-    updateToolActions();
-    if (tool != PdfView::Tool::Select && m_view && !m_view->selectedAnnotationId().isEmpty())
+    updateFloatingToolBars();
+    if (tool != PdfView::Tool::Select && !m_view->selectedAnnotationId().isEmpty())
         m_view->selectAnnotation(QString());
-    if (tool == PdfView::Tool::Select) {
-        updateContextToolBar();
-        return;
-    }
-    applyToolPreset(tool);
-    updateContextToolBar();
-    showStatus(PdfView::toolDisplayName(tool));
+    reloadToolPreset();
+    emit commandStateChanged();
 }
 
-void ReaderWorkspace::updateToolActions()
+void ReaderWorkspace::buildQuickColorsWidget()
 {
-    if (!m_view)
-        return;
-    m_syncingTool = true;
-    const PdfView::Tool current = m_view->tool();
-    for (auto it = m_toolActions.constBegin(); it != m_toolActions.constEnd(); ++it)
-        it.key()->setChecked(it.value() == current);
-    const QString activeGroup = toolGroupForTool(current);
-    for (auto it = m_toolGroupButtons.constBegin(); it != m_toolGroupButtons.constEnd(); ++it) {
-        const bool active = (it.key() == activeGroup);
-        QToolButton *button = it.value();
-        button->setChecked(active);
-        const PdfView::Tool shown = active ? current : m_toolGroupLast.value(it.key(), PdfView::Tool::Select);
-        button->setIcon(IconManager::instance()->icon(toolIconName(shown)));
-    }
-    m_syncingTool = false;
-}
-
-void ReaderWorkspace::openQuickColorMenu(PdfView::Tool tool, const QPoint &globalPos)
-{
-    if (!m_session || !m_session->toolPresets())
-        return;
-    const QString id = presetIdFor(tool);
-    if (id.isEmpty() || !ToolPresets::hasColor(id))
-        return;
-    ToolPresets *presets = m_session->toolPresets();
-    QMenu menu(this);
-    menu.setToolTipsVisible(true);
-
-    auto *panel = new QWidget(&menu);
-    auto *grid = new QGridLayout(panel);
-    grid->setContentsMargins(6, 6, 6, 4);
-    grid->setSpacing(5);
-    const QStringList colors = presets->quickColors(id);
-    QColor current = presets->style(id).strokeColor;
-    for (int i = 0; i < colors.size() && i < 7; ++i) {
-        const QColor color(colors.at(i));
-        auto *button = new QToolButton(panel);
-        button->setObjectName(QStringLiteral("quickColorButton%1").arg(i + 1));
-        button->setIcon(QIcon(quickColorPreview(tool, color)));
-        button->setIconSize(QSize(48, 30));
+    m_quickColorsWidget = new QWidget(this);
+    m_quickColorsWidget->setObjectName(QStringLiteral("ribbonQuickColors"));
+    auto *grid = new QGridLayout(m_quickColorsWidget);
+    grid->setContentsMargins(3, 0, 3, 0);
+    grid->setSpacing(1);
+    for (int slot = 0; slot < 7; ++slot) {
+        auto *button = new QToolButton(m_quickColorsWidget);
+        button->setObjectName(QStringLiteral("quickColorButton%1").arg(slot + 1));
+        button->setIconSize(QSize(33, 21));
         button->setAutoRaise(true);
         button->setCheckable(true);
-        button->setChecked(color == current);
-        button->setToolTip(tr("槽 %1 · %2").arg(i + 1).arg(color.name(QColor::HexArgb)));
-        connect(button, &QToolButton::clicked, this, [this, tool, id, color, &menu] {
-            ToolPresets *store = m_session ? m_session->toolPresets() : nullptr;
-            if (!store)
+        grid->addWidget(button, slot / 4, slot % 4);
+        m_quickColorButtons.append(button);
+        connect(button, &QToolButton::clicked, this, [this, slot] {
+            flushPendingStyle();
+            auto *presets = m_session->toolPresets();
+            const QString id = presetIdFor(m_view->tool());
+            if (!presets || id.isEmpty() || !ToolPresets::hasColor(id))
                 return;
-            AnnotationStyle style = store->style(id);
-            style.strokeColor = color;
-            store->setStyle(id, style);
-            QString error;
-            if (!store->save(&error) && !error.isEmpty())
-                showStatus(error);
-            m_view->setTool(tool);
-            m_view->setDefaultStyle(style);
-            updateStylePanel();
-            updateContextToolBar();
-            menu.close();
+            AnnotationStyle style = presets->style(id);
+            style.strokeColor = QColor(presets->quickColors(id).value(slot));
+            presets->setStyle(id, style);
+            schedulePresetSave();
+            reloadToolPreset();
         });
-        grid->addWidget(button, i / 4, i % 4);
     }
-    auto *widgetAction = new QWidgetAction(&menu);
-    widgetAction->setDefaultWidget(panel);
-    menu.addAction(widgetAction);
-    menu.addSeparator();
-    QAction *edit = menu.addAction(tr("编辑快捷颜色…"));
-    connect(edit, &QAction::triggered, this, [this, tool, id] {
-        ToolPresets *store = m_session ? m_session->toolPresets() : nullptr;
-        if (!store)
-            return;
-        const QStringList colors = store->quickColors(id);
-        if (colors.isEmpty())
-            return;
-        QDialog dialog(this);
-        dialog.setWindowTitle(tr("编辑快捷颜色"));
-        auto *layout = new QVBoxLayout(&dialog);
-        auto *hint = new QLabel(tr("按槽位编辑；选择槽位后挑选颜色。允许不同槽位使用相同颜色。"),
-                                &dialog);
-        hint->setWordWrap(true);
-        layout->addWidget(hint);
-        auto *grid = new QGridLayout;
-        for (int i = 0; i < colors.size() && i < 7; ++i) {
-            auto *button = new QToolButton(&dialog);
-            button->setIcon(QIcon(quickColorPreview(tool, QColor(colors.at(i)))));
-            button->setIconSize(QSize(48, 30));
-            button->setText(tr("槽 %1").arg(i + 1));
-            button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-            connect(button, &QToolButton::clicked, &dialog, [this, &dialog, store, id, i, button] {
-                const QColor picked = QColorDialog::getColor(
-                    QColor(store->quickColors(id).value(i)), &dialog, tr("快捷颜色"),
-                    QColorDialog::ShowAlphaChannel);
-                if (!picked.isValid())
-                    return;
-                store->setQuickColor(id, i, picked);
-                button->setIcon(QIcon(quickColorPreview(m_view->tool(), picked)));
-            });
-            grid->addWidget(button, i / 4, i % 4);
-        }
-        layout->addLayout(grid);
-        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel,
-                                             &dialog);
-        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-        layout->addWidget(buttons);
-        if (dialog.exec() == QDialog::Accepted) {
-            QString error;
-            if (!store->save(&error) && !error.isEmpty())
-                showStatus(error);
-        }
-    });
-    menu.exec(globalPos);
+    auto *edit = new QToolButton(m_quickColorsWidget);
+    edit->setText(tr("编辑"));
+    edit->setToolTip(tr("按槽位编辑快捷颜色"));
+    grid->addWidget(edit, 1, 3);
+    connect(edit, &QToolButton::clicked, this, &ReaderWorkspace::editQuickColors);
+    m_currentColorButton = new QToolButton(m_quickColorsWidget);
+    m_currentColorButton->setIconSize(QSize(33, 21));
+    m_currentColorButton->setToolTip(tr("选择当前工具颜色"));
+    grid->addWidget(m_currentColorButton, 2, 0);
+    connect(m_currentColorButton, &QToolButton::clicked, this, &ReaderWorkspace::chooseStrokeColor);
+    m_quickColorsWidget->hide();
+}
+
+void ReaderWorkspace::syncQuickColors()
+{
+    const PdfView::Tool tool = m_view->tool();
+    const QString id = presetIdFor(tool);
+    const auto *presets = m_session->toolPresets();
+    const bool enabled = presets && !id.isEmpty() && ToolPresets::hasColor(id);
+    const auto colors = enabled ? presets->quickColors(id) : QStringList();
+    const QColor current = enabled ? presets->style(id).strokeColor : QColor();
+    m_quickColorsWidget->setEnabled(enabled);
+    for (int slot = 0; slot < m_quickColorButtons.size(); ++slot) {
+        const QColor color(colors.value(slot));
+        auto *button = m_quickColorButtons.at(slot);
+        button->setIcon(color.isValid() ? QIcon(quickColorPreview(tool, color)) : QIcon());
+        button->setChecked(color.isValid() && color == current);
+        button->setToolTip(color.isValid()
+            ? tr("槽 %1 · %2").arg(slot + 1).arg(color.name(QColor::HexArgb))
+            : tr("槽 %1").arg(slot + 1));
+    }
+    m_currentColorButton->setIcon(current.isValid()
+        ? QIcon(quickColorPreview(tool, current)) : QIcon());
+}
+
+void ReaderWorkspace::editQuickColors()
+{
+    auto *presets = m_session->toolPresets();
+    const PdfView::Tool tool = m_view->tool();
+    const QString id = presetIdFor(tool);
+    if (!presets || id.isEmpty() || !ToolPresets::hasColor(id))
+        return;
+
+    QStringList colors = presets->quickColors(id);
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("编辑快捷颜色"));
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *grid = new QGridLayout;
+    for (int slot = 0; slot < colors.size(); ++slot) {
+        auto *button = new QToolButton(&dialog);
+        button->setIcon(QIcon(quickColorPreview(tool, QColor(colors.at(slot)))));
+        button->setIconSize(QSize(48, 30));
+        button->setText(tr("槽 %1").arg(slot + 1));
+        button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        connect(button, &QToolButton::clicked, &dialog, [this, &dialog, &colors, tool, slot, button] {
+            const QColor picked = QColorDialog::getColor(
+                QColor(colors.at(slot)), &dialog, tr("快捷颜色"), QColorDialog::ShowAlphaChannel);
+            if (picked.isValid()) {
+                colors[slot] = picked.name(QColor::HexArgb);
+                button->setIcon(QIcon(quickColorPreview(tool, picked)));
+            }
+        });
+        grid->addWidget(button, slot / 4, slot % 4);
+    }
+    layout->addLayout(grid);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    if (dialog.exec() == QDialog::Accepted) {
+        for (int slot = 0; slot < colors.size(); ++slot)
+            presets->setQuickColor(id, slot, QColor(colors.at(slot)));
+        schedulePresetSave();
+        syncQuickColors();
+    }
 }
 
 QString ReaderWorkspace::presetIdFor(PdfView::Tool tool) const
@@ -3636,38 +3097,32 @@ void ReaderWorkspace::applyToolPreset(PdfView::Tool tool)
     if (id.isEmpty() || !m_session || !m_session->toolPresets())
         return;
     if (tool == PdfView::Tool::Select || tool == PdfView::Tool::TextSelect
-        || tool == PdfView::Tool::RegionSelect || tool == PdfView::Tool::Eraser)
+        || tool == PdfView::Tool::Eraser)
         return;
     m_view->setDefaultStyle(m_session->toolPresets()->style(id));
 }
 
 AnnotationStyle ReaderWorkspace::styleFromControls() const
 {
-    const Annotation *annotation = currentAnnotation();
-    AnnotationStyle style;
-    if (annotation && m_view->tool() == PdfView::Tool::Select)
-        style = annotation->style;
-    else
-        style = m_view->defaultStyle();
-    if (m_colorButton)
+    AnnotationStyle style = m_view->defaultStyle();
+    const auto &base = m_displayedToolStyle;
+    if (!m_colorWidget->isHidden())
         style.strokeColor = m_colorButton->property("panoColor").value<QColor>();
-    if (m_fillCheck && m_fillButton) {
+    if (!m_fillWidget->isHidden()) {
         style.fillColor = m_fillCheck->isChecked()
-                              ? m_fillButton->property("panoColor").value<QColor>()
-                              : QColor();
+            ? m_fillButton->property("panoColor").value<QColor>() : QColor();
+        style.strokeEnabled = m_strokeCheck->isChecked() || !style.hasFill();
     }
-    if (m_widthSpin)
+    if (!m_widthWidget->isHidden() && m_widthSpin->value() != base.strokeWidthPt)
         style.strokeWidthPt = m_widthSpin->value();
-    if (m_opacitySlider)
+    if (!m_opacityWidget->isHidden() && m_opacitySlider->value() / 100.0 != base.opacity)
         style.opacity = m_opacitySlider->value() / 100.0;
-    if (m_lineStyleCombo)
+    if (!m_lineStyleWidget->isHidden())
         style.lineStyle = static_cast<LineStyle>(m_lineStyleCombo->currentData().toInt());
-    if (m_strokeCheck)
-        style.strokeEnabled = m_strokeCheck->isChecked();
-    if (m_blendCombo)
+    if (!m_blendWidget->isHidden()) {
         style.blend = m_blendCombo->currentData().toString() == QStringLiteral("multiply")
-                          ? BlendMode::Multiply
-                          : BlendMode::Normal;
+            ? BlendMode::Multiply : BlendMode::Normal;
+    }
     return style;
 }
 
@@ -3697,6 +3152,8 @@ void ReaderWorkspace::setControlsFromStyle(const AnnotationStyle &style)
     }
     if (m_blendCombo)
         m_blendCombo->setCurrentIndex(style.blend == BlendMode::Multiply ? 1 : 0);
+    m_displayedToolStyle.strokeWidthPt = m_widthSpin->value();
+    m_displayedToolStyle.opacity = m_opacitySlider->value() / 100.0;
     m_syncingControls = false;
 }
 
@@ -3722,7 +3179,8 @@ void ReaderWorkspace::chooseStrokeColor()
     if (!picked.isValid())
         return;
     updateColorButton(m_colorButton, picked);
-    applyStyleFromControls();
+    scheduleStyleApply();
+    flushPendingStyle();
 }
 
 void ReaderWorkspace::chooseFillColor()
@@ -3739,247 +3197,93 @@ void ReaderWorkspace::chooseFillColor()
     if (m_fillCheck)
         m_fillCheck->setChecked(true);
     updateColorButton(m_fillButton, picked);
-    applyStyleFromControls();
+    scheduleStyleApply();
+    flushPendingStyle();
 }
 
 void ReaderWorkspace::scheduleStyleApply()
 {
-    if (m_syncingControls || m_applyingStyle)
+    if (m_syncingControls)
         return;
-    const PdfView::Tool tool = m_view->tool();
-    m_styleTargetObject = tool == PdfView::Tool::Select && currentAnnotation();
-    m_styleTargetId = m_styleTargetObject ? currentAnnotation()->id : QString();
-    m_styleTargetTool = presetIdFor(tool);
+    m_styleTargetTool = presetIdFor(m_view->tool());
+    if (m_styleTargetTool.isEmpty())
+        return;
     m_styleSnapshot = styleFromControls();
-    m_styleSnapshotValid = true;
-    if (m_styleTimer)
-        m_styleTimer->start();
-}
-
-void ReaderWorkspace::applyStyleFromControls()
-{
-    if (m_syncingControls || m_applyingStyle)
-        return;
-    if (!m_styleSnapshotValid) {
-        const PdfView::Tool tool = m_view->tool();
-        m_styleTargetObject = tool == PdfView::Tool::Select && currentAnnotation();
-        m_styleTargetId = m_styleTargetObject ? currentAnnotation()->id : QString();
-        m_styleTargetTool = presetIdFor(tool);
-        m_styleSnapshot = styleFromControls();
-        m_styleSnapshotValid = true;
-    }
-    flushPendingStyle();
+    m_styleTimer->start();
 }
 
 void ReaderWorkspace::schedulePresetSave()
 {
-    if (m_presetTimer)
-        m_presetTimer->start();
+    m_presetTimer->start();
+}
+
+void ReaderWorkspace::saveToolPresets()
+{
+    m_presetTimer->stop();
+    if (auto *presets = m_session->toolPresets()) {
+        QString error;
+        if (!presets->save(&error))
+            showStatus(error);
+    }
+}
+
+void ReaderWorkspace::leaveWorkspace()
+{
+    flushPendingStyle();
+    if (m_presetTimer->isActive())
+        saveToolPresets();
+    if (m_panelSaveTimer->isActive()) {
+        m_panelSaveTimer->stop();
+        persistPanelState();
+    }
+    if (!m_captureOverlay->isHidden())
+        m_captureOverlay->cancelCapture();
+    m_view->cancelTransientInteraction();
+    m_view->clearTemporarySelections();
 }
 
 void ReaderWorkspace::flushPendingStyle()
 {
-    if (!m_styleSnapshotValid)
+    m_styleTimer->stop();
+    const QString target = std::exchange(m_styleTargetTool, QString());
+    if (target.isEmpty() || !m_session->toolPresets())
         return;
-    if (m_styleTimer)
-        m_styleTimer->stop();
-
-    const QString targetId = m_styleTargetId;
-    const QString targetTool = m_styleTargetTool;
-    const AnnotationStyle style = m_styleSnapshot;
-    const bool objectTarget = m_styleTargetObject;
-    m_styleSnapshotValid = false;
-    m_styleTargetId.clear();
-    m_styleTargetTool.clear();
-
-    m_applyingStyle = true;
-    if (objectTarget && !targetId.isEmpty()) {
-        m_view->applyStyleToAnnotation(targetId, style);
-        if (m_view->selectedAnnotationId() == targetId) {
-            updateDetailPanel();
-            updateContextToolBar();
-        }
-    } else if (!targetTool.isEmpty() && m_session && m_session->toolPresets()) {
-        m_session->toolPresets()->setStyle(targetTool, style);
-        if (presetIdFor(m_view->tool()) == targetTool)
-            m_view->setDefaultStyle(style);
-        schedulePresetSave();
+    m_session->toolPresets()->setStyle(target, m_styleSnapshot);
+    if (presetIdFor(m_view->tool()) == target) {
+        m_view->setDefaultStyle(m_styleSnapshot);
+        syncToolControls();
     }
-    m_applyingStyle = false;
+    schedulePresetSave();
 }
 
-void ReaderWorkspace::updateContextBarHeight()
+void ReaderWorkspace::syncToolControls()
 {
-    if (!m_contextWidget || !m_contextToolBar)
-        return;
-    const QWidget *controls[] = {m_contextHint, m_colorWidget, m_fillWidget,
-                                 m_widthWidget, m_opacityWidget, m_lineStyleWidget,
-                                 m_blendWidget, m_eraserWidget};
-    int contentHeight = 0;
-    for (const QWidget *widget : controls) {
-        if (widget)
-            contentHeight = qMax(contentHeight, widget->sizeHint().height());
-    }
-    int margins = 4;
-    if (QLayout *layout = m_contextWidget->layout()) {
-        const QMargins m = layout->contentsMargins();
-        margins = m.top() + m.bottom();
-    }
-    const int widgetHeight = contentHeight + margins;
-    m_contextWidget->setFixedHeight(widgetHeight);
-    int barExtra = 4;
-    if (QLayout *barLayout = m_contextToolBar->layout()) {
-        const QMargins m = barLayout->contentsMargins();
-        barExtra = m.top() + m.bottom();
-    }
-    m_contextToolBar->setFixedHeight(widgetHeight + barExtra);
-}
-
-void ReaderWorkspace::changeEvent(QEvent *event)
-{
-    QWidget::changeEvent(event);
-    if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange)
-        updateContextBarHeight();
-}
-
-void ReaderWorkspace::updateContextToolBar()
-{
-    if (!m_contextToolBar || !m_contextWidget)
-        return;
-    const PdfView::Tool tool = m_view->tool();
-    const Annotation *annotation = currentAnnotation();
-    const bool objectMode = tool == PdfView::Tool::Select && annotation;
-    if (m_contextFormatButton)
-        m_contextFormatButton->setVisible(objectMode);
-    if (objectMode) {
-        if (m_contextHint) {
-            m_contextHint->setText(tr("已选择：%1 · 属性在“格式”面板中编辑")
-                                      .arg(annotationTypeDisplayName(annotation->type)));
-            m_contextHint->setVisible(true);
-        }
-        QWidget *const controls[] = {m_colorWidget, m_fillWidget, m_widthWidget,
-                                     m_opacityWidget, m_lineStyleWidget, m_blendWidget,
-                                     m_eraserWidget};
-        for (QWidget *widget : controls)
-            if (widget)
-                widget->setVisible(false);
-        return;
-    }
-    if (m_contextFormatButton)
-        m_contextFormatButton->setVisible(false);
+    const auto tool = m_view->tool();
+    const bool line = tool == PdfView::Tool::Line || tool == PdfView::Tool::ArrowSingle
+        || tool == PdfView::Tool::ArrowDouble || tool == PdfView::Tool::Polyline;
+    const bool shape = tool == PdfView::Tool::Rectangle || tool == PdfView::Tool::Ellipse
+        || tool == PdfView::Tool::Polygon;
+    const QString id = presetIdFor(tool);
+    const bool colored = !id.isEmpty() && ToolPresets::hasColor(id);
+    const bool eraser = tool == PdfView::Tool::Eraser;
     setControlsFromStyle(m_view->defaultStyle());
-    if (m_eraserRadiusSpin && m_view)
-        m_eraserRadiusSpin->setValue(m_view->eraserRadius());
-
-    bool color = false;
-    bool fill = false;
-    bool width = false;
-    bool opacity = false;
-    bool blend = false;
-    bool lineStyle = false;
-    bool eraser = false;
-    QString hint;
-    if (tool == PdfView::Tool::TextSelect || tool == PdfView::Tool::Hand) {
-        hint = tool == PdfView::Tool::Hand ? tr("拖动画布滚动手感：按住左键移动页面。")
-                                           : tr("拖选文字；Ctrl+C 复制。");
-    } else if (tool == PdfView::Tool::Eraser) {
-        hint = tr("按住拖动连续擦除；附有笔记的标注将被跳过。");
-        eraser = true;
-    } else if (tool == PdfView::Tool::Select && !annotation) {
-        hint = tr("选择对象后可在此编辑它的颜色、线宽、透明度与填充。");
-    } else if (tool == PdfView::Tool::Note || (objectMode && annotation->type == AnnotationType::NotePoint)) {
-        hint = objectMode ? tr("附着笔记对象") : tr("单击页面创建笔记图钉。");
-        color = true;
-        opacity = true;
-    } else if (tool == PdfView::Tool::Highlight
-               || (objectMode && annotation->type == AnnotationType::Highlight)) {
-        hint = tr("文本高亮 · 正片叠底不遮挡文字");
-        color = true;
-        opacity = true;
-        blend = true;
-    } else if (tool == PdfView::Tool::Underline || tool == PdfView::Tool::StrikeOut
-               || tool == PdfView::Tool::Squiggly
-               || (objectMode && (annotation->type == AnnotationType::Underline
-                                  || annotation->type == AnnotationType::StrikeOut
-                                  || annotation->type == AnnotationType::Squiggly))) {
-        hint = PdfView::toolDisplayName(tool);
-        color = true;
-        width = true;
-        opacity = true;
-    } else if (tool == PdfView::Tool::Highlighter
-               || (objectMode && annotation->type == AnnotationType::Highlighter)) {
-        hint = tr("荧光笔 · 笔画按整笔合成");
-        color = true;
-        width = true;
-        opacity = true;
-        blend = true;
-    } else if (tool == PdfView::Tool::Rectangle || tool == PdfView::Tool::Ellipse
-               || tool == PdfView::Tool::Polygon
-               || (objectMode && (annotation->type == AnnotationType::Rectangle
-                                  || annotation->type == AnnotationType::Ellipse
-                                  || annotation->type == AnnotationType::Polygon))) {
-        hint = objectMode ? tr("编辑选中形状")
-                          : (tool == PdfView::Tool::Polygon
-                                 ? tr("单击添加顶点，双击或 Enter 完成")
-                                 : tr("拖动绘制形状"));
-        color = true;
-        fill = true;
-        width = true;
-        lineStyle = true;
-        opacity = true;
-        blend = true;
-    } else if (tool == PdfView::Tool::Line
-               || tool == PdfView::Tool::ArrowSingle || tool == PdfView::Tool::ArrowDouble
-               || tool == PdfView::Tool::Polyline
-               || (objectMode && (annotation->type == AnnotationType::Line
-                                  || annotation->type == AnnotationType::Polyline))) {
-        hint = objectMode ? tr("编辑选中直线")
-                          : (tool == PdfView::Tool::Polyline
-                                 ? tr("单击添加顶点，双击或 Enter 完成")
-                                 : tr("拖动绘制直线"));
-        color = true;
-        width = true;
-        lineStyle = true;
-        opacity = true;
-        blend = true;
-    } else {
-        hint = PdfView::toolDisplayName(tool);
-        color = true;
-        width = true;
-        opacity = true;
-        blend = true;
-    }
-
-    m_contextHint->setText(hint);
-    m_contextHint->setVisible(!hint.isEmpty() && !color);
-    m_colorWidget->setVisible(color);
-    m_fillWidget->setVisible(fill);
-    m_widthWidget->setVisible(width);
-    if (m_lineStyleWidget)
-        m_lineStyleWidget->setVisible(lineStyle);
-    m_opacityWidget->setVisible(opacity);
-    m_blendWidget->setVisible(blend);
-    if (m_eraserWidget)
-        m_eraserWidget->setVisible(eraser);
-    if (!color && hint.isEmpty())
-        m_contextHint->setVisible(true);
-}
-
-void ReaderWorkspace::updateStylePanel()
-{
-    updateContextToolBar();
+    const QSignalBlocker eraserBlocker(m_eraserRadiusSpin);
+    m_eraserRadiusSpin->setValue(m_view->eraserRadius());
+    m_colorWidget->setVisible(colored);
+    m_fillWidget->setVisible(shape);
+    m_widthWidget->setVisible(colored && tool != PdfView::Tool::Highlight && tool != PdfView::Tool::Note);
+    m_opacityWidget->setVisible(colored);
+    m_lineStyleWidget->setVisible(line || shape);
+    m_strokeCheck->setVisible(shape);
+    m_blendWidget->setVisible(line || shape || tool == PdfView::Tool::Highlight
+        || tool == PdfView::Tool::Highlighter || tool == PdfView::Tool::Pencil);
+    m_eraserWidget->setVisible(eraser);
+    m_contextWidget->setEnabled(colored || eraser);
+    syncQuickColors();
 }
 
 void ReaderWorkspace::onPageChanged(int page)
 {
-    if (m_pageSpin) {
-        const QSignalBlocker blocker(m_pageSpin);
-        m_pageSpin->setText(QString::number(page + 1));
-    }
-    if (m_prevPageButton)
-        m_prevPageButton->setEnabled(page > 0);
-    if (m_nextPageButton)
-        m_nextPageButton->setEnabled(page + 1 < m_view->pageCount());
     if (m_thumbnailList && page >= 0 && page < m_thumbnailList->count()) {
         const QSignalBlocker blocker(m_thumbnailList);
         m_thumbnailList->setCurrentRow(page);
@@ -3987,133 +3291,63 @@ void ReaderWorkspace::onPageChanged(int page)
                                       QAbstractItemView::EnsureVisible);
     }
     requestNearbyThumbnails();
-    updateBottomStatus();
-}
-
-void ReaderWorkspace::onZoomChanged(qreal zoom)
-{
-    if (m_zoomCombo) {
-        const QSignalBlocker blocker(m_zoomCombo);
-        m_zoomCombo->setEditText(QStringLiteral("%1%").arg(qRound(zoom * 100.0)));
-    }
-    updateBottomStatus();
 }
 
 void ReaderWorkspace::onRotationChanged(int degrees)
 {
-    if (auto *button = findChild<QToolButton *>(QStringLiteral("readerRotateButton"))) {
-        button->setToolTip(tr("当前旋转 %1°；左键顺时针旋转 90° (Ctrl+R)").arg(degrees));
-        if (auto *menu = button->menu()) {
-            if (!menu->actions().isEmpty())
-                menu->actions().constFirst()->setText(tr("当前旋转：%1°").arg(degrees));
-        }
-    }
+    Q_UNUSED(degrees);
     refreshThumbnails();
-    updateBottomStatus();
-}
-
-void ReaderWorkspace::goToPageFromSpin(int oneBasedPage)
-{
-    if (!m_view || !m_view->hasDocument())
-        return;
-    m_view->goToPage(qBound(1, oneBasedPage, qMax(1, m_view->pageCount())) - 1);
-}
-
-void ReaderWorkspace::zoomEdited()
-{
-    QString text = m_zoomCombo ? m_zoomCombo->currentText().trimmed() : QString();
-    text.remove(QLatin1Char('%'));
-    bool ok = false;
-    const double percent = text.toDouble(&ok);
-    if (ok && percent > 0.0)
-        m_view->setZoom(qBound(0.05, percent / 100.0, 12.0));
-}
-
-void ReaderWorkspace::updateBottomStatus()
-{
-    if (!m_view)
-        return;
-    if (m_pageSpin) {
-        if (m_pageValidator)
-            m_pageValidator->setTop(qMax(1, m_view->pageCount()));
-        const QSignalBlocker blocker(m_pageSpin);
-        m_pageSpin->setText(QString::number(m_view->currentPage() + 1));
-    }
-    if (m_pageTotalLabel)
-        m_pageTotalLabel->setText(QStringLiteral("/ %1").arg(qMax(1, m_view->pageCount())));
-    const QVector<int> spread = m_view->layout().spreadPages(m_view->currentPage());
-    const int spreadFirst = spread.isEmpty() ? m_view->currentPage() : spread.first();
-    const int spreadLast = spread.isEmpty() ? m_view->currentPage() : spread.last();
-    if (m_prevPageButton)
-        m_prevPageButton->setEnabled(spreadFirst > 0);
-    if (m_nextPageButton)
-        m_nextPageButton->setEnabled(spreadLast + 1 < m_view->pageCount());
-    if (m_zoomCombo) {
-        const QSignalBlocker blocker(m_zoomCombo);
-        m_zoomCombo->setEditText(QStringLiteral("%1%").arg(qRound(m_view->zoom() * 100.0)));
-    }
-    if (m_saveStateLabel)
-        m_saveStateLabel->setText(m_session && m_session->isDirty() ? tr("未保存") : tr("已保存"));
-    if (m_statusInfoLabel) {
-        const PageLayoutMode mode = m_view->layoutMode();
-        const QString layoutName = pageLayoutModeDisplayName(mode);
-        m_statusInfoLabel->setText(tr("第 %1 / %2 页 · %3 · %4%")
-                                       .arg(m_view->currentPage() + 1)
-                                       .arg(qMax(1, m_view->pageCount()))
-                                       .arg(layoutName)
-                                       .arg(qRound(m_view->zoom() * 100.0)));
-    }
-}
-
-void ReaderWorkspace::saveCurrent()
-{
-    if (!m_session)
-        return;
-    QString error;
-    if (m_session->saveNow(&error)) {
-        if (m_saveStateLabel)
-            m_saveStateLabel->setText(tr("已保存"));
-        showStatus(tr("已保存"));
-    } else {
-        if (m_saveStateLabel)
-            m_saveStateLabel->setText(tr("保存失败"));
-        showStatus(error);
-    }
-}
-
-void ReaderWorkspace::deleteSelected()
-{
-    m_view->deleteSelected();
 }
 
 void ReaderWorkspace::showStatus(const QString &text)
 {
-    if (text.isEmpty())
-        return;
-    if (m_statusLabel)
-        m_statusLabel->setText(text);
-    emit statusMessage(text);
-    if (m_statusTimer)
-        m_statusTimer->start();
+    if (!text.isEmpty())
+        emit statusMessage(text);
 }
 
-void ReaderWorkspace::updatePanelVisibility()
+bool ReaderWorkspace::sidebarVisible(bool left) const
 {
-    if (m_leftDock)
-        m_leftDock->setVisible(m_leftToggle ? m_leftToggle->isChecked() : true);
-    if (m_rightDock)
-        m_rightDock->setVisible(m_rightToggle ? m_rightToggle->isChecked() : true);
+    const auto *dock = left ? m_leftDock : m_rightDock;
+    return !dock->isHidden() && m_splitter->sizes().value(left ? 0 : 2) > 0;
+}
+
+void ReaderWorkspace::setSidebarVisible(bool left, bool visible)
+{
+    if (m_fullscreen || sidebarVisible(left) == visible)
+        return;
+    int page = 0;
+    const QPointF anchor = m_view->viewportAnchor(&page);
+    const int position = left ? 0 : 2;
+    QList<int> sizes = m_splitter->sizes();
+    (left ? m_leftDock : m_rightDock)->setVisible(visible);
+    if (visible) {
+        sizes[position] = left ? m_leftWidth : m_rightWidth;
+        sizes[1] = qMax(1, sizes[1] - sizes[position]);
+    } else {
+        (left ? m_leftWidth : m_rightWidth) = sizes[position];
+        sizes[1] += sizes[position];
+        sizes[position] = 0;
+    }
+    m_splitter->setSizes(sizes);
+    m_view->restoreViewportAnchor(page, anchor);
+    m_panelSaveTimer->start();
+    emit commandStateChanged();
+}
+
+void ReaderWorkspace::showFormatPanel()
+{
+    setSidebarVisible(false, true);
+    m_rightTabs->setCurrentIndex(2);
 }
 
 void ReaderWorkspace::persistPanelState()
 {
-    if (!m_session || !m_session->settings() || !m_splitter)
+    if (m_fullscreen || !m_session || !m_session->settings() || !m_splitter)
         return;
     const QList<int> sizes = m_splitter->sizes();
     if (sizes.size() == 3) {
         m_session->settings()->setReaderPanelState(
-            m_leftDock && m_leftDock->isVisible(), m_rightDock && m_rightDock->isVisible(),
-            sizes.at(0), sizes.at(2));
+            sidebarVisible(true), sidebarVisible(false), m_leftWidth, m_rightWidth);
         m_session->settings()->save();
     }
 }
@@ -4325,10 +3559,7 @@ void ReaderWorkspace::toggleSearchBar()
     const int searchIndex = m_leftTabs->indexOf(m_searchBar);
     if (searchIndex < 0)
         return;
-    if (m_leftToggle && !m_leftToggle->isChecked())
-        m_leftToggle->setChecked(true);
-    if (m_leftDock && !m_leftDock->isVisible())
-        m_leftDock->show();
+    setSidebarVisible(true, true);
 
     if (m_leftTabs->currentIndex() == searchIndex) {
         if (m_searchModel)
@@ -4360,10 +3591,7 @@ void ReaderWorkspace::openSearchPanel()
     const int searchIndex = m_leftTabs->indexOf(m_searchBar);
     if (searchIndex < 0)
         return;
-    if (m_leftToggle && !m_leftToggle->isChecked())
-        m_leftToggle->setChecked(true);
-    if (m_leftDock && !m_leftDock->isVisible())
-        m_leftDock->show();
+    setSidebarVisible(true, true);
     if (m_leftTabs->currentIndex() != searchIndex) {
         m_previousLeftTab = m_leftTabs->currentIndex();
         m_leftTabs->setCurrentIndex(searchIndex);
@@ -4526,17 +3754,18 @@ void ReaderWorkspace::activateBookmark(QListWidgetItem *item)
                        PdfView::NavigationReason::Bookmark);
 }
 
-void ReaderWorkspace::addBookmarkAt(int pageIndex, const QPointF &pagePoint)
+bool ReaderWorkspace::addBookmarkAt(int pageIndex, const QPointF &pagePoint)
 {
     if (!m_session || pageIndex < 0)
-        return;
+        return false;
     m_session->bookmarks()->addBookmark(QString(), pageIndex, pagePoint);
     if (!m_session->saveBookmarks()) {
         showStatus(tr("书签保存失败"));
-        return;
+        return false;
     }
     refreshBookmarks();
     showStatus(tr("已添加书签"));
+    return true;
 }
 
 void ReaderWorkspace::addBookmarkHere()
@@ -4547,7 +3776,10 @@ void ReaderWorkspace::addBookmarkHere()
     QPointF anchor = m_view->viewportAnchor(&page);
     if (page < 0)
         page = m_view->currentPage();
-    addBookmarkAt(page, anchor);
+    if (addBookmarkAt(page, anchor) && !m_fullscreen) {
+        setSidebarVisible(true, true);
+        m_leftTabs->setCurrentWidget(m_bookmarkList->parentWidget());
+    }
 }
 
 void ReaderWorkspace::renameSelectedBookmark()
@@ -4705,40 +3937,7 @@ void ReaderWorkspace::clearNavigationHistory()
 
 void ReaderWorkspace::updateHistoryActions()
 {
-    if (m_backAction) {
-        m_backAction->setEnabled(m_historyIndex > 0);
-        if (m_historyIndex > 0) {
-            const NavPoint &p = m_history.at(m_historyIndex - 1);
-            m_backAction->setToolTip(QStringLiteral("返回：%1 · 第 %2 页").arg(p.label).arg(p.page + 1));
-        } else {
-            m_backAction->setToolTip(QStringLiteral("导航后退"));
-        }
-    }
-    if (m_forwardAction) {
-        const bool canForward = m_historyIndex >= 0 && m_historyIndex + 1 < m_history.size();
-        m_forwardAction->setEnabled(canForward);
-        if (canForward) {
-            const NavPoint &p = m_history.at(m_historyIndex + 1);
-            m_forwardAction->setToolTip(QStringLiteral("前进：%1 · 第 %2 页").arg(p.label).arg(p.page + 1));
-        } else {
-            m_forwardAction->setToolTip(QStringLiteral("导航前进"));
-        }
-    }
-}
-
-void ReaderWorkspace::onLayoutModeChanged(PageLayoutMode mode)
-{
-    Q_UNUSED(mode)
-    updateLayoutControls();
-    updateBottomStatus();
-}
-
-void ReaderWorkspace::onFirstPageAloneChanged(bool firstAlone)
-{
-    if (!m_view)
-        return;
-    if (m_view->firstPageAlone() != firstAlone)
-        m_view->setFirstPageAlone(firstAlone);
+    emit commandStateChanged();
 }
 
 void ReaderWorkspace::setFullscreenMode(bool fullscreen)
@@ -4746,19 +3945,19 @@ void ReaderWorkspace::setFullscreenMode(bool fullscreen)
     if (m_fullscreen == fullscreen)
         return;
     if (fullscreen) {
+        if (m_panelSaveTimer->isActive()) {
+            m_panelSaveTimer->stop();
+            persistPanelState();
+        }
         m_fullscreenAnchorPage = m_view->currentPage();
         m_fullscreenAnchorPoint = m_view->viewportAnchor(&m_fullscreenAnchorPage);
         m_fullscreenSplitterSizes = m_splitter->sizes();
         m_fullscreenLeftVisible = m_leftDock && m_leftDock->isVisible();
         m_fullscreenRightVisible = m_rightDock && m_rightDock->isVisible();
-        m_primaryToolBar->hide();
-        m_contextToolBar->hide();
         if (m_leftDock)
             m_leftDock->hide();
         if (m_rightDock)
             m_rightDock->hide();
-        if (m_bottomBar)
-            m_bottomBar->hide();
         if (m_exitFullscreenButton) {
             m_exitFullscreenButton->show();
             m_exitFullscreenButton->raise();
@@ -4771,20 +3970,22 @@ void ReaderWorkspace::setFullscreenMode(bool fullscreen)
                 m_view->restoreViewportAnchor(m_fullscreenAnchorPage, m_fullscreenAnchorPoint);
         });
     } else {
-        m_primaryToolBar->show();
-        m_contextToolBar->show();
-        if (!m_fullscreenSplitterSizes.isEmpty())
-            m_splitter->setSizes(m_fullscreenSplitterSizes);
+        int page = 0;
+        const QPointF anchor = m_view->viewportAnchor(&page);
         if (m_leftDock)
             m_leftDock->setVisible(m_fullscreenLeftVisible);
         if (m_rightDock)
             m_rightDock->setVisible(m_fullscreenRightVisible);
-        if (m_bottomBar)
-            m_bottomBar->show();
+        m_splitter->setSizes(m_fullscreenSplitterSizes);
         if (m_exitFullscreenButton)
             m_exitFullscreenButton->hide();
+        QTimer::singleShot(0, this, [this, page, anchor] {
+            if (!m_fullscreen)
+                m_view->restoreViewportAnchor(page, anchor);
+        });
     }
     m_fullscreen = fullscreen;
+    emit commandStateChanged();
 }
 
 void ReaderWorkspace::resizeEvent(QResizeEvent *event)
@@ -4820,6 +4021,10 @@ bool ReaderWorkspace::closeTransientUi()
 {
     if (!m_view)
         return false;
+    if (!m_captureOverlay->isHidden()) {
+        m_captureOverlay->cancelCapture();
+        return true;
+    }
     if (m_view->handleEscape())
         return true;
     if (m_searchBar && m_searchBar->isVisible()) {

@@ -92,11 +92,18 @@ void RegionCaptureOverlay::mouseReleaseEvent(QMouseEvent *event)
     emit regionSelected(selection);
 }
 
+void RegionCaptureOverlay::cancelCapture()
+{
+    m_dragging = false;
+    m_selection = QRect();
+    hide();
+    emit cancelled();
+}
+
 void RegionCaptureOverlay::keyPressEvent(QKeyEvent *event)
 {
     if (event->key() == Qt::Key_Escape) {
-        hide();
-        emit cancelled();
+        cancelCapture();
         return;
     }
     QWidget::keyPressEvent(event);

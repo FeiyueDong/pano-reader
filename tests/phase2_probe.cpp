@@ -1,4 +1,10 @@
+#include <QAction>
 #include <QApplication>
+#include <QStatusBar>
+#include <QToolBar>
+#include <SARibbonBar.h>
+#include <SARibbonCategory.h>
+#include <SARibbonTabBar.h>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -29,6 +35,7 @@
 #include "library/LibraryManager.h"
 #include "reader/PageLayout.h"
 #include "reader/PdfView.h"
+#include "settings/SettingsManager.h"
 #include "settings/ToolPresets.h"
 
 namespace {
@@ -107,33 +114,46 @@ int main(int argc, char **argv)
     check(view != nullptr && view->hasDocument(), "PDF view loaded");
 
     if (view && session) {
-        auto *contextHint = window->findChild<QLabel *>(QStringLiteral("readerContextHint"));
-        QWidget *contextWidget = contextHint ? contextHint->parentWidget() : nullptr;
+        auto *ribbon = window->ribbonBar();
+        check(ribbon->currentIndex() == 2 && ribbon->ribbonTabBar()->count() == 5,
+              "reader opens on the reading Ribbon page");
+        check(QFile::exists(QStringLiteral(":/SARibbonTheme/resource/theme-base.qss")),
+              "formal application registers the static Ribbon resources");
+        check(session->workspace()->findChildren<QToolBar *>().isEmpty(),
+              "reader has no legacy per-document toolbar");
+        ribbon->setCurrentIndex(3);
+        waitFor(40);
+        QWidget *contextWidget = window->findChild<QWidget *>(QStringLiteral("ribbonToolStyle"));
         const int contextHeight = contextWidget ? contextWidget->height() : -1;
         const int viewportHeight = view->viewport()->height();
         view->setTool(pano::PdfView::Tool::Pencil);
         waitFor(120);
         check(contextWidget && contextWidget->height() == contextHeight,
-              "context bar height stable across tools");
+              "Ribbon tool styles keep a stable height across tools");
         check(view->viewport()->height() == viewportHeight,
-              "context bar keeps reader viewport height");
+              "Ribbon tool changes keep reader viewport height");
         auto *lineGroup = window->findChild<QToolButton *>(QStringLiteral("toolGroup_line"));
-        auto *textGroup = window->findChild<QToolButton *>(QStringLiteral("toolGroup_text"));
-        check(lineGroup && lineGroup->menu() && lineGroup->menu()->actions().size() == 4,
-              "line tool group exposes four members");
-        check(textGroup && textGroup->menu() && textGroup->menu()->actions().size() == 4,
-              "text tool group exposes four members");
-        if (lineGroup && lineGroup->menu() && lineGroup->menu()->actions().size() == 4) {
-            lineGroup->menu()->actions().at(2)->trigger();
+        for (const auto *name : {"text_highlight", "underline", "strikeout", "squiggly"}) {
+            auto *action = window->findChild<QAction *>(QStringLiteral("tool_") + QString::fromLatin1(name));
+            check(action && action->isEnabled(), "direct text annotation command is available");
+        }
+        auto *arrowMenu = lineGroup && lineGroup->defaultAction() ? lineGroup->defaultAction()->menu() : nullptr;
+        check(arrowMenu && arrowMenu->actions().size() == 2
+                  && lineGroup->popupMode() == QToolButton::MenuButtonPopup,
+              "arrow split button exposes both arrow styles");
+        if (arrowMenu && arrowMenu->actions().size() == 2) {
+            arrowMenu->actions().at(1)->trigger();
             waitFor(40);
             check(view->tool() == pano::PdfView::Tool::ArrowDouble,
                   "tool group menu selects member");
+            view->setTool(pano::PdfView::Tool::Select);
             lineGroup->click();
             waitFor(40);
             check(view->tool() == pano::PdfView::Tool::ArrowDouble,
                   "tool group button remembers last member");
         }
         view->setTool(pano::PdfView::Tool::Select);
+        ribbon->setCurrentIndex(2);
 
         view->goToPage(0);
         view->setZoom(1.0);
@@ -500,7 +520,31 @@ int main(int argc, char **argv)
             pageEdit->setText(QStringLiteral("1"));
             QMetaObject::invokeMethod(pageEdit, "returnPressed");
             QCoreApplication::processEvents();
-            check(view->currentPage() == 0, "page input navigates");
+            auto *ribbonEdit = window->findChild<QLineEdit *>(QStringLiteral("ribbonPageEdit"));
+            check(view->currentPage() == 0 && ribbonEdit && ribbonEdit->text() == QStringLiteral("1"),
+                  "shared page input navigates and updates the Ribbon");
+            pageEdit->setText(QStringLiteral("invalid"));
+            QMetaObject::invokeMethod(pageEdit, "returnPressed");
+            check(view->currentPage() == 0 && pageEdit->text() == QStringLiteral("1"),
+                  "invalid page input restores the active page");
+        }
+
+        auto *fold = window->findChild<QAction *>(QStringLiteral("ribbonFoldAction"));
+        if (fold) {
+            fold->trigger();
+            check(ribbon->isMinimumMode() && session->settings()->settings().ribbonCollapsed,
+                  "folding stores the local Ribbon preference");
+            view->setFocus();
+            const int oldRotation = view->rotation();
+            QKeyEvent rotateShortcut(QEvent::KeyPress, Qt::Key_R, Qt::ControlModifier);
+            QApplication::sendEvent(view, &rotateShortcut);
+            check(view->rotation() == (oldRotation + 90) % 360,
+                  "rotation shortcut triggers once with the Ribbon folded");
+            view->setRotation(oldRotation);
+            fold->trigger();
+            check(!ribbon->isMinimumMode(), "shared fold action restores Ribbon");
+        } else {
+            check(false, "shared fold action exists");
         }
 
         view->setLayoutMode(pano::PageLayoutMode::ContinuousSingle);
@@ -563,19 +607,23 @@ int main(int argc, char **argv)
         QApplication::sendEvent(window, &normalEscape);
         waitFor(60);
         check(view->tool() == pano::PdfView::Tool::Select, "Esc returns to select in normal mode");
-        window->resize(980, 800);
-    waitFor(180);
-    auto *extension = window->findChild<QToolButton *>(QStringLiteral("qt_toolbar_ext_button"));
-    check(extension && extension->isVisible(), "reader toolbar exposes overflow button on narrow window");
-    window->grab().save(QStringLiteral("build/probe/phase4.0.2-narrow.png"));
-    window->resize(1440, 900);
-    waitFor(120);
-    window->grab().save(QStringLiteral("build/probe/phase2-layout.png"));
+        window->ribbonBar()->setCurrentIndex(3);
+        window->resize(780, 800);
+        waitFor(180);
+        bool visibleScroll = false;
+        for (QToolButton *button : window->ribbonBar()->categoryByIndex(3)->findChildren<QToolButton *>())
+            visibleScroll |= button->inherits("SARibbonCategoryScrollButton") && button->isVisible();
+        check(visibleScroll, "Ribbon exposes group scrolling on a narrow window");
+        window->grab().save(QStringLiteral("build/probe/phase4.0.2-narrow.png"));
+        window->resize(1440, 900);
+        waitFor(120);
+        window->grab().save(QStringLiteral("build/probe/phase2-layout.png"));
         window->grab().save(QStringLiteral("build/probe/phase2-context.png"));
         QMetaObject::invokeMethod(window, "toggleFullscreen");
         waitFor(100);
-        check(window->isFullScreen() && !window->findChild<QTabWidget *>()->tabBar()->isVisible(),
-              "fullscreen hides tab bar");
+        check(window->isFullScreen() && !window->findChild<QTabWidget *>()->tabBar()->isVisible()
+                  && !window->ribbonBar()->isVisible() && !window->statusBar()->isVisible(),
+              "fullscreen hides document tabs, Ribbon and shared status controls");
         window->grab().save(QStringLiteral("build/probe/phase2-fullscreen.png"));
         auto *exitButton = window->findChild<QToolButton *>(QStringLiteral("readerExitFullscreen"));
         check(exitButton && exitButton->isVisible(), "fullscreen exit button visible");

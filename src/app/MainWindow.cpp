@@ -10,8 +10,6 @@
 #include <QEvent>
 #include <QKeyEvent>
 #include <QCloseEvent>
-#include <QComboBox>
-#include <QDesktopServices>
 #include <QDialog>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -25,13 +23,14 @@
 #include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMenu>
-#include <QMenuBar>
+#include <QTimer>
+#include <SARibbonBar.h>
+#include <SARibbonStackedWidget.h>
+#include <SARibbonUtil.h>
 #include <QPlainTextEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTextEdit>
-#include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -54,6 +53,18 @@
 #include "settings/ThemeManager.h"
 #include "storage/LibraryStore.h"
 
+static SARibbonMainWindowStyles initializeRibbon()
+{
+    static const bool initialized = [] {
+        Q_INIT_RESOURCE(SARibbonResource);
+        SA::setEnableSystemDarkModeAutoSwitch(false);
+        return true;
+    }();
+    Q_UNUSED(initialized);
+    return SARibbonMainWindowStyleFlag::UseNativeFrame
+        | SARibbonMainWindowStyleFlag::UseRibbonMenuBar;
+}
+
 namespace pano {
 
 namespace {
@@ -68,7 +79,7 @@ QString libraryDisplayName(const QString &path)
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent)
+    : SARibbonMainWindow(parent, initializeRibbon())
 {
     m_manager = new LibraryManager(this);
     m_settings = new SettingsManager(this);
@@ -77,9 +88,11 @@ MainWindow::MainWindow(QWidget *parent)
 
     buildUi();
     buildActions();
-    buildMenus();
+    buildRibbon();
     buildStatusBar();
     applyThemeFromSettings();
+    QTimer::singleShot(0, this, &MainWindow::applyThemeFromSettings);
+    connect(m_libraryView, &LibraryView::commandStateChanged, this, &MainWindow::updateActions);
 
     connect(m_manager, &LibraryManager::libraryChanged, this, &MainWindow::updateLibraryTab);
     connect(m_manager, &LibraryManager::libraryChanged, this, &MainWindow::updateWindowTitle);
@@ -107,20 +120,16 @@ MainWindow::MainWindow(QWidget *parent)
 MainWindow::~MainWindow()
 {
     qApp->removeEventFilter(this);
-    for (DocumentSession *session : m_sessions)
-        session->flush();
-    while (!m_sessions.isEmpty()) {
-        DocumentSession *session = m_sessions.takeFirst();
-        const int index = m_tabs ? m_tabs->indexOf(session->workspace()) : -1;
-        if (index > 0)
-            m_tabs->removeTab(index);
-        delete session;
-    }
+    const QSignalBlocker blocker(m_tabs);
+    bindWorkspace(nullptr);
+    while (!m_sessions.isEmpty())
+        detachSession(m_sessions.first());
 }
 
 void MainWindow::buildUi()
 {
     m_tabs = new QTabWidget(this);
+    m_tabs->setObjectName(QStringLiteral("documentTabs"));
     m_tabs->setDocumentMode(true);
     m_tabs->setMovable(false);
     m_tabs->setTabsClosable(true);
@@ -138,7 +147,10 @@ void MainWindow::buildUi()
     connect(m_tabs, &QTabWidget::currentChanged, this, &MainWindow::onTabChanged);
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, &MainWindow::onTabCloseRequested);
     connect(m_libraryView, &LibraryView::bookOpenRequested, this, &MainWindow::openBookFromLibrary);
-    connect(m_libraryView, &LibraryView::statusMessage, this, &MainWindow::setStatus);
+    connect(m_libraryView, &LibraryView::statusMessage, this, [this](const QString &message) {
+        if (!currentWorkspace())
+            setStatus(message);
+    });
     m_libraryView->setBeforeTrashHandler([this](const QString &bookId) {
         return closeSessionForBook(bookId);
     });
@@ -282,6 +294,7 @@ void MainWindow::buildActions()
         {PdfView::Tool::Select, "选择", "V"},
         {PdfView::Tool::Hand, "抓手", "G"},
         {PdfView::Tool::RegionSelect, "框选", "B"},
+        {PdfView::Tool::TextSelect, "选择文字", "T"},
         {PdfView::Tool::Highlight, "高亮", "H"},
         {PdfView::Tool::Underline, "下划线", "U"},
         {PdfView::Tool::StrikeOut, "删除线", "S"},
@@ -311,128 +324,11 @@ void MainWindow::buildActions()
         connect(action, &QAction::triggered, this, &MainWindow::setToolFromAction);
     }
     m_toolActions.first()->setChecked(true);
-}
-
-void MainWindow::buildMenus()
-{
-    QMenu *fileMenu = menuBar()->addMenu(tr("文件"));
-    fileMenu->addAction(m_newLibraryAction);
-    fileMenu->addAction(m_openLibraryAction);
-    fileMenu->addSeparator();
-    fileMenu->addAction(m_importAction);
-    fileMenu->addAction(m_saveAction);
-    fileMenu->addAction(m_closeTabAction);
-    fileMenu->addSeparator();
-    fileMenu->addAction(m_quitAction);
-
-    QMenu *editMenu = menuBar()->addMenu(tr("编辑"));
-    editMenu->addAction(m_undoAction);
-    editMenu->addAction(m_redoAction);
-    editMenu->addSeparator();
-    editMenu->addAction(m_deleteAction);
-    editMenu->addAction(m_editNoteAction);
-    QAction *findAction = editMenu->addAction(tr("查找…"));
-    connect(findAction, &QAction::triggered, this, [this] {
-        if (ReaderWorkspace *workspace = currentWorkspace())
-            workspace->openSearchPanel();
-    });
-
-    QMenu *viewMenu = menuBar()->addMenu(tr("视图"));
-    viewMenu->addAction(m_zoomInAction);
-    viewMenu->addAction(m_zoomOutAction);
-    viewMenu->addAction(m_fitWidthAction);
-    viewMenu->addAction(m_fitPageAction);
-    viewMenu->addSeparator();
-    QMenu *rotateMenu = viewMenu->addMenu(tr("整体旋转"));
-    rotateMenu->addAction(m_rotateAction);
-    QAction *ccw = rotateMenu->addAction(tr("逆时针旋转 90°"));
-    QAction *half = rotateMenu->addAction(tr("旋转 180°"));
-    QAction *reset = rotateMenu->addAction(tr("恢复原始方向"));
-    connect(ccw, &QAction::triggered, this, [this] {
-        if (currentSession()) currentSession()->view()->rotateBy(-90);
-    });
-    connect(half, &QAction::triggered, this, [this] {
-        if (currentSession()) currentSession()->view()->rotateBy(180);
-    });
-    connect(reset, &QAction::triggered, this, [this] {
-        if (currentSession()) currentSession()->view()->setRotation(0);
-    });
-    viewMenu->addSeparator();
-    viewMenu->addAction(m_fullscreenAction);
-
-    QMenu *annotationMenu = menuBar()->addMenu(tr("标注"));
-    for (QAction *action : m_toolActions)
-        annotationMenu->addAction(action);
-    annotationMenu->addSeparator();
-    annotationMenu->addAction(m_editNoteAction);
-    annotationMenu->addAction(m_deleteAction);
-
-    QMenu *notesMenu = menuBar()->addMenu(tr("笔记"));
-    QAction *reviewAction = notesMenu->addAction(tr("阅读笔记 / 笔记总览"));
-    connect(reviewAction, &QAction::triggered, this, [this] {
-        if (ReaderWorkspace *workspace = currentWorkspace())
-            workspace->openNoteReview();
-    });
-    QMenu *settingsMenu = menuBar()->addMenu(tr("设置"));
-    settingsMenu->addAction(m_settingsAction);
-
-    QMenu *helpMenu = menuBar()->addMenu(tr("帮助"));
-    helpMenu->addAction(m_shortcutsAction);
-    helpMenu->addAction(m_diagnosticsAction);
-    helpMenu->addAction(m_aboutAction);
-}
-
-void MainWindow::buildToolBar()
-{
-    auto *mainToolBar = addToolBar(tr("主工具栏"));
-    mainToolBar->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    mainToolBar->addAction(m_openLibraryAction);
-    mainToolBar->addAction(m_importAction);
-    mainToolBar->addAction(m_saveAction);
-    mainToolBar->addSeparator();
-    mainToolBar->addAction(m_undoAction);
-    mainToolBar->addAction(m_redoAction);
-    mainToolBar->addAction(m_deleteAction);
-    mainToolBar->addSeparator();
-
-    m_pageLabel = new QLabel(tr("页码"), this);
-    mainToolBar->addWidget(m_pageLabel);
-    m_pageSpin = new QSpinBox(this);
-    m_pageSpin->setRange(1, 1);
-    m_pageSpin->setMaximumWidth(80);
-    connect(m_pageSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, &MainWindow::pageChanged);
-    mainToolBar->addWidget(m_pageSpin);
-
-    m_zoomCombo = new QComboBox(this);
-    m_zoomCombo->setEditable(true);
-    m_zoomCombo->setMinimumWidth(100);
-    for (int percent : {25, 50, 75, 100, 125, 150, 200, 300, 400})
-        m_zoomCombo->addItem(QStringLiteral("%1%").arg(percent), percent);
-    connect(m_zoomCombo->lineEdit(), &QLineEdit::editingFinished, this, &MainWindow::zoomEdited);
-    connect(m_zoomCombo, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
-        if (!currentSession())
-            return;
-        currentSession()->setZoomMode(ZoomMode::Fixed);
-        currentSession()->view()->setZoom(m_zoomCombo->itemData(index).toInt() / 100.0);
-    });
-    mainToolBar->addWidget(m_zoomCombo);
-    mainToolBar->addAction(m_fitWidthAction);
-    mainToolBar->addAction(m_fitPageAction);
-    mainToolBar->addAction(m_rotateAction);
-
-    auto *toolsToolBar = new QToolBar(tr("标注工具"), this);
-    addToolBar(Qt::LeftToolBarArea, toolsToolBar);
-    toolsToolBar->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    toolsToolBar->setMovable(false);
-    for (QAction *action : m_toolActions)
-        toolsToolBar->addAction(action);
-}
-
-void MainWindow::buildStatusBar()
-{
-    m_statusLabel = new QLabel(this);
-    statusBar()->addPermanentWidget(m_statusLabel);
-    statusBar()->showMessage(tr("就绪"));
+    for (QAction *action : {m_importAction, m_saveAction, m_closeTabAction, m_quitAction,
+                            m_zoomInAction, m_zoomOutAction, m_fitWidthAction, m_fitPageAction,
+                            m_rotateAction, m_settingsAction}) {
+        addAction(action);
+    }
 }
 
 void MainWindow::applyThemeFromSettings()
@@ -461,6 +357,7 @@ void MainWindow::applyThemeFromSettings()
     qApp->setProperty("panoIconSize", m_settings->settings().iconSize);
     qApp->setProperty("panoDefaultEditorMode", m_settings->settings().defaultEditorMode);
     m_themes->applyAppearance(id, uiPt, qApp);
+    applyRibbonAppearance();
     const QList<QWidget *> widgets = qApp->allWidgets();
     const QSize iconSize(m_settings->settings().iconSize, m_settings->settings().iconSize);
     for (QWidget *widget : widgets) {
@@ -664,7 +561,7 @@ void MainWindow::connectSession(DocumentSession *session)
     });
     connect(session, &DocumentSession::saveFailed, this, [this, session](const QString &message) {
         if (session == currentSession())
-            showError(tr("保存失败"), message);
+            setStatus(message);
     });
     connect(session->workspace(), &ReaderWorkspace::statusMessage, this,
             [this, session](const QString &message) {
@@ -678,34 +575,20 @@ void MainWindow::connectSession(DocumentSession *session)
             });
 
     PdfView *view = session->view();
-    connect(view, &PdfView::pageChanged, this, [this, session](int) {
-        if (session == currentSession())
-            updateSessionStatus();
-    });
-    connect(view, &PdfView::zoomChanged, this, [this, session](qreal) {
-        if (session == currentSession())
-            updateSessionStatus();
-    });
-    connect(view, &PdfView::rotationChanged, this, [this, session](int) {
-        if (session == currentSession())
-            updateSessionStatus();
-    });
-    connect(view, &PdfView::toolChanged, this, [this, session](PdfView::Tool tool) {
-        if (session != currentSession())
-            return;
-        for (QAction *action : m_toolActions) {
-            if (action->data().toInt() == static_cast<int>(tool))
-                action->setChecked(true);
-        }
-    });
-    connect(view, &PdfView::annotationsChanged, this, [this, session]() {
+    const auto refresh = [this, session] {
         if (session == currentSession())
             updateActions();
-    });
-    connect(view, &PdfView::annotationSelectionChanged, this, [this, session](const QString &) {
-        if (session == currentSession())
-            updateActions();
-    });
+    };
+    connect(session->workspace(), &ReaderWorkspace::commandStateChanged, this, refresh);
+    connect(view, &PdfView::pageChanged, this, refresh);
+    connect(view, &PdfView::zoomChanged, this, refresh);
+    connect(view, &PdfView::zoomModeChanged, this, refresh);
+    connect(view, &PdfView::rotationChanged, this, refresh);
+    connect(view, &PdfView::layoutModeChanged, this, refresh);
+    connect(view, &PdfView::firstPageAloneChanged, this, refresh);
+    connect(view, &PdfView::annotationSelectionChanged, this, refresh);
+    connect(view->undoStack(), &QUndoStack::canUndoChanged, this, refresh);
+    connect(view->undoStack(), &QUndoStack::canRedoChanged, this, refresh);
     connect(view, &PdfView::openFileRequested, this, [this](const QString &path) {
         importDroppedFiles({path});
     });
@@ -715,12 +598,12 @@ void MainWindow::detachSession(DocumentSession *session)
 {
     if (!session)
         return;
+    if (m_activeWorkspace == session->workspace())
+        bindWorkspace(nullptr);
     const int index = m_tabs->indexOf(session->workspace());
     if (index > 0)
         m_tabs->removeTab(index);
     m_sessions.removeAll(session);
-    if (m_shortcutView && m_shortcutView == session->view())
-        setShortcutScope(nullptr);
     delete session;
 }
 
@@ -756,26 +639,16 @@ ReaderWorkspace *MainWindow::currentWorkspace() const
 
 void MainWindow::onTabChanged(int index)
 {
-    if (index <= 0)
-        setShortcutScope(nullptr);
-    else if (auto *workspace = qobject_cast<ReaderWorkspace *>(m_tabs->widget(index))) {
-        setShortcutScope(workspace->view());
-        m_settings->setLastBookId(workspace->session()->bookId());
-    }
-
-    // R01: switching tabs must not submit or close an editor draft. Only
-    // formal reading data is flushed here.
-    for (DocumentSession *session : m_sessions) {
-        if (session->workspace() == m_tabs->currentWidget())
-            continue;
-        if (session->isDirty())
-            session->flush();
-    }
+    Q_UNUSED(index);
+    ReaderWorkspace *previous = m_activeWorkspace;
+    bindWorkspace(currentWorkspace());
+    if (previous && previous != m_activeWorkspace)
+        previous->session()->flush();
+    if (m_activeWorkspace)
+        m_settings->setLastBookId(m_activeWorkspace->session()->bookId());
+    setStatus({});
     updateActions();
     updateWindowTitle();
-    updateSessionStatus();
-    if (!m_fullscreen)
-        statusBar()->setVisible(index == 0);
 }
 
 void MainWindow::onTabCloseRequested(int index)
@@ -790,11 +663,7 @@ void MainWindow::onTabCloseRequested(int index)
         return;
     if (!saveSession(session, true))
         return;
-    m_tabs->removeTab(index);
-    m_sessions.removeAll(session);
-    if (m_shortcutView == session->view())
-        setShortcutScope(nullptr);
-    delete session;
+    detachSession(session);
     updateOpenTabs();
     updateActions();
     updateWindowTitle();
@@ -848,13 +717,7 @@ bool MainWindow::closeSessionForBook(const QString &bookId)
             return false;
         if (!saveSession(session, true))
             return false;
-        const int index = m_tabs->indexOf(session->workspace());
-        if (index > 0)
-            m_tabs->removeTab(index);
-        m_sessions.removeAll(session);
-        if (m_shortcutView == session->view())
-            setShortcutScope(nullptr);
-        delete session;
+        detachSession(session);
         updateOpenTabs();
         updateActions();
         updateWindowTitle();
@@ -933,31 +796,10 @@ void MainWindow::rotateClockwise()
         currentSession()->view()->rotateBy(90);
 }
 
-void MainWindow::pageChanged(int page)
-{
-    if (!currentSession())
-        return;
-    currentSession()->view()->goToPage(page - 1);
-}
-
-void MainWindow::zoomEdited()
-{
-    if (!currentSession() || !m_zoomCombo)
-        return;
-    QString text = m_zoomCombo->currentText().trimmed();
-    text.remove(QLatin1Char('%'));
-    bool ok = false;
-    const double value = text.toDouble(&ok);
-    if (!ok || value < 25.0 || value > 1200.0) {
-        updateSessionStatus();
-        return;
-    }
-    currentSession()->setZoomMode(ZoomMode::Fixed);
-    currentSession()->view()->setZoom(value / 100.0);
-}
-
 void MainWindow::updateActions()
 {
+    if (!m_statusLabel)
+        return;
     DocumentSession *session = currentSession();
     const bool reader = session != nullptr;
     m_saveAction->setEnabled(reader);
@@ -973,51 +815,11 @@ void MainWindow::updateActions()
     m_rotateAction->setEnabled(reader);
     if (m_fullscreenAction)
         m_fullscreenAction->setEnabled(reader);
-    if (m_pageSpin)
-        m_pageSpin->setEnabled(reader);
-    if (m_zoomCombo)
-        m_zoomCombo->setEnabled(reader);
     for (QAction *action : m_toolActions)
         action->setEnabled(reader);
-    m_importAction->setEnabled(m_manager && m_manager->isOpen());
+    m_importAction->setEnabled(m_manager->isOpen());
+    updateRibbonState();
     updateSessionStatus();
-}
-
-void MainWindow::updateSessionStatus()
-{
-    DocumentSession *session = currentSession();
-    if (!session) {
-        m_statusLabel->setText(tr("书库模式"));
-        if (m_pageSpin) {
-            QSignalBlocker blocker(m_pageSpin);
-            m_pageSpin->setRange(1, 1);
-            m_pageSpin->setValue(1);
-        }
-        if (m_zoomCombo) {
-            QSignalBlocker blocker(m_zoomCombo);
-            m_zoomCombo->setEditText(QString());
-        }
-        return;
-    }
-    PdfView *view = session->view();
-    const int pageCount = std::max(1, view->pageCount());
-    if (m_pageSpin) {
-        QSignalBlocker blocker(m_pageSpin);
-        m_pageSpin->setRange(1, pageCount);
-        m_pageSpin->setValue(view->currentPage() + 1);
-    }
-    if (m_zoomCombo) {
-        QSignalBlocker blocker(m_zoomCombo);
-        m_zoomCombo->setEditText(QStringLiteral("%1%").arg(qRound(view->zoom() * 100.0)));
-    }
-    if (m_pageLabel)
-        m_pageLabel->setText(tr("页码 / %1").arg(pageCount));
-    m_statusLabel->setText(tr("第 %1 / %2 页 · %3% · 旋转 %4° · 缓存 %5 MiB")
-                               .arg(view->currentPage() + 1)
-                               .arg(pageCount)
-                               .arg(qRound(view->zoom() * 100.0))
-                               .arg(view->rotation())
-                               .arg(view->renderer()->cacheBytes() / (1024.0 * 1024.0), 0, 'f', 1));
 }
 
 void MainWindow::updateTabTitle(DocumentSession *session)
@@ -1044,36 +846,16 @@ void MainWindow::updateWindowTitle()
     setWindowModified(session ? session->isDirty() : false);
 }
 
-void MainWindow::updateToolBarState()
-{
-    updateActions();
-}
-
-void MainWindow::updatePageControls()
-{
-    updateSessionStatus();
-}
-
-void MainWindow::setShortcutScope(QWidget *view)
-{
-    if (m_shortcutView) {
-        for (QAction *action : m_toolActions)
-            m_shortcutView->removeAction(action);
-        for (QAction *action : {m_undoAction, m_redoAction, m_deleteAction, m_editNoteAction})
-            m_shortcutView->removeAction(action);
-    }
-    m_shortcutView = view;
-    if (view) {
-        for (QAction *action : m_toolActions)
-            view->addAction(action);
-        for (QAction *action : {m_undoAction, m_redoAction, m_deleteAction, m_editNoteAction})
-            view->addAction(action);
-    }
-}
-
 void MainWindow::setStatus(const QString &message)
 {
-    statusBar()->showMessage(message, 5000);
+    if (!m_feedbackLabel)
+        return;
+    m_feedbackLabel->setText(message);
+    m_feedbackLabel->setToolTip(message);
+    if (message.isEmpty())
+        m_feedbackTimer->stop();
+    else
+        m_feedbackTimer->start();
 }
 
 void MainWindow::showError(const QString &title, const QString &message)
@@ -1083,6 +865,8 @@ void MainWindow::showError(const QString &title, const QString &message)
 
 void MainWindow::showPreferences()
 {
+    if (auto *workspace = currentWorkspace())
+        workspace->flushPendingStyle();
     SettingsDialog dialog(m_settings, m_themes, this);
     if (dialog.exec() != QDialog::Accepted)
         return;
@@ -1159,41 +943,33 @@ void MainWindow::restoreLastSession()
 
 void MainWindow::toggleFullscreen()
 {
-    if (!currentWorkspace())
+    if (!m_activeWorkspace)
         return;
     if (!m_fullscreen) {
         m_savedWindowState = saveState();
         m_savedGeometry = saveGeometry();
-        m_savedMenuVisible = menuBar()->isVisible();
-        m_savedStatusVisible = statusBar()->isVisible();
-        m_savedTabBarVisible = m_tabs->tabBar()->isVisible();
+        m_savedWindowFlags = windowState();
         m_fullscreen = true;
-        if (m_fullscreenAction) {
-            m_fullscreenAction->setChecked(true);
-            m_fullscreenAction->setText(tr("退出全屏"));
-        }
-        menuBar()->hide();
+        m_fullscreenAction->setChecked(true);
+        m_fullscreenAction->setText(tr("退出全屏"));
+        m_activeWorkspace->setFullscreenMode(true);
+        if (ribbonBar()->isMinimumMode())
+            ribbonBar()->ribbonStackedWidget()->hide();
+        ribbonBar()->hide();
         statusBar()->hide();
         m_tabs->tabBar()->hide();
-        if (ReaderWorkspace *workspace = currentWorkspace())
-            workspace->setFullscreenMode(true);
         showFullScreen();
     } else {
         m_fullscreen = false;
-        if (m_fullscreenAction) {
-            m_fullscreenAction->setChecked(false);
-            m_fullscreenAction->setText(tr("全屏"));
-        }
+        m_fullscreenAction->setChecked(false);
+        m_fullscreenAction->setText(tr("全屏"));
+        m_activeWorkspace->setFullscreenMode(false);
         showNormal();
-        if (!m_savedGeometry.isEmpty())
-            restoreGeometry(m_savedGeometry);
-        if (!m_savedWindowState.isEmpty())
-            restoreState(m_savedWindowState);
-        menuBar()->setVisible(m_savedMenuVisible);
-        statusBar()->setVisible(m_savedStatusVisible && m_tabs->currentIndex() == 0);
-        m_tabs->tabBar()->setVisible(m_savedTabBarVisible);
-        if (ReaderWorkspace *workspace = currentWorkspace())
-            workspace->setFullscreenMode(false);
+        restoreGeometry(m_savedGeometry);
+        setWindowState(m_savedWindowFlags);
+        ribbonBar()->show();
+        statusBar()->show();
+        m_tabs->tabBar()->show();
     }
 }
 
@@ -1201,19 +977,19 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
     Q_UNUSED(watched);
     if (event->type() != QEvent::KeyPress)
-        return QMainWindow::eventFilter(watched, event);
+        return SARibbonMainWindow::eventFilter(watched, event);
     auto *keyEvent = static_cast<QKeyEvent *>(event);
     if (keyEvent->key() != Qt::Key_Escape || keyEvent->isAutoRepeat())
-        return QMainWindow::eventFilter(watched, event);
+        return SARibbonMainWindow::eventFilter(watched, event);
     if (QApplication::activeWindow() != this)
-        return QMainWindow::eventFilter(watched, event);
+        return SARibbonMainWindow::eventFilter(watched, event);
     if (QApplication::activeModalWidget() || QApplication::activePopupWidget())
-        return QMainWindow::eventFilter(watched, event);
+        return SARibbonMainWindow::eventFilter(watched, event);
 
     QWidget *focus = QApplication::focusWidget();
     if (qobject_cast<QLineEdit *>(focus) || qobject_cast<QPlainTextEdit *>(focus)
         || qobject_cast<QTextEdit *>(focus) || qobject_cast<QAbstractSpinBox *>(focus))
-        return QMainWindow::eventFilter(watched, event);
+        return SARibbonMainWindow::eventFilter(watched, event);
 
     if (ReaderWorkspace *workspace = currentWorkspace()) {
         if (workspace->closeTransientUi())
@@ -1223,7 +999,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             return true;
         }
     }
-    return QMainWindow::eventFilter(watched, event);
+    return SARibbonMainWindow::eventFilter(watched, event);
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)

@@ -688,6 +688,41 @@ BookInfo LibraryView::selectedBook() const
     return m_manager ? m_manager->bookInfo(selectedBookId()) : BookInfo();
 }
 
+bool LibraryView::coverView() const
+{
+    return m_coverMode;
+}
+
+bool LibraryView::canRunCommand(Command command) const
+{
+    if (!m_manager->isOpen())
+        return false;
+    const BookInfo book = selectedBook();
+    switch (command) {
+    case Command::NewShelf: case Command::Covers: case Command::List:
+        return true;
+    case Command::Favorite: case Command::Trash:
+        return !book.id.isEmpty() && !book.deleted;
+    case Command::Restore:
+        return !book.id.isEmpty() && book.deleted;
+    }
+    return false;
+}
+
+void LibraryView::runCommand(Command command)
+{
+    if (!canRunCommand(command))
+        return;
+    switch (command) {
+    case Command::NewShelf: createShelf(); break;
+    case Command::Favorite: toggleFavorite(); break;
+    case Command::Trash: moveToTrash(); break;
+    case Command::Restore: restoreBook(); break;
+    case Command::Covers: onViewModeToggled(true); break;
+    case Command::List: onViewModeToggled(false); break;
+    }
+}
+
 void LibraryView::onBookSelectionChanged()
 {
     refreshInfo();
@@ -695,6 +730,7 @@ void LibraryView::onBookSelectionChanged()
 
 void LibraryView::refreshInfo()
 {
+    emit commandStateChanged();
     const QListWidgetItem *item = m_books ? m_books->currentItem() : nullptr;
     if (item && item->data(Qt::UserRole).toString() == QStringLiteral("shelf")) {
         const QString shelfId = item->data(Qt::UserRole + 1).toString();

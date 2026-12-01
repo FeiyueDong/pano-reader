@@ -38,6 +38,10 @@ public:
     void selectBook(const QString &bookId);
     void importBooks();
     void importFiles(const QStringList &paths);
+    enum class Command { NewShelf, Favorite, Trash, Restore, Covers, List };
+    bool canRunCommand(Command command) const;
+    void runCommand(Command command);
+    bool coverView() const;
     void setBeforeTrashHandler(std::function<bool(const QString &)> handler)
     {
         m_beforeTrash = std::move(handler);
@@ -45,6 +49,7 @@ public:
 
 signals:
     void bookOpenRequested(const QString &bookId);
+    void commandStateChanged();
     void statusMessage(const QString &message);
 
 private slots:

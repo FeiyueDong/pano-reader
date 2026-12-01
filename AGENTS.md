@@ -9,7 +9,7 @@
 ```bash
 # 默认：正式程序及内部静态库，不包含测试、诊断或 Demo
 xmake f -c -m debug --qt=/home/yue/Qt/6.12.0/gcc_64 \
-  --build_tests=n --build_tools=n --build_demo=n --build_markdown_demo=n --build_ribbon_demo=n
+  --build_tests=n --build_tools=n --build_demo=n --build_markdown_demo=n --build_ribbon_demo=n --build_ribbon_demo=n
 xmake -j4
 
 # 功能探针 / 性能诊断
@@ -38,7 +38,9 @@ Demo 默认关闭，由三个独立根选项按需包含：
 - 探针是稀疏检查，不替代人工 GUI 测试。添加探针时优先覆盖数据安全、格式契约、
   坐标变换和持久化闭环，避免为每个控件写脆弱的 UI 测试。
 - `demo/` 内的目标由根工程按选项包含，正式目标不链接 Demo 源码。Phase 3.2 起 MD4C/JKQT 是正式笔记模块的正常依赖；关闭 Markdown Demo
-  只排除 Demo 自身目标，不排除正式渲染模块。Ribbon Demo 的 SARibbon 依赖仅在该选项开启时探测。
+  只排除 Demo 自身目标，不排除正式渲染模块。
+- 正式应用与独立 Ribbon Demo 共用 SARibbon v2.9.8 静态安装，由 `src/buildcfg/saribbon.lua` 管理。
+  先按 README 使用同一 Qt SDK、架构和模式准备依赖。一般 xmake 构建只使用本地库。
 - Ribbon Demo 使用内存中的模拟工作区和独立应用命名空间。验证以 Demo 实际交互和构建隔离为主，
   单独修改该 Demo 时无需运行正式功能探针。
 
@@ -157,7 +159,7 @@ Demo 默认关闭，由三个独立根选项按需包含：
 - 快捷颜色编辑按槽位编号进行，允许槽位颜色重复；仍按工具分别保存。
 - `annotations.json` 只接受 schema 3；旧 schema 1/2 拒绝读取且文件不变。
 
-## Phase 4.0.2 界面与阅读体验
+## Phase 4.0.2 界面与阅读体验（Ribbon 迁移前）
 
 - 主题颜色统一由 `ThemeManager::ThemeColors`/`styleSheet()` 生成，不在窗口代码里散落
   写死浅色或深色值；主题切换不得改变阅读位置、标注、草稿、搜索或撤销栈。
@@ -167,3 +169,13 @@ Demo 默认关闭，由三个独立根选项按需包含：
   选中标注。选中对象的属性只在右侧“格式”面板修改。
 - `pano-phase2-probe` 额外覆盖分组按钮成员数量、菜单切换与“左键记住上次工具”；涉及
   阅读器工具栏或主题时同时运行主题探针。
+
+## Phase 4.0.3.2 正式 Ribbon
+
+- 主窗口拥有一套 Ribbon 和共享状态栏。阅读工作区保留画布、侧栏和临时交互。
+- 依赖活动文档的命令统一绑定当前工作区。切换文档时处理待保存的工具预设和临时绘图，
+  保留文档工具和笔记编辑草稿。折叠属于 `workspace.json` 本机设置。
+- Ribbon 的快捷颜色和样式只改工具预设，右侧格式面板只改对象。单双页与连续阅读
+  使用既有布局接口。改动场景联动、工具、状态栏或全屏时运行 Phase 1/2 和主题探针；
+  涉及笔记入口时同时运行笔记和报告探针。
+- 本阶段的独立运行、桌面视觉和交互验收由用户完成；保留已有探针的离屏截图行为。

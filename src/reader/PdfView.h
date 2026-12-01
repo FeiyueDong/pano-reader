@@ -148,6 +148,7 @@ public:
     bool hasTextSelection() const;
     bool hasRegionSelection() const;
     void clearTemporarySelections();
+    bool cancelTransientInteraction();
     bool handleEscape();
     bool copySelectionOrAnnotation();
     bool pasteAnnotation(const QPointF &viewPos = QPointF());

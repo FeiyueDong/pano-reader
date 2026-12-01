@@ -28,6 +28,7 @@ struct AppSettings {
     bool libraryInfoVisible = true;
     int libraryNavWidth = 230;
     int libraryInfoWidth = 340;
+    bool ribbonCollapsed = false;
     bool readerLeftVisible = true;
     bool readerRightVisible = true;
     int readerLeftWidth = 240;
@@ -69,6 +70,7 @@ public:
     void setDefaultImportMode(ImportMode mode);
     void setLibraryCoverView(bool cover);
     void setLibraryPanelState(bool navVisible, bool infoVisible, int navWidth, int infoWidth);
+    void setRibbonCollapsed(bool collapsed) { m_settings.ribbonCollapsed = collapsed; }
     void setReaderPanelState(bool leftVisible, bool rightVisible, int leftWidth, int rightWidth);
     void setDefaultReadingLayout(const QString &layoutMode, ZoomMode zoomMode, bool firstPageAlone);
     void setPageGap(int gap);

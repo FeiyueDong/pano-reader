@@ -3,7 +3,8 @@
 PANO 是一款本地优先的 PDF 阅读与标注工作区。它把 PDF 视为只读源文件，在独立的书库
 目录中保存标注、阅读状态和 Markdown 笔记；不依赖账号、云端或网络。
 
-当前版本是 Phase 4.0.2 阅读与界面体验精修版本。正式程序采用模块化静态库构建；
+当前阶段为 Phase 4.0.3.2。正式主窗口使用 SARibbon 紧凑三行布局，保留系统原生标题栏。
+Ribbon 提供文件、书库、阅读、标注、笔记五个页面，与下方多文档工作区联动。
 笔记编辑器使用 MD4C + JKQTMathText 渲染 Markdown/公式，提供两栏预览、格式工具栏、
 查找、字号持久化和笔记/树导出；笔记可以生成连续阅读文档并通过 ZIP 携带真实图片。
 阅读器继续使用独立 `Note` 模型、`NoteTree` 和
@@ -14,7 +15,7 @@ Phase 4.0.1 在阅读器中加入文本波浪线、单向/双向箭头、折线�
 `annotations.json` schema 3；旧 schema 1/2 文件只读拒绝，不自动迁移或降级。
 格式面板修改只作用于当前选中对象，不改变工具默认样式。
 
-Phase 4.0.2 统一了四套主题的调色板与控件样式，阅读器工具栏把标注工具按文本、线、
+Phase 4.0.2 统一了四套主题的调色板与控件样式，当时的阅读器工具栏把标注工具按文本、线、
 形状和画笔拆分成分组按钮，左键沿用上次工具、箭头切换成员，并记住上次选择。工具
 快捷颜色改为带工具形状预览的七槽网格，支持按槽位编辑且允许重复颜色。选中对象时
 顶部属性栏不再直接修改对象，而是显示提示并打开右侧“格式”面板。书库封面卡片加宽，
@@ -62,7 +63,7 @@ Phase 0 的 PDF Demo 和 Phase 3.0 Markdown Demo 归档在 [`demo/`](demo/)，�
   文本选择。文本和区域选区显示贴近选区的浮动操作条；支持文字/区域右键菜单。
 - 搜索与书签：Ctrl+F 全文搜索，结果列表按页显示并可前后跳转，临时高亮不写入标注；
   Ctrl+B 添加书签，书签独立保存、重命名、排序和删除。
-- 阅读界面：顶部主工具栏（阅读导航/缩放/布局/工具/辅助）+ 当前工具/对象属性栏；
+- 阅读界面采用 Ribbon、文档标签和共享状态栏。Ribbon 管理工具预设，右侧格式面板编辑对象；
   左侧目录/缩略图/书签/查找，右侧标注/笔记/详情；底部仅状态区。工具和属性可直接编辑。
 - 阅读交互：页码输入 + 上一页/下一页；非连续布局滚轮翻页、组语义和反向定位；页按钮
   与 PageUp/PageDown 语义分离；全屏 F11/右上角退出；统一 Esc 分层；导航历史记录真实
@@ -106,7 +107,7 @@ Phase 0 的 PDF Demo 和 Phase 3.0 Markdown Demo 归档在 [`demo/`](demo/)，�
 
 - C++20 编译器（Arch Linux / GCC 16 上长期验证；Windows 上使用 MSVC）
 - Qt 6.6 或更新的 Qt Widgets、Qt PDF、Qt SVG（图标着色）、Qt Xml（JKQTCommon 依赖）
-- xmake 3.x
+- xmake 3.x，SARibbon v2.9.8 静态库（依赖准备使用 CMake，Linux 使用 Ninja）
 - MD4C 0.6、JKQTMathText，以及随源码提供的 miniz 3.1.0（ZIP 导出；见
   [`docs/THIRD_PARTY_NOTICES.md`](docs/THIRD_PARTY_NOTICES.md)）
 - Linux 或 Windows 桌面环境；Linux 上 MD4C/JKQT 来自发行版包，Windows 上两者
@@ -117,17 +118,32 @@ Phase 0 的 PDF Demo 和 Phase 3.0 Markdown Demo 归档在 [`demo/`](demo/)，�
 
 ## 构建
 
-根目录 `xmake.lua` 是仓库唯一正式构建入口。默认只构建正式程序及其内部静态库，
-不探测或链接测试、诊断与 Demo 依赖：
+根目录 `xmake.lua` 是仓库唯一正式构建入口。先使用与 PANO 相同的 Qt 6 SDK
+和编译模式准备 SARibbon，脚本会核对固定版本归档的 SHA-256。
 
 ```bash
-xmake f -c -m debug --qt=/path/to/Qt/6.x.y/gcc_64 \
+qt=/path/to/Qt/6.x.y/gcc_64
+scripts/fetch-saribbon-linux.sh "$qt" debug
+xmake f -c -m debug --qt="$qt" \
   --build_tests=n --build_tools=n --build_demo=n --build_markdown_demo=n --build_ribbon_demo=n
 xmake -j4
 ```
 
+Windows MSVC x64 使用下列命令准备 SARibbon Release 库。
+
+```powershell
+$qt = 'C:\Qt\6.x.y\msvc2022_64'
+powershell -ExecutionPolicy Bypass -File scripts\fetch-saribbon-windows.ps1 -QtDir $qt -Mode Release
+```
+
+静态库安装到 `build/deps/saribbon/<平台>-<架构>-<模式>/install`。可用
+`SARIBBON_ROOT` 指向自备的 v2.9.8 静态安装。库与应用须匹配 Qt SDK、编译器、架构和模式。
+自备库使用上游 CMake 并关闭 QWindowKit。Windows Release 使用 `/MD`，Debug 使用
+`/MDd`，后者也需要匹配的 MD4C 和 JKQT 库。切换 SDK 或编译器后，使用 Linux
+`--rebuild` 或 Windows `-Force` 重建对应前缀。正常 xmake 构建只查找并链接本地库。
+
 默认只构建 `pano-reader` 及其内部静态库；测试探针、性能诊断和三个 Demo 都需要显式开启。
-正式程序现在需要 MD4C 和 JKQTMathText。默认在 `build/deps/jkqt/usr` 查找 JKQT、
+正式程序的笔记功能还需要 MD4C 和 JKQTMathText。默认在 `build/deps/jkqt/usr` 查找 JKQT、
 在 `build/deps/md4c/usr` 查找 MD4C；也可用 `JKQT_ROOT` / `MD4C_ROOT` 指向别的前缀。
 Linux 上首次准备可运行：
 
@@ -168,7 +184,7 @@ powershell -ExecutionPolicy Bypass -File scripts\fetch-md4c-windows.ps1
 可执行文件位于 `build/linux/x86_64/debug/pano-reader`（Linux）。发布构建把
 `-m debug` 换成 `-m release`。
 
-Windows 上的配置与构建（PowerShell，先执行过上面的 MD4C 与 JKQT 脚本）：
+Windows 上的配置与构建（PowerShell，先执行过上面的 SARibbon、MD4C 与 JKQT 脚本）：
 
 ```powershell
 xmake f -c -p windows -a x64 -m release --qt=C:\Qt\6.x.y\msvc2022_64 `
@@ -206,7 +222,7 @@ xmake build -j4 pano-markdown-demo
 
 Markdown Demo 依赖准备与详细说明见 [`demo/markdown/README.md`](demo/markdown/README.md)。
 Ribbon 技术验证 Demo 由 `--build_ribbon_demo=y` 单独启用，构建目标为 `pano-ribbon-demo`。
-固定依赖的准备方法见 [`demo/ribbon/README.md`](demo/ribbon/README.md)。
+它与正式程序共用上面的 SARibbon 静态安装。独立运行和验证操作见 [Ribbon Demo](demo/ribbon/README.md)。
 三个 Demo 选项可以独立关闭。探针名称仅在 `--build_tests=y` 时出现。
 
 ## 运行
@@ -276,7 +292,7 @@ PANO_CONFIG_DIR=/tmp/pano-config QT_QPA_PLATFORM=offscreen \
 布局、缩放模式、搜索/书签/导航、复制粘贴、橡皮连续擦除、滚轮翻页冷却、Shift 两点路径、
 属性栏高度、缩略图缓存与全屏退出；报告探针覆盖深层标题、来源页、报告归属标记、
 旧报告拒绝和 ZIP 不覆盖；Phase 2 探针还覆盖波浪线/折线/箭头与格式面板截图。
-不替代人工 GUI 验收。Phase 4.0.2 见
+不替代人工 GUI 验收。正式 Ribbon 的构建与验证记录见 [Phase 4.0.3.2](docs/development/log/phase4.0.3.2-results.md)。Phase 4.0.2 见
 [`phase4.0.2-results.md`](docs/development/log/phase4.0.2-results.md)，Phase 4.0.1.1 见
 [`phase4.0.1.1-results.md`](docs/development/log/phase4.0.1.1-results.md)，Phase 4.0.1 见
 [`phase4.0.1-results.md`](docs/development/log/phase4.0.1-results.md)，Phase 3.3.1 见
@@ -319,8 +335,7 @@ PANO_CONFIG_DIR=/tmp/pano-config QT_QPA_PLATFORM=offscreen \
 - P01 大 PDF 打开性能只做了文档加载/首屏测量（864 页扫描件：load 5 ms、几何 97 ms、
   首屏 45 ms，本机 Qt PDF）。应用打开时在同一只读文件上计算一次 SHA-256 并加载 PDF。
   这一步仍同步执行，大文件异步校验留待后续阶段。
-- 全屏只保留阅读画布和右上角退出按钮，F11/Esc 可用；工具栏/菜单在部分主题下仍有细节
-  样式可打磨。
+- Ribbon 在各主题、窄窗口与高 DPI 下的桌面呈现待人工验收。
 - 多文档切换、缩略图快速切换、真实拖拽手势和大书库回归仍需人工验收。
 - 本阶段不包含云同步、账号、移动端或多人协作。
 

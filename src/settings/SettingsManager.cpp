@@ -92,6 +92,7 @@ void SettingsManager::load()
                 qBound(160, root.value(QStringLiteral("library_nav_width")).toInt(230), 420);
             m_settings.libraryInfoWidth =
                 qBound(240, root.value(QStringLiteral("library_info_width")).toInt(340), 560);
+            m_settings.ribbonCollapsed = root.value(QStringLiteral("ribbon_collapsed")).toBool(false);
             m_settings.readerLeftVisible =
                 root.value(QStringLiteral("reader_left_visible")).toBool(true);
             m_settings.readerRightVisible =
@@ -149,6 +150,7 @@ bool SettingsManager::save(QString *errorMessage)
     workspace.insert(QStringLiteral("library_info_visible"), m_settings.libraryInfoVisible);
     workspace.insert(QStringLiteral("library_nav_width"), m_settings.libraryNavWidth);
     workspace.insert(QStringLiteral("library_info_width"), m_settings.libraryInfoWidth);
+    workspace.insert(QStringLiteral("ribbon_collapsed"), m_settings.ribbonCollapsed);
     workspace.insert(QStringLiteral("reader_left_visible"), m_settings.readerLeftVisible);
     workspace.insert(QStringLiteral("reader_right_visible"), m_settings.readerRightVisible);
     workspace.insert(QStringLiteral("reader_left_width"), m_settings.readerLeftWidth);

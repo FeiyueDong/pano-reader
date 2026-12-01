@@ -15,6 +15,7 @@ class RegionCaptureOverlay : public QWidget
 
 public:
     explicit RegionCaptureOverlay(QWidget *parent = nullptr);
+    void cancelCapture();
 
 signals:
     void regionSelected(const QRect &rect);

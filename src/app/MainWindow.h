@@ -1,18 +1,24 @@
 #pragma once
 
 #include <QByteArray>
-#include <QMainWindow>
+#include <SARibbonMainWindow.h>
+#include <QHash>
 #include <QVector>
+
+#include <functional>
+
+#include "reader/PdfView.h"
 
 class QAction;
 class QActionGroup;
 class QCloseEvent;
-class QComboBox;
 class QLabel;
-class QSpinBox;
+class QLineEdit;
+class QSlider;
+class QTimer;
+class SARibbonCategory;
 class QStackedWidget;
 class QTabWidget;
-class QToolBar;
 
 namespace pano {
 
@@ -23,7 +29,7 @@ class LibraryManager;
 class SettingsManager;
 class ThemeManager;
 
-class MainWindow : public QMainWindow
+class MainWindow : public SARibbonMainWindow
 {
     Q_OBJECT
 
@@ -64,15 +70,23 @@ private slots:
     void fitWidth();
     void fitPage();
     void rotateClockwise();
-    void pageChanged(int page);
-    void zoomEdited();
 
 private:
     void buildUi();
     void buildActions();
-    void buildMenus();
-    void buildToolBar();
+    void buildRibbon();
+    void buildReadingRibbon(SARibbonCategory *page);
+    void buildMarkupRibbon(SARibbonCategory *page);
+    void buildNotesRibbon(SARibbonCategory *page);
     void buildStatusBar();
+    QLineEdit *addPageField(QWidget *parent);
+    QLineEdit *addZoomField(QWidget *parent);
+    void bindWorkspace(ReaderWorkspace *workspace);
+    void updateRibbonState();
+    void applyRibbonAppearance();
+    QAction *toolAction(PdfView::Tool tool) const;
+    QAction *ribbonAction(const QString &label, const QString &icon, bool reader,
+                          const std::function<void()> &run);
     QWidget *buildWelcomePage();
     DocumentSession *currentSession() const;
     ReaderWorkspace *currentWorkspace() const;
@@ -83,13 +97,10 @@ private:
     void updateOpenTabs();
     bool closeAllSessions(bool prompt);
     bool closeSessionForBook(const QString &bookId);
-    void setShortcutScope(QWidget *view);
     bool saveSession(DocumentSession *session, bool promptOnFailure);
     void updateTabTitle(DocumentSession *session);
     void updateWindowTitle();
-    void updateToolBarState();
     void applyThemeFromSettings();
-    void updatePageControls();
     void setStatus(const QString &message);
     void showError(const QString &title, const QString &message);
     void updateLibraryTab();
@@ -108,6 +119,7 @@ private:
     QAction *m_openLibraryAction = nullptr;
     QAction *m_importAction = nullptr;
     QAction *m_saveAction = nullptr;
+    QAction *m_closeLibraryAction = nullptr;
     QAction *m_closeTabAction = nullptr;
     QAction *m_quitAction = nullptr;
     QAction *m_undoAction = nullptr;
@@ -126,16 +138,43 @@ private:
     QAction *m_fullscreenAction = nullptr;
     QActionGroup *m_toolGroup = nullptr;
     QVector<QAction *> m_toolActions;
-    QSpinBox *m_pageSpin = nullptr;
-    QComboBox *m_zoomCombo = nullptr;
-    QLabel *m_pageLabel = nullptr;
-    QWidget *m_shortcutView = nullptr;
+    struct PageField { QLineEdit *edit; QLabel *total; };
+    QList<PageField> m_pageFields;
+    QList<QLineEdit *> m_zoomFields;
+    QList<QAction *> m_readerActions;
+    QList<QAction *> m_canvasShortcuts;
+    QList<QAction *> m_workspaceShortcuts;
+    QHash<int, QAction *> m_noteActions;
+    QHash<int, QAction *> m_libraryActions;
+    QAction *m_firstPage = nullptr;
+    QAction *m_prevPage = nullptr;
+    QAction *m_nextPage = nullptr;
+    QAction *m_lastPage = nullptr;
+    QAction *m_back = nullptr;
+    QAction *m_forward = nullptr;
+    QAction *m_singlePage = nullptr;
+    QAction *m_facingPages = nullptr;
+    QAction *m_continuous = nullptr;
+    QAction *m_firstPageAlone = nullptr;
+    QAction *m_leftSidebar = nullptr;
+    QAction *m_rightSidebar = nullptr;
+    QAction *m_formatPanel = nullptr;
+    QAction *m_arrowTool = nullptr;
+    QAction *m_lastArrowTool = nullptr;
+    QAction *m_ribbonFold = nullptr;
+    QStackedWidget *m_styleHost = nullptr;
+    QStackedWidget *m_colorsHost = nullptr;
+    QLabel *m_feedbackLabel = nullptr;
+    QTimer *m_feedbackTimer = nullptr;
+    QSlider *m_zoomSlider = nullptr;
+    ReaderWorkspace *m_activeWorkspace = nullptr;
+    int m_ribbonScene = -1;
+    int m_lastReaderRibbon = 2;
+    bool m_restoringRibbonMode = true;
     bool m_fullscreen = false;
+    Qt::WindowStates m_savedWindowFlags;
     QByteArray m_savedWindowState;
     QByteArray m_savedGeometry;
-    bool m_savedMenuVisible = true;
-    bool m_savedStatusVisible = true;
-    bool m_savedTabBarVisible = true;
 };
 
 } // namespace pano

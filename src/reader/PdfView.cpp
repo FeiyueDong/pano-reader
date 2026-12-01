@@ -2301,13 +2301,13 @@ void PdfView::clearTemporarySelections()
         emit regionSelectionChanged();
 }
 
-bool PdfView::handleEscape()
+bool PdfView::cancelTransientInteraction()
 {
     if (m_dragMode == DragMode::Erase) {
         cancelErase();
         return true;
     }
-    if (m_dragMode != DragMode::None) {
+    if (m_dragMode != DragMode::None || m_multiActive) {
         m_dragMode = DragMode::None;
         m_multiActive = false;
         m_multiPoints.clear();
@@ -2324,6 +2324,13 @@ bool PdfView::handleEscape()
         clearTemporarySelections();
         return true;
     }
+    return false;
+}
+
+bool PdfView::handleEscape()
+{
+    if (cancelTransientInteraction())
+        return true;
     if (m_tool != Tool::Select) {
         setTool(Tool::Select);
         return true;
