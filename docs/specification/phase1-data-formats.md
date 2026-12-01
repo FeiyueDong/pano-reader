@@ -127,16 +127,16 @@
 - 删除书架只删除书架及其成员关系，不删除书籍文件或书籍索引；子书架上移到被删书架
   的父级。
 
-## 6. `annotations.json`（schema 3）
+## 6. `annotations.json`（schema 4）
 
-Phase 3.1 起，标注与笔记分开存储：标注只描述页面几何与样式，笔记是拥有稳定 ID 的独立
+Phase 3.1 起，标注与笔记分开存储：标注描述页面几何、样式及适用的独立内容，笔记是拥有稳定 ID 的独立
 对象，可放在书库根或笔记树分组下，并可选地关联一个标注。一个标注最多关联一条笔记，
 一条笔记最多关联一个标注。
 
 ```json
 {
   "format": "pano-annotations",
-  "schema_version": 3,
+  "schema_version": 4,
   "book_id": "0e9b4d3a-6f6f-4c86-9d5c-1f0b2f46f1a1",
   "annotations": [
     {
@@ -194,7 +194,10 @@ Phase 3.1 起，标注与笔记分开存储：标注只描述页面几何与样�
 | `ellipse` | 椭圆 | `x`, `y`, `width`, `height` |
 | `pencil` | 铅笔路径 | `points` |
 | `highlighter` | 荧光笔路径 | `points` |
-| `note_point` | 定位笔记 | `point` |
+| `note_point` | 便签定位 | `point` |
+| `text_box` | 文本框 | `x`, `y`, `width`, `height` |
+| `image` | 图片 | 同文本框 |
+| `link` | 链接 | 同文本框 |
 
 折线和多边形的顶点必须为有限数，禁止相邻重复点；多边形至少 3 个非共线顶点
 （面积不得接近零）。读取、新建草稿和顶点拖动使用同一校验，非法 JSON 整份拒绝。
@@ -210,12 +213,38 @@ Phase 3.1 起，标注与笔记分开存储：标注只描述页面几何与样�
   `strike_out`、`excerpt`、`p1`/`p2`；正式写入只使用上表名称。
 - 标注对象不再包含 `note` 字段；旧数据中的 `note` 不会被自动迁移。
 
+三个内容标注均使用未旋转页面的 pt 坐标，矩形尺寸必须为正，几何必须落在有效页面。
+独立内容写入 `content`，与原文选区的 `geometry.text` 分开。
+
+| 类型 | `content` 字段 |
+| --- | --- |
+| `text_box` | `text` 为非空纯文本，最多 65536 字符 |
+| `image` | `asset` 为书籍内规范化的 `assets/` 相对路径 |
+| `link` | `target_type` 为 `url` 或 `file`，另有 `target` 和非空 `label`，分别最多 4096 和 512 字符 |
+
+图片导入支持 PNG、JPEG、WebP、BMP，保存时转为 PNG，单文件最多 20 MiB，图像边长最多
+8192 像素，总像素数最多 2400 万。图片路径拒绝绝对路径、UNC、盘符、反斜杠、`..`、
+符号链接和书籍目录逃逸。合法引用缺失或损坏时保留标注并绘制占位。图片替换和删除保留
+可供撤销、重做的原资源。书籍内复制可复用图片，跨书籍粘贴须重新导入图片数据。
+
+网页目标使用含有效主机名的严格 HTTP/HTTPS URL，禁止用户信息。文件目标使用绝对路径，
+Windows 路径保存为正斜杠形式。系统打开仅由明确交互触发。本地文件打开校验存在性、
+普通文件、扩展名与内容类型，首版支持 PDF、纯文本、PNG、JPEG、WebP、BMP。
+
+独立的剪贴板 MIME `application/x-pano-annotation+json` 继续读取旧形状的 schema 1。
+内容标注使用 MIME schema 2，图片另带 `application/x-pano-annotation-image` 字节数据。
+接收书籍导入经校验的图片字节，并重建该书籍的 `assets/` 引用。标准图片 MIME 可用于
+创建图片标注。剪贴板与正式标注文件各自独立版本控制。
+
 ### 6.2 样式
 
 - `stroke_color`：`#AARRGGBB`。
 - `stroke_width_pt`：页面 pt，`0 < width <= 200`。
 - `fill_color`：`#AARRGGBB` 或 `null`。
 - `opacity`：`0..1`。
+- 文本框和链接支持 `font_family`（空字符串使用默认字体）、`font_size_pt`（4..144 pt，
+  默认 12）、`text_color`（`#AARRGGBB`）和 `text_alignment`（`left`、`center`、`right`）。
+  图片仅应用整体 `opacity`。文本框超出边界的文字在显示时裁剪，完整正文仍保存在 `content`。
 - `blend_mode`：`normal` 或 `multiply`。
 - `line_style`：可选，`solid`（默认）、`dash`、`dot`、`dash_dot`、`dash_dot_dot`；
   旧文件缺省按 `solid` 读取。
@@ -259,12 +288,14 @@ Phase 3.1 起，标注与笔记分开存储：标注只描述页面几何与样�
 
 ### 6.6 校验与兼容
 
-- 打开时校验 `format`、`schema_version == 3`、`book_id`、标注 ID 唯一、笔记 ID 唯一、
+- 打开时校验 `format`、`schema_version` 为 3 或 4、`book_id`、标注 ID 唯一、笔记 ID 唯一、
   笔记关联目标存在且一对一、树引用存在且无重复/循环、每条笔记恰好出现一次。
 - 任一校验失败必须拒绝本次加载并保留原文件，不得写回空模型或部分数据。
-- 正式标注文件统一使用 schema 3，不再根据内容选择版本，也不降级。
-- `schema_version` 为 1、2 或未知值时拒绝读取，错误信息说明需要 schema 3。
-  不自动迁移、不写兼容字段；旧书库需先备份，在独立副本中完成显式转换后才能使用。
+- 正式写入统一使用 schema 4。schema 3 只接受既有类型和样式，浏览、切换主题及无修改保存
+  都保留原始文件。当已有书籍首次确有修改需要写入时，显式保存需确认升级。保存前创建并
+  校验唯一的 `annotations.json.schema3-*.bak`，确认期间和备份后均重新检查原文件指纹。
+- 拒绝升级或备份失败时保留原文件与未提交的编辑，自动保存不能触发升级。旧版本无法读取
+  schema 4。schema 1、2 和未知版本拒绝读取。
 - 笔记、树、关联的修改与标注修改共用同一保存事务：外部修改指纹不一致时拒绝覆盖；
   `QSaveFile` 原子写入失败时保留内存中的未保存状态。
 - 书库统计的 `note_count` 取 `notes` 数组长度，`annotation_count` 取 `annotations`

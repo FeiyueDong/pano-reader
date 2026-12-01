@@ -1,5 +1,9 @@
 #pragma once
 
+#include <QCache>
+#include <QImage>
+#include <QSet>
+
 #include <QByteArray>
 #include <functional>
 #include <QObject>
@@ -59,6 +63,11 @@ public:
 
     bool load(QString *errorMessage);
     bool saveNow(QString *errorMessage = nullptr);
+    void setUpgradeConfirmation(std::function<bool()> confirm) { m_confirmUpgrade = std::move(confirm); }
+    QImage annotationImage(const QString &relativePath);
+    QByteArray annotationImageBytes(const QString &relativePath) const;
+    QString importAnnotationImage(const QByteArray &bytes, QSize *size, QString *error);
+    void discardUnpublishedAnnotationImage(const QString &relativePath);
     void flush();
 
     bool isDirty() const { return m_dirty; }
@@ -141,6 +150,16 @@ private:
     void captureReadingState();
     void saveReadingState();
     QByteArray annotationsFingerprint() const;
+    bool saveReadingData(const QJsonArray &annotations, const QJsonArray &notes,
+                         const QJsonArray &tree, QString *error);
+    bool safeAnnotationAsset(const QString &relativePath) const;
+    bool validateContentGeometry(const Annotation &annotation, QString *error) const;
+
+    int m_annotationSchema = 0;
+    QString m_schemaBackup;
+    std::function<bool()> m_confirmUpgrade;
+    QCache<QString, QImage> m_annotationImages{32768}; // KiB
+    QSet<QString> m_annotationAssets;
 
 
     LibraryManager *m_manager = nullptr;

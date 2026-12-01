@@ -46,7 +46,10 @@ public:
         Pencil,
         Highlighter,
         Eraser,
-        Note
+        Note,
+        TextBox,
+        Image,
+        Link
     };
     Q_ENUM(Tool)
 
@@ -157,6 +160,12 @@ public:
     bool handleEscape();
     bool copySelectionOrAnnotation();
     bool pasteAnnotation(const QPointF &viewPos = QPointF());
+    bool submitContentAnnotation(Annotation annotation, QString *error = nullptr);
+    void setAnnotationImageHandlers(std::function<QImage(const QString &)> render,
+                                    std::function<QByteArray(const QString &)> read,
+                                    std::function<QString(const QByteArray &, QSize *, QString *)> import,
+                                    std::function<void(const QString &)> discard,
+                                    std::function<AnnotationStyle()> preset);
     bool duplicateSelected();
     void setEraserRadius(int radius);
     void updateEraserCursor();
@@ -189,6 +198,9 @@ signals:
     void regionCaptureFinished(int page, const QImage &image);
     void regionActionRequested(PdfView::RegionAction action);
     void textMarkupRequested(pano::AnnotationType type);
+    void contentCreationRequested(const pano::Annotation &draft);
+    void contentEditRequested(const QString &annotationId);
+    void contentLinkRequested(const QString &annotationId);
     void noteRequested(const QString &annotationId);
     void notePointRequested(int pageIndex, const QPointF &pagePoint, const AnnotationStyle &style);
     void noteDeleteRequested(const QString &annotationId);
@@ -277,6 +289,13 @@ private:
     void eraseSegment(const QPointF &from, const QPointF &to);
     void commitErase();
     QString annotationClipboardJson() const;
+    QImage imageForAnnotation(const Annotation &annotation) const;
+    QRectF contentRect(int page, const QSizeF &size, const QPointF &center) const;
+    std::function<QImage(const QString &)> m_renderImage;
+    std::function<QByteArray(const QString &)> m_readImage;
+    std::function<QString(const QByteArray &, QSize *, QString *)> m_importImage;
+    std::function<void(const QString &)> m_discardImage;
+    std::function<AnnotationStyle()> m_imagePreset;
     void paintPage(QPainter &painter, int pageIndex, const QRectF &pageRectInView, const QTransform &pageToView);
     void paintSelectionOverlay(QPainter &painter);
     void paintSelectedAnnotationOutline(QPainter &painter);

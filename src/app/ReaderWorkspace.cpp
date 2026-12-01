@@ -171,6 +171,11 @@ QPixmap quickColorPreview(PdfView::Tool tool, const QColor &color)
 
 QString annotationExcerpt(const Annotation &annotation, int maxLength = 42)
 {
+    if (annotation.type == AnnotationType::TextBox)
+        return annotation.content.text.simplified().left(120);
+    if (annotation.type == AnnotationType::Link)
+        return annotation.content.label.left(120);
+
     QString text = annotation.text.simplified();
     if (text.size() > maxLength)
         text = text.left(maxLength - 1) + QChar(0x2026);
@@ -269,6 +274,9 @@ ReaderWorkspace::ReaderWorkspace(DocumentSession *session, QWidget *parent)
     connect(m_view, &PdfView::documentChanged, this, [this] {
         refreshAll();
     });
+    connect(m_view, &PdfView::contentCreationRequested, this, &ReaderWorkspace::editContentAnnotation);
+    connect(m_view, &PdfView::contentEditRequested, this, &ReaderWorkspace::editContentById);
+    connect(m_view, &PdfView::contentLinkRequested, this, &ReaderWorkspace::openContentLink);
     connect(m_view, &PdfView::noteRequested, this, &ReaderWorkspace::onNoteRequested);
     connect(m_view, &PdfView::notePointRequested, this, &ReaderWorkspace::onNotePointRequested);
     connect(m_view, &PdfView::noteDeleteRequested, this,
@@ -774,6 +782,9 @@ void ReaderWorkspace::buildToolStyleWidget()
     connect(m_blendCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this] { scheduleStyleApply(); });
     layout->addWidget(m_blendWidget, 2, 1);
+    m_toolTextStyle = new QPushButton(tr("文字样式…"), m_contextWidget);
+    layout->addWidget(m_toolTextStyle, 2, 1);
+    connect(m_toolTextStyle, &QPushButton::clicked, this, &ReaderWorkspace::editPresetTextStyle);
 
     m_eraserWidget = new QWidget(m_contextWidget);
     auto *eraserLayout = new QHBoxLayout(m_eraserWidget);
@@ -895,7 +906,10 @@ QWidget *ReaderWorkspace::buildAnnotationTab()
     m_annotationFilter->addItem(tr("椭圆"), QStringLiteral("ellipse"));
     m_annotationFilter->addItem(tr("铅笔"), QStringLiteral("pencil"));
     m_annotationFilter->addItem(tr("荧光笔"), QStringLiteral("highlighter"));
-    m_annotationFilter->addItem(tr("笔记点"), QStringLiteral("note_point"));
+    m_annotationFilter->addItem(tr("便签"), QStringLiteral("note_point"));
+    m_annotationFilter->addItem(tr("文本框"), QStringLiteral("text_box"));
+    m_annotationFilter->addItem(tr("图片"), QStringLiteral("image"));
+    m_annotationFilter->addItem(tr("链接"), QStringLiteral("link"));
     filterRow->addWidget(m_annotationFilter, 1);
     m_annotationSort = new QComboBox(page);
     m_annotationSort->addItem(tr("创建顺序"), 0);
@@ -917,6 +931,7 @@ QWidget *ReaderWorkspace::buildAnnotationTab()
 
     auto *splitter = new QSplitter(Qt::Vertical, page);
     m_annotationPreview = new QLabel(tr("选择页面中的标注，或从上方列表选择。"), page);
+    m_annotationPreview->setTextFormat(Qt::PlainText);
     m_annotationPreview->setWordWrap(true);
     m_annotationPreview->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_annotationPreview->setMinimumHeight(64);
@@ -1111,6 +1126,14 @@ QWidget *ReaderWorkspace::buildDetailPane()
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->setRowWrapPolicy(QFormLayout::WrapAllRows);
 
+    m_formatEditContent = new QPushButton(tr("编辑内容…"), m_detailFields);
+    form->addRow(m_formatEditContent);
+    connect(m_formatEditContent, &QPushButton::clicked, this, [this] {
+        editContentById(m_view->selectedAnnotationId());
+    });
+    m_formatTextStyle = new QPushButton(tr("文字样式…"), m_detailFields);
+    form->addRow(m_formatTextStyle);
+    connect(m_formatTextStyle, &QPushButton::clicked, this, &ReaderWorkspace::editObjectTextStyle);
     m_formatColorButton = new QPushButton(tr("选择颜色…"), m_detailFields);
     m_formatColorButton->setMaximumWidth(230);
     form->addRow(tr("颜色"), m_formatColorButton);
@@ -1544,6 +1567,12 @@ QListWidgetItem *ReaderWorkspace::makeAnnotationItem(const Annotation &annotatio
 
     auto *item = new QListWidgetItem(text);
     item->setData(Qt::UserRole, annotation.id);
+    if (annotation.isContentType()) {
+        const QString icon = annotation.type == AnnotationType::TextBox ? QStringLiteral("text-cursor")
+            : annotation.type == AnnotationType::Image ? QStringLiteral("images") : QStringLiteral("link");
+        item->setIcon(IconManager::instance()->icon(icon));
+        return item;
+    }
     QPixmap swatch(14, 14);
     swatch.fill(Qt::transparent);
     QPainter painter(&swatch);
@@ -1694,18 +1723,19 @@ void ReaderWorkspace::updateDetailPanel()
     const bool squiggly = type == AnnotationType::Squiggly;
     const bool lineLike = type == AnnotationType::Line || type == AnnotationType::Polyline;
     const bool fillable = type == AnnotationType::Rectangle || type == AnnotationType::Ellipse
-        || type == AnnotationType::Polygon;
+        || type == AnnotationType::Polygon || type == AnnotationType::TextBox || type == AnnotationType::Link;
+    const bool content = annotation->isContentType();
     const bool pencil = type == AnnotationType::Pencil;
     const bool highlighter = type == AnnotationType::Highlighter;
     const bool notePoint = type == AnnotationType::NotePoint;
 
-    const bool showColor = true;
+    const bool showColor = type != AnnotationType::Image;
     const bool showWidth = underlineLike || squiggly || lineLike || fillable || pencil || highlighter;
     const bool showLineStyle = underlineLike || lineLike || fillable || pencil;
     const bool showStroke = fillable;
     const bool showFill = fillable;
     const bool showEndings = lineLike;
-    const bool showBlend = !notePoint;
+    const bool showBlend = !notePoint && !content;
     const bool showOpacity = true;
 
     auto showRow = [this](QWidget *field, bool visible) {
@@ -1719,6 +1749,10 @@ void ReaderWorkspace::updateDetailPanel()
         }
     };
     Q_UNUSED(highlight);
+    m_formatEditContent->setText(type == AnnotationType::Image ? tr("替换图片…")
+        : type == AnnotationType::Link ? tr("编辑链接…") : tr("编辑内容…"));
+    showRow(m_formatEditContent, content);
+    showRow(m_formatTextStyle, type == AnnotationType::TextBox || type == AnnotationType::Link);
     showRow(m_formatColorButton, showColor);
     showRow(m_formatWidthSpin, showWidth);
     showRow(m_formatLineStyle, showLineStyle);
@@ -2301,6 +2335,9 @@ NoteEditDialog *ReaderWorkspace::ensureNoteDialog()
             m_rightTabs->setCurrentIndex(1);
     });
     connect(m_noteDialog, &NoteEditDialog::closed, this, [this] {
+        if (!m_captureNoteId.isEmpty() && m_view->isCapturingRegion())
+            m_view->cancelTransientInteraction();
+        m_captureNoteId.clear();
         refreshReadingData();
     });
     return m_noteDialog;
@@ -2866,7 +2903,11 @@ void ReaderWorkspace::buildQuickColorsWidget()
             auto *presets = m_session->toolPresets();
             const QString id = presetIdFor(m_view->tool());
             AnnotationStyle style = presets->style(id);
-            style.strokeColor = QColor(presets->quickColors(id).value(slot));
+            const QColor color(presets->quickColors(id).value(slot));
+            if (id == QLatin1String("text_box") || id == QLatin1String("link"))
+                style.textColor = color;
+            else
+                style.strokeColor = color;
             presets->setStyle(id, style);
             schedulePresetSave();
             reloadToolPreset();
@@ -2892,7 +2933,9 @@ void ReaderWorkspace::syncQuickColors()
     const auto *presets = m_session->toolPresets();
     const bool enabled = hasQuickColors();
     const auto colors = enabled ? presets->quickColors(id) : QStringList();
-    const QColor current = enabled ? presets->style(id).strokeColor : QColor();
+    const auto style = enabled ? presets->style(id) : AnnotationStyle{};
+    const QColor current = !enabled ? QColor()
+        : (tool == PdfView::Tool::TextBox || tool == PdfView::Tool::Link) ? style.textColor : style.strokeColor;
     m_quickColorsWidget->setEnabled(enabled);
     for (int slot = 0; slot < m_quickColorButtons.size(); ++slot) {
         const QColor color(colors.value(slot));
@@ -2988,6 +3031,12 @@ QString ReaderWorkspace::presetIdFor(PdfView::Tool tool) const
         return QStringLiteral("eraser");
     case PdfView::Tool::Note:
         return QStringLiteral("note_point");
+    case PdfView::Tool::TextBox:
+        return QStringLiteral("text_box");
+    case PdfView::Tool::Image:
+        return QStringLiteral("image");
+    case PdfView::Tool::Link:
+        return QStringLiteral("link");
     case PdfView::Tool::Hand:
     case PdfView::Tool::RegionSelect:
         return QString();
@@ -3002,15 +3051,14 @@ bool ReaderWorkspace::hasQuickColors() const
 
 bool ReaderWorkspace::hasToolStyle() const
 {
-    return hasQuickColors()
-        || (m_session->toolPresets() && m_view->tool() == PdfView::Tool::Eraser);
+    return m_session->toolPresets() && ToolPresets::hasStyle(presetIdFor(m_view->tool()));
 }
 
 void ReaderWorkspace::applyToolPreset(PdfView::Tool tool)
 {
     const QString id = presetIdFor(tool);
     const auto *presets = m_session->toolPresets();
-    if (presets && ToolPresets::hasColor(id))
+    if (presets && ToolPresets::hasStyle(id))
         m_view->setDefaultStyle(presets->style(id));
 }
 
@@ -3018,12 +3066,18 @@ AnnotationStyle ReaderWorkspace::styleFromControls() const
 {
     AnnotationStyle style = m_view->defaultStyle();
     const auto &base = m_displayedToolStyle;
-    if (!m_colorWidget->isHidden())
-        style.strokeColor = m_colorButton->property("panoColor").value<QColor>();
+    if (!m_colorWidget->isHidden()) {
+        const QColor color = m_colorButton->property("panoColor").value<QColor>();
+        if (m_view->tool() == PdfView::Tool::TextBox || m_view->tool() == PdfView::Tool::Link)
+            style.textColor = color;
+        else
+            style.strokeColor = color;
+    }
     if (!m_fillWidget->isHidden()) {
         style.fillColor = m_fillCheck->isChecked()
             ? m_fillButton->property("panoColor").value<QColor>() : QColor();
-        style.strokeEnabled = m_strokeCheck->isChecked() || !style.hasFill();
+        const bool text = m_view->tool() == PdfView::Tool::TextBox || m_view->tool() == PdfView::Tool::Link;
+        style.strokeEnabled = m_strokeCheck->isChecked() || (!text && !style.hasFill());
     }
     if (!m_widthWidget->isHidden() && m_widthSpin->value() != base.strokeWidthPt)
         style.strokeWidthPt = m_widthSpin->value();
@@ -3041,8 +3095,11 @@ AnnotationStyle ReaderWorkspace::styleFromControls() const
 void ReaderWorkspace::setControlsFromStyle(const AnnotationStyle &style)
 {
     m_syncingControls = true;
-    if (m_colorButton)
-        updateColorButton(m_colorButton, safeColor(style.strokeColor, QColor(0x47, 0x7E, 0xB8)));
+    if (m_colorButton) {
+        const bool text = m_view->tool() == PdfView::Tool::TextBox || m_view->tool() == PdfView::Tool::Link;
+        updateColorButton(m_colorButton, safeColor(text ? style.textColor : style.strokeColor,
+                                                  QColor(0x47, 0x7E, 0xB8)));
+    }
     if (m_fillCheck)
         m_fillCheck->setChecked(style.hasFill());
     if (m_fillButton)
@@ -3085,7 +3142,9 @@ void ReaderWorkspace::chooseStrokeColor()
     if (!hasQuickColors())
         return;
     const auto tool = m_view->tool();
-    const QColor current = m_view->defaultStyle().strokeColor;
+    const auto style = m_view->defaultStyle();
+    const QColor current = tool == PdfView::Tool::TextBox || tool == PdfView::Tool::Link
+        ? style.textColor : style.strokeColor;
     const QColor picked = QColorDialog::getColor(current, this, tr("选择颜色"),
                                                  QColorDialog::ShowAlphaChannel);
     if (!picked.isValid() || m_view->tool() != tool)
@@ -3115,7 +3174,7 @@ void ReaderWorkspace::chooseFillColor()
 
 void ReaderWorkspace::scheduleStyleApply()
 {
-    if (m_syncingControls || !hasQuickColors())
+    if (m_syncingControls || !hasToolStyle() || m_view->tool() == PdfView::Tool::Eraser)
         return;
     m_styleTargetTool = presetIdFor(m_view->tool());
     m_styleSnapshot = styleFromControls();
@@ -3156,7 +3215,7 @@ void ReaderWorkspace::flushPendingStyle()
     m_styleTimer->stop();
     const QString target = std::exchange(m_styleTargetTool, QString());
     auto *presets = m_session->toolPresets();
-    if (!presets || !ToolPresets::hasColor(target))
+    if (!presets || !ToolPresets::hasStyle(target) || target == QLatin1String("eraser"))
         return;
     presets->setStyle(target, m_styleSnapshot);
     if (presetIdFor(m_view->tool()) == target) {
@@ -3172,7 +3231,7 @@ void ReaderWorkspace::syncToolControls()
     const bool line = tool == PdfView::Tool::Line || tool == PdfView::Tool::ArrowSingle
         || tool == PdfView::Tool::ArrowDouble || tool == PdfView::Tool::Polyline;
     const bool shape = tool == PdfView::Tool::Rectangle || tool == PdfView::Tool::Ellipse
-        || tool == PdfView::Tool::Polygon;
+        || tool == PdfView::Tool::Polygon || tool == PdfView::Tool::TextBox || tool == PdfView::Tool::Link;
     const bool colored = hasQuickColors();
     const bool eraser = tool == PdfView::Tool::Eraser && hasToolStyle();
     setControlsFromStyle(m_view->defaultStyle());
@@ -3182,10 +3241,11 @@ void ReaderWorkspace::syncToolControls()
     m_fillWidget->setVisible(shape);
     m_widthWidget->setVisible(colored && tool != PdfView::Tool::Highlight
                               && tool != PdfView::Tool::RegionHighlight && tool != PdfView::Tool::Note);
-    m_opacityWidget->setVisible(colored);
+    m_opacityWidget->setVisible(colored || tool == PdfView::Tool::Image);
     m_lineStyleWidget->setVisible(line || shape);
     m_strokeCheck->setVisible(shape);
-    m_blendWidget->setVisible(line || shape || tool == PdfView::Tool::Highlight
+    m_toolTextStyle->setVisible(tool == PdfView::Tool::TextBox);
+    m_blendWidget->setVisible(line || (shape && tool != PdfView::Tool::TextBox && tool != PdfView::Tool::Link) || tool == PdfView::Tool::Highlight
         || tool == PdfView::Tool::Highlighter || tool == PdfView::Tool::Pencil);
     m_eraserWidget->setVisible(eraser);
     m_contextWidget->setEnabled(hasToolStyle());
@@ -3312,6 +3372,7 @@ void ReaderWorkspace::startEditorCapture()
 {
     if (!m_noteDialog || m_noteDialog->currentNoteId().isEmpty())
         return;
+    emit activationRequested();
     m_captureNoteId = m_noteDialog->currentNoteId();
     if (auto *mainWindow = window()) {
         mainWindow->raise();

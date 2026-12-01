@@ -6,3 +6,24 @@
 - 便签沿用 NotePoint 和现有草稿。截图笔记采用同页选区渲染，限制整页中间图像尺寸，再选择新建、当前或指定笔记。编辑器截图绑定发起的会话与笔记 ID，支持干净草稿。区域图片保存和复制共用选区图像。
 - 正式阅读数据仍使用 schema 3。构建使用 Arch Linux x86_64、Qt 6.12.0 和已有 SARibbon v2.9.8。执行 `xmake f -c -m debug --qt="$qt" --build_tests=y` 与 `xmake -j4`，其中 `qt` 为本机 GCC SDK 前缀。
 - 在独立临时书库和配置下执行六个离屏探针，`pano-interaction-probe`、`pano-phase1-probe`、`pano-phase2-probe`、`pano-note-probe`、`pano-report-probe`、`pano-theme-probe` 均通过。补充检查了区域高亮填充一致性、截图取消工具恢复和干净草稿接收截图。
+
+## 批次 B
+
+- 在批次 A 提交 `701b67f` 上实现内容标注。本批次提交主题为 `feat: add content annotations`。
+- 文本框采用 Qt 多行纯文本对话框，避免在首版引入原位编辑与旋转画布之间的焦点问题。绘制时使用页坐标和字体样式，框内裁剪显示，正文完整保存。图片按比例放置和调整大小，替换时保留对象边界，图片在边界内按原比例绘制。链接仅在用户双击或选择打开命令时调用系统接口，本地打开限制为 PDF、纯文本和已列出的常见图片类型。
+- schema 3 可读，正式写入使用 schema 4。浏览、干净保存和自动保存保持 schema 3 原样。首次写入先由用户确认，再保存并校验原文件备份。使用临时书库验证，真实书库与原始 PDF 保持原样。
+- 图片资源保存为 PNG。正式图片与可恢复撤销记录保留其资源；跨书粘贴在目标书籍重新导入图片数据。每个会话使用 32 MiB 图像缓存，显示预览最长边 2048 像素，原尺寸 PNG 供复制。合法但缺失或损坏的图片会显示占位及诊断。
+- 编辑器截图会激活其来源书籍；切换书籍或关闭来源编辑器时取消。仍按原会话与稳定笔记 ID 写入草稿。
+
+### 本机回归
+
+沿用批次 A 的 Arch Linux、Qt 6.12.0 GCC SDK 和 SARibbon v2.9.8。执行启用探针的 `xmake f -c -m debug --qt="$qt" --build_tests=y` 与 `xmake -j4`，完成回归后恢复默认关闭探针的配置并构建正式程序。八项探针均以 `QT_QPA_PLATFORM=offscreen` 在相互独立的临时书库和 Qt 配置下运行。
+
+| 探针 | 结果 |
+| --- | --- |
+| `pano-note-probe` | 通过。覆盖合法 schema 3、拒绝旧版本及 schema 3 混入内容、首次升级确认与原件备份、正文编辑撤销、链接目标校验、三类内容重开、图片剪贴板跨书复制与撤销资源保留 |
+| `pano-phase1-probe`、`pano-phase2-probe` | 通过。覆盖会话、来源书籍激活与切换取消、标注、格式和全屏等回归 |
+| `pano-library-probe`、`pano-coordinate-probe` | 通过。覆盖书库与坐标回归 |
+| `pano-interaction-probe`、`pano-report-probe`、`pano-theme-probe` | 通过。覆盖选区、截图、报告及主题回归 |
+
+桌面实际输入、旋转/缩放下的文字外观、图片放置手势、系统链接打开、截图菜单各目标的完整手工流程，以及 Windows MSVC x64 构建与运行待验收。离屏探针沿用原有截图输出。

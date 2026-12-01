@@ -68,6 +68,12 @@ AnnotationStyle styleFor(const QString &id)
         style.strokeWidthPt = 12.0;
         style.opacity = 0.80;
         style.blend = BlendMode::Multiply;
+    } else if (id == QStringLiteral("text_box") || id == QStringLiteral("link")) {
+        style.strokeColor = QColor(QStringLiteral("#55738F"));
+        style.fillColor = QColor(Qt::white);
+        style.textColor = id == QLatin1String("link") ? QColor(QStringLiteral("#205DA0"))
+                                                     : QColor(QStringLiteral("#203044"));
+        style.strokeWidthPt = 1.0;
     } else if (id == QStringLiteral("note_point")) {
         style.strokeColor = QColor(QStringLiteral("#F59E0B"));
         style.strokeWidthPt = 1.5;
@@ -83,7 +89,7 @@ QStringList defaultsForQuickColors()
             QStringLiteral("#252525")};
 }
 
-QJsonObject styleToJson(const AnnotationStyle &style)
+QJsonObject styleToJson(const AnnotationStyle &style, bool withText)
 {
     QJsonObject object;
     object.insert(QStringLiteral("stroke_color"), style.strokeColor.name(QColor::HexArgb));
@@ -98,6 +104,11 @@ QJsonObject styleToJson(const AnnotationStyle &style)
         object.insert(QStringLiteral("start_ending"), lineEndingName(style.startEnding));
     if (style.endEnding != LineEnding::None)
         object.insert(QStringLiteral("end_ending"), lineEndingName(style.endEnding));
+    if (withText) {
+        const auto textStyle = annotationTextStyleToJson(style);
+        for (auto it = textStyle.begin(); it != textStyle.end(); ++it)
+            object.insert(it.key(), it.value());
+    }
     return object;
 }
 
@@ -126,6 +137,8 @@ bool styleFromJson(const QJsonObject &object, AnnotationStyle *style)
     LineEnding end = LineEnding::None;
     if (lineEndingFromString(object.value(QStringLiteral("end_ending")).toString(), &end))
         result.endEnding = end;
+    if (!annotationTextStyleFromJson(object, result))
+        return false;
     *style = result;
     return true;
 }
@@ -150,7 +163,8 @@ QStringList ToolPresets::toolIds()
             QStringLiteral("polygon"),       QStringLiteral("rectangle"),
             QStringLiteral("ellipse"),
             QStringLiteral("pencil"),        QStringLiteral("highlighter"),
-            QStringLiteral("eraser"),        QStringLiteral("note_point")};
+            QStringLiteral("eraser"),        QStringLiteral("note_point"),
+            QStringLiteral("text_box"),      QStringLiteral("image"), QStringLiteral("link")};
 }
 
 QString ToolPresets::displayName(const QString &toolId)
@@ -173,13 +187,20 @@ QString ToolPresets::displayName(const QString &toolId)
     if (toolId == QStringLiteral("highlighter")) return QStringLiteral("荧光笔");
     if (toolId == QStringLiteral("eraser")) return QStringLiteral("橡皮");
     if (toolId == QStringLiteral("note_point")) return QStringLiteral("便签");
+    if (toolId == QStringLiteral("text_box")) return QStringLiteral("文本框");
+    if (toolId == QStringLiteral("image")) return QStringLiteral("图片");
+    if (toolId == QStringLiteral("link")) return QStringLiteral("链接");
     return QStringLiteral("标注");
+}
+
+bool ToolPresets::hasStyle(const QString &toolId)
+{
+    return isValidToolId(toolId) && toolId != QLatin1String("select") && toolId != QLatin1String("text");
 }
 
 bool ToolPresets::hasColor(const QString &toolId)
 {
-    return isValidToolId(toolId) && toolId != QStringLiteral("select")
-        && toolId != QStringLiteral("text") && toolId != QStringLiteral("eraser");
+    return hasStyle(toolId) && toolId != QLatin1String("eraser") && toolId != QLatin1String("image");
 }
 
 QStringList ToolPresets::defaultQuickColors()
@@ -305,7 +326,8 @@ bool ToolPresets::save(QString *errorMessage) const
 {
     QJsonObject presets;
     for (auto it = m_styles.begin(); it != m_styles.end(); ++it)
-        presets.insert(it.key(), styleToJson(it.value()));
+        presets.insert(it.key(), styleToJson(it.value(), it.key() == QLatin1String("text_box")
+                                                      || it.key() == QLatin1String("link")));
     QJsonObject root;
     root.insert(QStringLiteral("format"), QStringLiteral("pano-tool-presets"));
     root.insert(QStringLiteral("schema_version"), 1);

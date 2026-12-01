@@ -671,7 +671,7 @@ bool LibraryStore::writeDocument(const QString &bookDirectory, const BookDocumen
 
 bool LibraryStore::readReadingData(const QString &bookDirectory, const QString &bookId,
                                    QJsonArray *annotations, QJsonArray *notes,
-                                   QJsonArray *noteTree, QString *errorMessage) const
+                                   QJsonArray *noteTree, QString *errorMessage, int *schemaVersion) const
 {
     if (!annotations || !notes || !noteTree)
         return false;
@@ -679,6 +679,13 @@ bool LibraryStore::readReadingData(const QString &bookDirectory, const QString &
     *notes = QJsonArray();
     *noteTree = QJsonArray();
     const QString path = QDir(absoluteBookDirectory(bookDirectory)).filePath(QStringLiteral("annotations.json"));
+    if (schemaVersion)
+        *schemaVersion = 0;
+    if (QFileInfo(path).isSymLink()) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("annotations.json 不能是符号链接。");
+        return false;
+    }
     if (!QFileInfo::exists(path))
         return true;
     QJsonObject root;
@@ -686,9 +693,9 @@ bool LibraryStore::readReadingData(const QString &bookDirectory, const QString &
         return false;
     const int version = root.value(QStringLiteral("schema_version")).toInt(-1);
     if (root.value(QStringLiteral("format")).toString() != QLatin1String("pano-annotations")
-        || version != 3) {
+        || (version != 3 && version != 4)) {
         if (errorMessage)
-            *errorMessage = QStringLiteral("annotations.json 格式或版本无效（需要 schema_version 3）：%1").arg(path);
+            *errorMessage = QStringLiteral("annotations.json 格式或版本无效（仅支持 schema_version 3 或 4）：%1").arg(path);
         return false;
     }
     if (root.value(QStringLiteral("book_id")).toString() != bookId) {
@@ -704,6 +711,23 @@ bool LibraryStore::readReadingData(const QString &bookDirectory, const QString &
             *errorMessage = QStringLiteral("annotations.json 的 annotations/notes/note_tree 字段无效：%1").arg(path);
         return false;
     }
+    if (version == 3) {
+        for (const auto &item : annotationValue.toArray()) {
+            const auto annotation = item.toObject();
+            const auto type = annotation.value(QStringLiteral("type")).toString();
+            const auto style = annotation.value(QStringLiteral("style")).toObject();
+            if (annotation.contains(QStringLiteral("content")) || type == QLatin1String("image")
+                || type == QLatin1String("text_box") || type == QLatin1String("link")
+                || style.contains(QStringLiteral("font_family")) || style.contains(QStringLiteral("font_size_pt"))
+                || style.contains(QStringLiteral("text_color")) || style.contains(QStringLiteral("text_alignment"))) {
+                if (errorMessage)
+                    *errorMessage = QStringLiteral("schema 3 标注包含仅 schema 4 支持的内容字段或类型。");
+                return false;
+            }
+        }
+    }
+    if (schemaVersion)
+        *schemaVersion = version;
     *annotations = annotationValue.toArray();
     *notes = noteValue.toArray();
     *noteTree = treeValue.toArray();
@@ -717,12 +741,17 @@ bool LibraryStore::writeReadingData(const QString &bookDirectory, const QString 
 {
     QJsonObject root;
     root.insert(QStringLiteral("format"), QStringLiteral("pano-annotations"));
-    root.insert(QStringLiteral("schema_version"), 3);
+    root.insert(QStringLiteral("schema_version"), 4);
     root.insert(QStringLiteral("book_id"), bookId);
     root.insert(QStringLiteral("annotations"), annotations);
     root.insert(QStringLiteral("notes"), notes);
     root.insert(QStringLiteral("note_tree"), noteTree);
     const QString path = QDir(absoluteBookDirectory(bookDirectory)).filePath(QStringLiteral("annotations.json"));
+    if (QFileInfo(path).isSymLink()) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("annotations.json 不能是符号链接。");
+        return false;
+    }
     return writeJsonObjectAtomic(path, root, errorMessage);
 }
 

@@ -12,12 +12,16 @@
 #include <QElapsedTimer>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QRegularExpression>
+#include <QDebug>
+#include "annotation/AnnotationImage.h"
 #include <QTimer>
 #include <QUndoStack>
 
 #include "app/ReaderWorkspace.h"
 #include "library/LibraryManager.h"
 #include "settings/SettingsManager.h"
+#include "settings/ToolPresets.h"
 #include "reader/PageLayout.h"
 #include "reader/PdfView.h"
 #include "common/JsonUtils.h"
@@ -87,6 +91,18 @@ DocumentSession::DocumentSession(LibraryManager *manager, const BookInfo &book,
     connect(m_readingTimer, &QTimer::timeout, this, &DocumentSession::saveReadingState);
 
     m_workspace = new ReaderWorkspace(this);
+    view()->setAnnotationImageHandlers(
+        [this](const QString &path) { return annotationImage(path); },
+        [this](const QString &path) { return annotationImageBytes(path); },
+        [this](const QByteArray &bytes, QSize *size, QString *error) {
+            return importAnnotationImage(bytes, size, error);
+        },
+        [this](const QString &path) { discardUnpublishedAnnotationImage(path); },
+        [this] {
+            const QString id = QStringLiteral("image");
+            const auto *presets = toolPresets();
+            return presets ? presets->style(id) : ToolPresets::defaultStyle(id);
+        });
     connect(view(), &PdfView::annotationsChanged, this, &DocumentSession::markDirty);
     connect(view()->annotations(), &AnnotationModel::structureChanged,
             this, &DocumentSession::markDirty);
@@ -184,7 +200,7 @@ bool DocumentSession::load(QString *errorMessage)
     QJsonArray treeObjects;
     if (!m_manager->store()->readReadingData(m_book.directory, m_book.id, &annotations,
                                               &noteObjects, &treeObjects,
-                                              errorMessage)) {
+                                              errorMessage, &m_annotationSchema)) {
         view()->closeDocument();
         m_loading = false;
         return false;
@@ -198,10 +214,6 @@ bool DocumentSession::load(QString *errorMessage)
     if (!m_bookmarkStore.load(bookDirectory(), m_book.id, &bookmarkError)) {
         emit statusMessage(bookmarkError);
     }
-    connect(&m_bookmarkStore, &BookmarkStore::dirtyChanged, this, [this](bool dirty) {
-        if (dirty)
-            markDirty();
-    });
 
     QVector<Annotation> parsed;
     parsed.reserve(annotations.size());
@@ -228,6 +240,11 @@ bool DocumentSession::load(QString *errorMessage)
                                     .arg(annotation.id)
                                     .arg(annotation.pageIndex + 1);
             }
+            view()->closeDocument();
+            m_loading = false;
+            return false;
+        }
+        if (!validateContentGeometry(annotation, errorMessage)) {
             view()->closeDocument();
             m_loading = false;
             return false;
@@ -371,13 +388,8 @@ bool DocumentSession::saveNow(QString *errorMessage)
         return true;
     }
 
-    const QByteArray currentFingerprint = annotationsFingerprint();
-    if (currentFingerprint != m_annotationsFingerprint) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("标注文件已被外部修改，已停止保存以避免覆盖。请关闭并重新打开本书后重试。");
-        emit saveFailed(errorMessage ? *errorMessage : QString());
+    if (!validateReadingModels(view()->annotations()->annotations(), m_notes, m_noteTree, errorMessage))
         return false;
-    }
 
     QJsonArray annotations;
     const QVector<Annotation> &values = view()->annotations()->annotations();
@@ -389,14 +401,12 @@ bool DocumentSession::saveNow(QString *errorMessage)
     QJsonArray notes;
     for (const Note &note : m_notes.notes())
         notes.append(note.toJson());
-    if (!m_manager->store()->writeReadingData(m_book.directory, m_book.id, annotations, notes,
-                                               m_noteTree.toJson(), errorMessage)) {
+    if (!saveReadingData(annotations, notes, m_noteTree.toJson(), errorMessage)) {
         if (errorMessage)
             emit saveFailed(*errorMessage);
         return false;
     }
 
-    m_annotationsFingerprint = annotationsFingerprint();
     saveReadingState();
     if (m_bookmarkStore.isDirty()) {
         QString bookmarkError;
@@ -421,17 +431,14 @@ void DocumentSession::flush()
     if (!m_loaded || !m_manager || !m_manager->isOpen())
         return;
     QString error;
-    if (m_dirty && !saveNow(&error) && !error.isEmpty())
+    if (m_annotationSchema != 3 && m_dirty && !saveNow(&error) && !error.isEmpty())
         emit saveFailed(error);
     else
         saveReadingState();
     if (m_bookmarkStore.isDirty()) {
         QString bookmarkError;
-        if (!m_bookmarkStore.save(&bookmarkError)) {
-            m_dirty = true;
-            emit dirtyChanged(true);
+        if (!m_bookmarkStore.save(&bookmarkError))
             emit saveFailed(bookmarkError);
-        }
     }
     m_autosaveTimer->stop();
     m_maxTimer->stop();
@@ -439,6 +446,12 @@ void DocumentSession::flush()
 
 void DocumentSession::markDirty()
 {
+    if (auto *pdf = view()) {
+        for (const auto &annotation : pdf->annotations()->annotations()) {
+            if (annotation.type == AnnotationType::Image)
+                m_annotationAssets.insert(annotation.content.asset);
+        }
+    }
     if (m_loading || !m_loaded)
         return;
     if (!m_dirty) {
@@ -450,7 +463,7 @@ void DocumentSession::markDirty()
 
 void DocumentSession::scheduleAutosave()
 {
-    if (!m_loaded)
+    if (!m_loaded || m_annotationSchema == 3)
         return;
     m_autosaveTimer->start(m_autosaveDelayMs);
     if (!m_autosaveActive) {
@@ -461,7 +474,7 @@ void DocumentSession::scheduleAutosave()
 
 void DocumentSession::autosave()
 {
-    if (!m_dirty)
+    if (!m_dirty || m_annotationSchema == 3)
         return;
     QString error;
     if (!saveNow(&error) && !error.isEmpty())
@@ -645,6 +658,8 @@ bool DocumentSession::validateReadingModels(const QVector<Annotation> &annotatio
             return false;
         }
         annotationIds.insert(annotation.id);
+        if (!validateContentGeometry(annotation, errorMessage))
+            return false;
         if (annotation.pageIndex < 0 || annotation.pageIndex >= view()->pageCount()) {
             if (errorMessage)
                 *errorMessage = QStringLiteral("标注页码超出当前文档范围。");
@@ -821,13 +836,6 @@ bool DocumentSession::commitNoteDraft(const NoteDraft &draft, QString *noteId,
     if (!validateReadingModels(candidateAnnotations, candidateNotes, candidateTree, errorMessage))
         return false;
 
-    const QByteArray currentFingerprint = annotationsFingerprint();
-    if (currentFingerprint != m_annotationsFingerprint) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("标注文件已被外部修改，笔记未保存。请关闭并重新打开本书后重试。");
-        return false;
-    }
-
     QJsonArray annotations;
     for (int index = 0; index < candidateAnnotations.size(); ++index) {
         QJsonObject object = candidateAnnotations.at(index).toJson();
@@ -838,9 +846,7 @@ bool DocumentSession::commitNoteDraft(const NoteDraft &draft, QString *noteId,
     for (const Note &value : candidateNotes.notes())
         notes.append(value.toJson());
     QString writeError;
-    if (!m_manager->store()->writeReadingData(m_book.directory, m_book.id, annotations, notes,
-                                               candidateTree.toJson(),
-                                               &writeError)) {
+    if (!saveReadingData(annotations, notes, candidateTree.toJson(), &writeError)) {
         if (errorMessage)
             *errorMessage = writeError.isEmpty() ? QStringLiteral("无法写入笔记文件。") : writeError;
         return false;
@@ -852,7 +858,6 @@ bool DocumentSession::commitNoteDraft(const NoteDraft &draft, QString *noteId,
     m_notes.setNotes(candidateNotes.notes());
     m_noteTree = candidateTree;
     m_restoringReadingData = false;
-    m_annotationsFingerprint = annotationsFingerprint();
     if (auto *stack = view()->undoStack()) {
         stack->push(new ReadingSnapshotCommand(this, draft.isNew ? QStringLiteral("新建笔记")
                                                                  : QStringLiteral("修改笔记"),
@@ -873,11 +878,8 @@ bool DocumentSession::commitNoteDraft(const NoteDraft &draft, QString *noteId,
     // already on disk and must not be recreated or rolled back.
     if (m_bookmarkStore.isDirty()) {
         QString bookmarkError;
-        if (!m_bookmarkStore.save(&bookmarkError)) {
-            m_dirty = true;
-            emit dirtyChanged(true);
+        if (!m_bookmarkStore.save(&bookmarkError))
             emit saveFailed(bookmarkError);
-        }
     }
     if (noteId)
         *noteId = candidate.id;
@@ -1146,25 +1148,20 @@ bool DocumentSession::writeAsset(const QString &prefix, const QString &extension
                                  QString *errorMessage)
 {
     const QString directory = assetsDirectory();
+    static const QRegularExpression token(QStringLiteral("^[a-z0-9_][a-z0-9_-]{0,39}$"));
+    const QString suffix = extension.trimmed().toLower();
+    const QString fileName = QStringLiteral("%1-%2.%3").arg(prefix, newStableId(), suffix);
+    const QString relative = QStringLiteral("assets/") + fileName;
+    const QString absolute = QDir(directory).filePath(fileName);
+    if (!token.match(prefix).hasMatch() || !token.match(suffix).hasMatch()
+        || bytes.isEmpty() || bytes.size() > AnnotationImage::MaxBytes
+        || !safeAnnotationAsset(relative) || QFileInfo::exists(absolute)) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("附件名、路径或大小无效，或目标已存在。");
+        return false;
+    }
     if (!ensureDirectory(directory, errorMessage))
         return false;
-    QString suffix = extension.trimmed().toLower();
-    while (suffix.startsWith(QLatin1Char('.')))
-        suffix.remove(0, 1);
-    if (suffix.isEmpty())
-        suffix = QStringLiteral("bin");
-
-    QString fileName;
-    QString absolute;
-    for (int attempt = 0; attempt < 100; ++attempt) {
-        fileName = QStringLiteral("%1-%2.%3")
-                       .arg(prefix,
-                            newStableId().left(8),
-                            suffix);
-        absolute = QDir(directory).filePath(fileName);
-        if (!QFileInfo::exists(absolute))
-            break;
-    }
     QSaveFile file(absolute);
     if (!file.open(QIODevice::WriteOnly)
         || file.write(bytes) != bytes.size()
@@ -1174,7 +1171,7 @@ bool DocumentSession::writeAsset(const QString &prefix, const QString &extension
         return false;
     }
     if (relativePath)
-        *relativePath = QStringLiteral("assets/%1").arg(fileName);
+        *relativePath = relative;
     return true;
 }
 
@@ -1187,8 +1184,8 @@ void DocumentSession::discardDraftAssets(const QStringList &relativePaths)
     // another note (or by an earlier successful save) is never removed.
     const QString assetsRoot = QDir(assetsDirectory()).absolutePath();
     for (const QString &relative : relativePaths) {
-        if (!relative.startsWith(QStringLiteral("assets/"))
-            || !isSafeLibraryRelativePath(relative))
+        if (!safeAnnotationAsset(relative) || m_annotationAssets.contains(relative)
+            || relative.startsWith(QLatin1String("assets/annotation-image-")))
             continue;
         bool referenced = false;
         for (const Note &note : m_notes.notes()) {
@@ -1206,6 +1203,125 @@ void DocumentSession::discardDraftAssets(const QStringList &relativePaths)
         if (!isPathInside(info.absoluteFilePath(), assetsRoot))
             continue;
         QFile::remove(info.absoluteFilePath());
+    }
+}
+
+bool DocumentSession::saveReadingData(const QJsonArray &annotations, const QJsonArray &notes,
+                                      const QJsonArray &tree, QString *error)
+{
+    const auto fail = [error](const QString &reason) {
+        if (error)
+            *error = reason;
+        return false;
+    };
+    const QString original = QDir(bookDirectory()).filePath(QStringLiteral("annotations.json"));
+    if (QFileInfo(original).isSymLink() || annotationsFingerprint() != m_annotationsFingerprint)
+        return fail(tr("标注文件已被外部修改，已停止保存。请关闭并重新打开本书。"));
+
+    if (m_annotationSchema == 3) {
+        if (!m_confirmUpgrade || !m_confirmUpgrade())
+            return fail(tr("尚未确认升级标注协议，原文件保持不变。"));
+        if (annotationsFingerprint() != m_annotationsFingerprint)
+            return fail(tr("确认期间标注文件已变化，已停止升级。"));
+        if (m_schemaBackup.isEmpty()) {
+            const QString backup = original + QStringLiteral(".schema3-%1.bak").arg(newStableId());
+            if (!QFile::copy(original, backup))
+                return fail(tr("无法备份 schema 3 标注文件，已停止升级。"));
+            m_schemaBackup = backup;
+        }
+        QFile copy(m_schemaBackup);
+        if (QFileInfo(copy.fileName()).isSymLink() || !copy.open(QIODevice::ReadOnly)
+            || QCryptographicHash::hash(copy.readAll(), QCryptographicHash::Sha256) != m_annotationsFingerprint)
+            return fail(tr("备份校验失败，已停止升级。"));
+        if (annotationsFingerprint() != m_annotationsFingerprint)
+            return fail(tr("备份期间标注文件已变化，已停止升级。"));
+    }
+    if (!m_manager->store()->writeReadingData(m_book.directory, m_book.id, annotations, notes, tree, error))
+        return false;
+    m_annotationSchema = 4;
+    m_annotationsFingerprint = annotationsFingerprint();
+    return true;
+}
+
+bool DocumentSession::safeAnnotationAsset(const QString &relativePath) const
+{
+    if (!m_manager || !isSafeAnnotationAsset(relativePath) || !QFileInfo(bookDirectory()).isDir()
+        || QFileInfo(bookDirectory()).isSymLink()
+        || QFileInfo(QDir(m_manager->rootPath()).filePath(QStringLiteral("books"))).isSymLink()
+        || !m_manager->store()->isManagedBookDirectory(bookDirectory()))
+        return false;
+    QString path = bookDirectory();
+    const auto parts = relativePath.split(QLatin1Char('/'));
+    for (const auto &part : parts) {
+        path = QDir(path).filePath(part);
+        if (QFileInfo(path).isSymLink())
+            return false;
+    }
+    const QFileInfo file(path);
+    return !file.exists() || (file.isFile() && isPathInside(path, bookDirectory()));
+}
+
+bool DocumentSession::validateContentGeometry(const Annotation &annotation, QString *error) const
+{
+    if (!annotation.isContentType())
+        return true;
+    const QSizeF page = view()->layout().pageSizePt(annotation.pageIndex);
+    const auto bounds = annotation.rect;
+    if (page.isEmpty() || !bounds.isValid() || bounds.left() < 0 || bounds.top() < 0
+        || bounds.right() > page.width() + 1e-6 || bounds.bottom() > page.height() + 1e-6
+        || (annotation.type == AnnotationType::Image && !safeAnnotationAsset(annotation.content.asset))) {
+        if (error)
+            *error = tr("内容标注超出页面，或图片资源路径不安全。");
+        return false;
+    }
+    Annotation validated;
+    return Annotation::fromJson(annotation.toJson(), &validated, error);
+}
+
+QByteArray DocumentSession::annotationImageBytes(const QString &relativePath) const
+{
+    if (!safeAnnotationAsset(relativePath))
+        return {};
+    QFile file(QDir(bookDirectory()).filePath(relativePath));
+    if (!file.open(QIODevice::ReadOnly) || file.size() > AnnotationImage::MaxBytes)
+        return {};
+    return file.read(AnnotationImage::MaxBytes + 1);
+}
+
+QImage DocumentSession::annotationImage(const QString &relativePath)
+{
+    if (const auto *cached = m_annotationImages.object(relativePath))
+        return *cached;
+    auto image = AnnotationImage::decode(annotationImageBytes(relativePath), 2048);
+    if (image.isNull())
+        qWarning().noquote() << tr("图片资源缺失或损坏") << m_book.id << relativePath;
+    m_annotationImages.insert(relativePath, new QImage(image), qMax(1, int(image.sizeInBytes() / 1024)));
+    return image;
+}
+
+QString DocumentSession::importAnnotationImage(const QByteArray &bytes, QSize *size, QString *error)
+{
+    const QImage image = AnnotationImage::decode(bytes);
+    const QByteArray png = AnnotationImage::png(image);
+    if (png.isEmpty()) {
+        if (error)
+            *error = tr("图片无效或超出尺寸、像素数或 20 MiB 限制。");
+        return {};
+    }
+    QString relative;
+    if (!writeAsset(QStringLiteral("annotation-image"), QStringLiteral("png"), png, &relative, error))
+        return {};
+    if (size)
+        *size = image.size();
+    return relative;
+}
+
+void DocumentSession::discardUnpublishedAnnotationImage(const QString &relativePath)
+{
+    if (relativePath.startsWith(QLatin1String("assets/annotation-image-"))
+        && !m_annotationAssets.contains(relativePath) && safeAnnotationAsset(relativePath)) {
+        m_annotationImages.remove(relativePath);
+        QFile::remove(QDir(bookDirectory()).filePath(relativePath));
     }
 }
 

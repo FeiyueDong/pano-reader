@@ -20,6 +20,7 @@ public:
     static AnnotationStyle defaultStyle(const QString &toolId);
     static bool isValidToolId(const QString &toolId);
     static QStringList defaultQuickColors();
+    static bool hasStyle(const QString &toolId);
     static bool hasColor(const QString &toolId);
 
     AnnotationStyle style(const QString &toolId) const;

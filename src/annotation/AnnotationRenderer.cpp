@@ -135,6 +135,9 @@ QPainterPath geometryPath(const Annotation &annotation)
     case AnnotationType::Pencil:
     case AnnotationType::Highlighter:
         return pathFromPoints(annotation.path);
+    case AnnotationType::TextBox:
+    case AnnotationType::Image:
+    case AnnotationType::Link:
     case AnnotationType::Rectangle: {
         QPainterPath path;
         path.addRect(annotation.rect.normalized());
@@ -162,6 +165,10 @@ QPainterPath hitPath(const Annotation &annotation, qreal tolerancePt)
     const qreal strokeWidth = qMax<qreal>(1.0, annotation.style.strokeWidthPt);
 
     switch (annotation.type) {
+    case AnnotationType::TextBox:
+    case AnnotationType::Image:
+    case AnnotationType::Link:
+        return geometryPath(annotation);
     case AnnotationType::Rectangle:
     case AnnotationType::Ellipse: {
         QPainterPath path = geometryPath(annotation);
@@ -274,7 +281,7 @@ void paintSquiggly(QPainter &painter, const Annotation &annotation)
 }
 
 void paint(QPainter &painter, const Annotation &annotation, const QTransform &pageToView,
-           const QRectF &pageRectInView, qreal devicePixelRatio)
+           const QRectF &pageRectInView, qreal devicePixelRatio, const QImage &image)
 {
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
@@ -314,6 +321,47 @@ void paint(QPainter &painter, const Annotation &annotation, const QTransform &pa
     painter.setBrush(Qt::NoBrush);
 
     switch (annotation.type) {
+    case AnnotationType::Image:
+        if (image.isNull()) {
+            painter.fillRect(annotation.rect, QColor(235, 235, 235));
+            painter.setPen(QColor(142, 41, 36));
+            painter.setClipRect(annotation.rect, Qt::IntersectClip);
+            painter.drawText(annotation.rect, Qt::AlignCenter | Qt::TextWordWrap,
+                             QObject::tr("图片缺失或损坏"));
+        } else {
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            const QSizeF fit = QSizeF(image.size()).scaled(annotation.rect.size(), Qt::KeepAspectRatio);
+            const QRectF target(annotation.rect.center() - QPointF(fit.width() / 2, fit.height() / 2), fit);
+            painter.drawImage(target, image);
+        }
+        break;
+    case AnnotationType::TextBox:
+    case AnnotationType::Link: {
+        const QRectF rect = annotation.rect;
+        if (annotation.style.hasFill())
+            painter.fillRect(rect, annotation.style.fillColor);
+        if (annotation.style.strokeEnabled)
+            painter.drawRect(rect);
+        const QRectF textRect = rect.adjusted(3, 2, -3, -2);
+        if (textRect.isEmpty())
+            break;
+        painter.setClipRect(textRect, Qt::IntersectClip);
+        QFont font = painter.font();
+        if (!annotation.style.fontFamily.isEmpty())
+            font.setFamily(annotation.style.fontFamily);
+        font.setPointSizeF(annotation.style.fontSizePt * 72 / painter.device()->logicalDpiY());
+        painter.setFont(font);
+        painter.setPen(annotation.style.textColor);
+        if (annotation.type == AnnotationType::Link) {
+            const QString label = painter.fontMetrics().elidedText(
+                QStringLiteral("↗ ") + annotation.content.label, Qt::ElideRight, qFloor(textRect.width()));
+            painter.drawText(textRect, annotation.style.textAlignment | Qt::AlignVCenter, label);
+        } else {
+            painter.drawText(textRect, annotation.style.textAlignment | Qt::AlignTop
+                             | Qt::TextWordWrap | Qt::TextWrapAnywhere, annotation.content.text);
+        }
+        break;
+    }
     case AnnotationType::Rectangle:
     case AnnotationType::Ellipse: {
         QPainterPath path = geometryPath(annotation);

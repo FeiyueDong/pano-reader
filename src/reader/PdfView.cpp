@@ -3,6 +3,7 @@
 #include "annotation/AnnotationCommands.h"
 #include "annotation/AnnotationGeometry.h"
 #include "annotation/AnnotationRenderer.h"
+#include "annotation/AnnotationImage.h"
 #include "annotation/TextSelectionGeometry.h"
 
 #include <QApplication>
@@ -326,6 +327,12 @@ QString PdfView::toolDisplayName(Tool tool)
         return tr("对象橡皮");
     case Tool::Note:
         return tr("便签");
+    case Tool::TextBox:
+        return tr("文本框");
+    case Tool::Image:
+        return tr("图片");
+    case Tool::Link:
+        return tr("链接");
     }
     return QString();
 }
@@ -400,6 +407,9 @@ void PdfView::applyToolPreset(Tool tool)
     case Tool::TextSelect:
     case Tool::Eraser:
     case Tool::Note:
+    case Tool::TextBox:
+    case Tool::Image:
+    case Tool::Link:
         return;
     }
     m_defaultStyle = style;
@@ -956,7 +966,7 @@ void PdfView::paintEvent(QPaintEvent *event)
         const QTransform pageToView = pageToViewTransform(annotation.pageIndex);
         const QRectF pageViewRect = pageRectInView(annotation.pageIndex);
         AnnotationRenderer::paint(painter, annotation, pageToView, pageViewRect,
-                                  devicePixelRatioF());
+                                  devicePixelRatioF(), imageForAnnotation(annotation));
     }
 
     const bool previewingNewStroke = (m_dragMode == DragMode::DrawShape
@@ -968,7 +978,8 @@ void PdfView::paintEvent(QPaintEvent *event)
     if (previewingNewStroke || previewingEditedObject) {
         AnnotationRenderer::paint(painter, m_draft,
                                   pageToViewTransform(m_draft.pageIndex),
-                                  pageRectInView(m_draft.pageIndex), devicePixelRatioF());
+                                  pageRectInView(m_draft.pageIndex), devicePixelRatioF(),
+                                  imageForAnnotation(m_draft));
     }
 
     paintSelectedAnnotationOutline(painter);
@@ -1671,6 +1682,15 @@ void PdfView::mousePressEvent(QMouseEvent *event)
         return;
     }
 
+    if (m_tool == Tool::Image || m_tool == Tool::Link) {
+        const auto type = m_tool == Tool::Image ? AnnotationType::Image : AnnotationType::Link;
+        auto draft = makeBaseAnnotation(type, pageIndex);
+        draft.id.clear();
+        draft.rect = contentRect(pageIndex, QSizeF(180, 26), pagePoint + QPointF(90, 13));
+        emit contentCreationRequested(draft);
+        return;
+    }
+
     if (m_tool == Tool::Note) {
         // R04: a click only proposes a location. No NotePoint enters the formal
         // AnnotationModel until the editor draft is saved successfully.
@@ -1844,12 +1864,19 @@ void PdfView::mouseMoveEvent(QMouseEvent *event)
         QString tooltip;
         if (!hit.isEmpty()) {
             const Annotation *annotation = m_annotations.find(hit);
-            if (annotation) {
+            if (annotation && annotation->type == AnnotationType::Link) {
+                tooltip = QStringLiteral("<p>%1</p><p>%2</p>")
+                    .arg(tr("%1 · 双击打开链接").arg(annotation->content.label).toHtmlEscaped(),
+                         annotation->content.target.toHtmlEscaped());
+            } else if (annotation && annotation->isContentType()) {
+                tooltip = tr("%1 · 拖动可移动，双击编辑内容")
+                    .arg(annotationTypeDisplayName(annotation->type));
+            } else if (annotation) {
                 tooltip = tr("%1 · 拖动可移动，双击编辑笔记")
-                              .arg(annotationTypeDisplayName(annotation->type));
+                    .arg(annotationTypeDisplayName(annotation->type));
                 if (m_noteQuery && m_noteQuery(hit))
                     tooltip = tr("%1 · 已关联笔记，双击打开")
-                                  .arg(annotationTypeDisplayName(annotation->type));
+                        .arg(annotationTypeDisplayName(annotation->type));
             }
         } else if (shape == Qt::IBeamCursor) {
             tooltip = tr("拖动选择文本");
@@ -1936,7 +1963,13 @@ void PdfView::mouseDoubleClickEvent(QMouseEvent *event)
         const QString hit = annotationAt(event->position());
         if (!hit.isEmpty()) {
             selectAnnotation(hit);
-            emit noteRequested(hit);
+            const auto *annotation = m_annotations.find(hit);
+            if (annotation && annotation->type == AnnotationType::Link)
+                emit contentLinkRequested(hit);
+            else if (annotation && annotation->isContentType())
+                emit contentEditRequested(hit);
+            else
+                emit noteRequested(hit);
             event->accept();
             return;
         }
@@ -2010,6 +2043,8 @@ QVector<QPointF> PdfView::handlePointsInPage(const Annotation &annotation) const
             << bounds.bottomLeft() << QPointF(center.x(), bounds.top())
             << QPointF(bounds.right(), center.y()) << QPointF(center.x(), bounds.bottom())
             << QPointF(bounds.left(), center.y());
+    if (annotation.type == AnnotationType::Image)
+        return {bounds.topLeft(), bounds.topRight(), bounds.bottomRight(), bounds.bottomLeft()};
     return handles;
 }
 
@@ -2272,7 +2307,7 @@ QImage PdfView::regionImage() const
         if (annotation.pageIndex != m_regionSelectionPage)
             continue;
         AnnotationRenderer::paint(painter, annotation, pageToImage,
-                                  QRectF(QPointF(0, 0), pagePixels), 1.0);
+                                  QRectF(QPointF(0, 0), pagePixels), 1.0, imageForAnnotation(annotation));
     }
     painter.end();
     const QRect crop = QRectF(region.left() * scale, region.top() * scale,
@@ -2377,13 +2412,78 @@ bool PdfView::handleEscape()
     return false;
 }
 
+void PdfView::setAnnotationImageHandlers(std::function<QImage(const QString &)> render,
+                                         std::function<QByteArray(const QString &)> read,
+                                         std::function<QString(const QByteArray &, QSize *, QString *)> import,
+                                         std::function<void(const QString &)> discard,
+                                         std::function<AnnotationStyle()> preset)
+{
+    m_renderImage = std::move(render);
+    m_readImage = std::move(read);
+    m_importImage = std::move(import);
+    m_discardImage = std::move(discard);
+    m_imagePreset = std::move(preset);
+}
+
+QImage PdfView::imageForAnnotation(const Annotation &annotation) const
+{
+    return annotation.type == AnnotationType::Image && m_renderImage
+        ? m_renderImage(annotation.content.asset) : QImage();
+}
+
+QRectF PdfView::contentRect(int page, const QSizeF &size, const QPointF &center) const
+{
+    const QSizeF paper = m_pageSizes.value(page);
+    if (size.isEmpty() || paper.isEmpty())
+        return {};
+    const qreal scale = qMin(1.0, qMin(paper.width() / size.width(), paper.height() / size.height()));
+    const QSizeF placed(qMin(paper.width(), size.width() * scale), qMin(paper.height(), size.height() * scale));
+    return QRectF(QPointF(qBound(0.0, center.x() - placed.width() / 2, paper.width() - placed.width()),
+                          qBound(0.0, center.y() - placed.height() / 2, paper.height() - placed.height())),
+                  placed);
+}
+
+bool PdfView::submitContentAnnotation(Annotation annotation, QString *error)
+{
+    if (!annotation.isContentType() || annotation.pageIndex < 0 || annotation.pageIndex >= pageCount()
+        || !QRectF(QPointF(), m_pageSizes.value(annotation.pageIndex)).adjusted(0, 0, 1e-6, 1e-6)
+               .contains(annotation.rect)) {
+        if (error)
+            *error = tr("内容标注超出页面或类型无效");
+        return false;
+    }
+    const bool insert = annotation.id.isEmpty();
+    if (insert)
+        annotation.id = newAnnotationId();
+    Annotation validated;
+    if (!Annotation::fromJson(annotation.toJson(), &validated, error))
+        return false;
+    if (insert) {
+        addAnnotation(annotation, true);
+        return true;
+    }
+    const auto *original = m_annotations.find(annotation.id);
+    if (!original || original->type != annotation.type || original->pageIndex != annotation.pageIndex) {
+        if (error)
+            *error = tr("原标注已变化");
+        return false;
+    }
+    if (original->content == annotation.content && original->rect == annotation.rect
+        && original->style.equals(annotation.style))
+        return true;
+    annotation.createdAt = original->createdAt;
+    annotation.modifiedAt = nowIsoUtc();
+    m_undoStack.push(new ModifyAnnotationCommand(&m_annotations, *original, annotation));
+    return true;
+}
+
 QString PdfView::annotationClipboardJson() const
 {
     const Annotation *annotation = m_annotations.find(m_selectedId);
     if (!annotation || annotation->isTextType() || annotation->type == AnnotationType::NotePoint)
         return QString();
     QJsonObject payload;
-    payload.insert(QStringLiteral("schema_version"), 1);
+    payload.insert(QStringLiteral("schema_version"), annotation->isContentType() ? 2 : 1);
     payload.insert(QStringLiteral("annotation"), annotation->toJson());
     return QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
 }
@@ -2399,8 +2499,19 @@ bool PdfView::copySelectionOrAnnotation()
         emit statusMessage(tr("当前没有可复制的文本或图形标注"));
         return false;
     }
+    const auto *annotation = m_annotations.find(m_selectedId);
+    QByteArray bytes;
+    if (annotation && annotation->type == AnnotationType::Image) {
+        bytes = m_readImage ? m_readImage(annotation->content.asset) : QByteArray();
+        if (AnnotationImage::decode(bytes, 1).isNull()) {
+            emit statusMessage(tr("无法复制缺失或损坏的标注图片"));
+            return false;
+        }
+    }
     auto *mime = new QMimeData;
     mime->setData(QStringLiteral("application/x-pano-annotation+json"), json.toUtf8());
+    if (!bytes.isEmpty())
+        mime->setData(QStringLiteral("application/x-pano-annotation-image"), bytes);
     QApplication::clipboard()->setMimeData(mime);
     emit statusMessage(tr("已复制标注"));
     return true;
@@ -2409,27 +2520,38 @@ bool PdfView::copySelectionOrAnnotation()
 bool PdfView::pasteAnnotation(const QPointF &viewPos)
 {
     const QMimeData *mime = QApplication::clipboard()->mimeData();
-    if (!mime || !mime->hasFormat(QStringLiteral("application/x-pano-annotation+json"))) {
-        emit statusMessage(tr("剪贴板中没有可粘贴的标注"));
+    if (!mime || !hasDocument())
         return false;
-    }
-    QJsonParseError parseError;
-    const QJsonDocument doc = QJsonDocument::fromJson(
-        mime->data(QStringLiteral("application/x-pano-annotation+json")), &parseError);
-    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
-        emit statusMessage(tr("剪贴板中的标注数据无效"));
-        return false;
-    }
-    const QJsonObject payload = doc.object();
-    const QJsonObject object = payload.value(QStringLiteral("annotation")).toObject();
+    const QString annotationMime = QStringLiteral("application/x-pano-annotation+json");
+    const bool custom = mime->hasFormat(annotationMime);
     Annotation annotation;
     QString error;
-    if (!Annotation::fromJson(object, &annotation, &error)) {
-        emit statusMessage(tr("无法粘贴标注：%1").arg(error));
-        return false;
-    }
-    if (annotation.isTextType() || annotation.type == AnnotationType::NotePoint) {
-        emit statusMessage(tr("该标注类型不支持粘贴"));
+    QByteArray imageBytes;
+    if (custom) {
+        const QByteArray json = mime->data(annotationMime);
+        if (json.size() > 16 * 1024 * 1024) {
+            emit statusMessage(tr("剪贴板标注数据过大"));
+            return false;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(json);
+        const QJsonObject payload = doc.object();
+        const int version = payload.value(QStringLiteral("schema_version")).toInt(-1);
+        if ((version != 1 && version != 2)
+            || !Annotation::fromJson(payload.value(QStringLiteral("annotation")).toObject(), &annotation, &error)
+            || (version == 1 && annotation.isContentType())
+            || annotation.isTextType() || annotation.type == AnnotationType::NotePoint) {
+            emit statusMessage(tr("剪贴板标注格式、版本或类型无效"));
+            return false;
+        }
+        if (annotation.type == AnnotationType::Image)
+            imageBytes = mime->data(QStringLiteral("application/x-pano-annotation-image"));
+    } else if (mime->hasImage()) {
+        annotation.type = AnnotationType::Image;
+        if (m_imagePreset)
+            annotation.style = m_imagePreset();
+        imageBytes = AnnotationImage::png(qvariant_cast<QImage>(mime->imageData()));
+    } else {
+        emit statusMessage(tr("剪贴板中没有可粘贴的标注或图片"));
         return false;
     }
 
@@ -2443,6 +2565,32 @@ bool PdfView::pasteAnnotation(const QPointF &viewPos)
             return false;
         const QSizeF size = m_pageSizes.value(page);
         point = QPointF(size.width() / 2.0, size.height() / 2.0);
+    }
+
+    if (annotation.isContentType()) {
+        annotation.pageIndex = page;
+        annotation.id.clear();
+        annotation.createdAt = nowIsoUtc();
+        if (annotation.type == AnnotationType::Image) {
+            QSize sourceSize;
+            const QString imported = m_importImage ? m_importImage(imageBytes, &sourceSize, &error) : QString();
+            if (imported.isEmpty()) {
+                emit statusMessage(error.isEmpty() ? tr("剪贴板图片数据无效") : error);
+                return false;
+            }
+            annotation.content.asset = imported;
+            const QSizeF wanted = custom ? annotation.rect.size()
+                : QSizeF(sourceSize).scaled(QSizeF(240, 200), Qt::KeepAspectRatio);
+            annotation.rect = contentRect(page, wanted, point);
+        } else {
+            annotation.rect = contentRect(page, annotation.rect.size(), point);
+        }
+        if (submitContentAnnotation(annotation, &error))
+            return true;
+        if (annotation.type == AnnotationType::Image && m_discardImage)
+            m_discardImage(annotation.content.asset);
+        emit statusMessage(error);
+        return false;
     }
 
     const QRectF bounds = annotation.bounds();
@@ -2587,6 +2735,9 @@ void PdfView::beginDraw(int pageIndex, const QPointF &pagePoint)
     case Tool::Polygon:
         type = AnnotationType::Polygon;
         break;
+    case Tool::TextBox:
+        type = AnnotationType::TextBox;
+        break;
     case Tool::Rectangle:
     case Tool::RegionHighlight:
         type = AnnotationType::Rectangle;
@@ -2637,6 +2788,7 @@ void PdfView::updateDraw(int pageIndex, const QPointF &pagePoint)
         m_draft.rect = QRectF(m_draft.p1, m_draft.p2).normalized();
         break;
     }
+    case AnnotationType::TextBox:
     case AnnotationType::Rectangle:
     case AnnotationType::Ellipse: {
         QPointF end = point;
@@ -2735,6 +2887,15 @@ void PdfView::finishDraw()
         valid = m_draft.rect.width() >= 2.0 && m_draft.rect.height() >= 2.0;
     }
 
+    if (valid && m_draft.type == AnnotationType::TextBox) {
+        Annotation draft = m_draft;
+        draft.id.clear();
+        m_draft = Annotation();
+        m_dragPage = -1;
+        m_dragMode = DragMode::None;
+        emit contentCreationRequested(draft);
+        return;
+    }
     if (valid) {
         m_draft.id = newAnnotationId();
         m_draft.createdAt = nowIsoUtc();
@@ -2941,8 +3102,23 @@ void PdfView::updateAnnotationDrag(const QPointF &viewPos)
             viewport()->update();
             return;
         }
-        const QRectF newBounds = resizedBounds(m_editOriginal.bounds(), m_resizeHandle,
-                                               point, shiftHeld());
+        QRectF newBounds;
+        if (m_editOriginal.type == AnnotationType::Image) {
+            const auto corners = handlePointsInPage(m_editOriginal);
+            const QPointF fixed = corners.at((m_resizeHandle + 2) % 4);
+            const QPointF direction = corners.at(m_resizeHandle) - fixed;
+            const QSizeF page = m_pageSizes.value(m_dragPage);
+            const qreal limitX = direction.x() < 0 ? fixed.x() : page.width() - fixed.x();
+            const qreal limitY = direction.y() < 0 ? fixed.y() : page.height() - fixed.y();
+            const qreal limit = qMin(limitX / qAbs(direction.x()), limitY / qAbs(direction.y()));
+            const qreal projected = QPointF::dotProduct(point - fixed, direction)
+                / QPointF::dotProduct(direction, direction);
+            const qreal minimum = qMin(limit, 2.0 / qMin(qAbs(direction.x()), qAbs(direction.y())));
+            const qreal scale = qBound(minimum, projected, limit);
+            newBounds = QRectF(fixed, fixed + direction * scale).normalized();
+        } else {
+            newBounds = resizedBounds(m_editOriginal.bounds(), m_resizeHandle, point, shiftHeld());
+        }
         m_draft = m_editOriginal;
         m_draft.setBounds(newBounds);
         if (newBounds != m_editOriginal.bounds().normalized())
@@ -3062,6 +3238,14 @@ void PdfView::contextMenuEvent(QContextMenuEvent *event)
         selectAnnotation(hit);
         const Annotation *annotation = m_annotations.find(hit);
         if (annotation) {
+            if (annotation->isContentType()) {
+                if (annotation->type == AnnotationType::Link)
+                    menu.addAction(tr("打开链接"), this, [this, hit] { emit contentLinkRequested(hit); });
+                const auto label = annotation->type == AnnotationType::Link ? tr("编辑链接…")
+                    : annotation->type == AnnotationType::Image ? tr("替换图片…") : tr("编辑内容…");
+                menu.addAction(label, this, [this, hit] { emit contentEditRequested(hit); });
+                menu.addSeparator();
+            }
             menu.addAction(tr("复制"), this, &PdfView::copySelectionOrAnnotation);
             menu.addAction(tr("创建副本"), this, &PdfView::duplicateSelected);
             menu.addAction(tr("编辑笔记…"), this, [this, id = hit]() { emit noteRequested(id); });
@@ -3078,7 +3262,11 @@ void PdfView::contextMenuEvent(QContextMenuEvent *event)
         add(tr("删除线"), AnnotationType::StrikeOut);
         add(tr("波浪线"), AnnotationType::Squiggly);
     } else {
-        menu.addAction(tr("粘贴标注"), this, [this, viewPos]() { pasteAnnotation(viewPos); });
+        const auto *mime = QApplication::clipboard()->mimeData();
+        const bool systemImage = mime && mime->hasImage()
+            && !mime->hasFormat(QStringLiteral("application/x-pano-annotation+json"));
+        menu.addAction(systemImage ? tr("粘贴图片至此处") : tr("粘贴标注至此处"), this,
+                       [this, viewPos] { pasteAnnotation(viewPos); });
         menu.addAction(tr("全选当前页文本"), this, [this, page]() {
             if (page < 0)
                 return;

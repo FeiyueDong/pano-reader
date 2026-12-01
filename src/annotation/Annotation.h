@@ -30,7 +30,10 @@ enum class AnnotationType {
     Ellipse,
     Pencil,
     Highlighter,
-    NotePoint
+    NotePoint,
+    TextBox,
+    Image,
+    Link
 };
 
 enum class BlendMode {
@@ -62,6 +65,10 @@ struct AnnotationStyle {
     LineEnding startEnding = LineEnding::None;
     LineEnding endEnding = LineEnding::None;
     bool strokeEnabled = true;
+    QString fontFamily;
+    qreal fontSizePt = 12.0;
+    QColor textColor = QColor(0x20, 0x30, 0x44);
+    Qt::Alignment textAlignment = Qt::AlignLeft;
 
     bool hasFill() const { return fillColor.isValid(); }
 
@@ -75,8 +82,20 @@ struct AnnotationStyle {
             && lineStyle == other.lineStyle
             && startEnding == other.startEnding
             && endEnding == other.endEnding
-            && strokeEnabled == other.strokeEnabled;
+            && strokeEnabled == other.strokeEnabled
+            && fontFamily == other.fontFamily
+            && std::abs(fontSizePt - other.fontSizePt) < 1e-6
+            && textColor == other.textColor && textAlignment == other.textAlignment;
     }
+};
+
+struct AnnotationContent {
+    QString text;
+    QString asset;
+    QString targetType;
+    QString target;
+    QString label;
+    bool operator==(const AnnotationContent &) const = default;
 };
 
 struct Annotation {
@@ -95,11 +114,13 @@ struct Annotation {
     int textStart = -1;
     int textEnd = -1;
     QString text;
+    AnnotationContent content;
 
     QString createdAt;
     QString modifiedAt;
 
     bool isTextType() const;
+    bool isContentType() const;
     bool isPathType() const;
     bool isShapeType() const;
     bool isPolyline() const;
@@ -114,6 +135,11 @@ struct Annotation {
     QJsonObject toJson() const;
     static bool fromJson(const QJsonObject &object, Annotation *out, QString *error);
 };
+
+bool isSafeAnnotationAsset(const QString &path);
+bool isValidAnnotationTarget(const QString &type, const QString &target);
+QJsonObject annotationTextStyleToJson(const AnnotationStyle &style);
+bool annotationTextStyleFromJson(const QJsonObject &object, AnnotationStyle &style);
 
 bool isValidPathGeometry(AnnotationType type, const QVector<QPointF> &points,
                          QString *errorMessage = nullptr);

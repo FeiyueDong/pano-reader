@@ -14,6 +14,7 @@
 
 #include "annotation/AnnotationCommands.h"
 #include "app/MainWindow.h"
+#include "app/NoteEditDialog.h"
 #include "app/ReaderWorkspace.h"
 #include "document/DocumentSession.h"
 #include "library/LibraryManager.h"
@@ -242,6 +243,18 @@ int main(int argc, char **argv)
               "returning to a book restores its tool, panels and the last reader Ribbon page");
         check(width && reader->view()->defaultStyle().strokeWidthPt == presetWidth,
               "a pending tool preset is applied before switching documents");
+        reader->runNoteCommand(pano::ReaderWorkspace::NoteCommand::NewNote);
+        auto *editor = reader->findChild<pano::NoteEditDialog *>();
+        check(editor && tabs.openBook(secondBook.value(0)), "switch away from the source editor's book");
+        if (editor) {
+            editor->captureRequested();
+            check(tabBar->currentWidget() == reader && reader->view()->isCapturingRegion(),
+                  "editor capture activates its own book");
+            tabs.openBook(secondBook.value(0));
+            check(!reader->view()->isCapturingRegion(), "switching away cancels the source capture");
+            editor->reject();
+            tabs.openBook(bookId);
+        }
         check(tabs.close(), "close the workspace normally");
     }
     {

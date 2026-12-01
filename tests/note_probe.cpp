@@ -23,6 +23,7 @@
 #include <cstdio>
 
 #include "annotation/Annotation.h"
+#include "annotation/AnnotationImage.h"
 #include "annotation/AnnotationCommands.h"
 #include "document/DocumentSession.h"
 #include "library/LibraryManager.h"
@@ -173,7 +174,7 @@ int main(int argc, char **argv)
     check(session.moveTreeNode(independentId, groupB, &error), "move note into group");
     check(session.moveTreeNodeUp(independentId, &error), "move note up");
 
-    check(session.saveNow(&error), "save schema 3");
+    check(session.saveNow(&error), "save schema 4");
     const QString annotationsPath =
         QDir(root).filePath(QStringLiteral("library/") + book.directory
                             + QStringLiteral("/annotations.json"));
@@ -182,7 +183,7 @@ int main(int argc, char **argv)
     const QByteArray saved = file.readAll();
     file.close();
     const QJsonObject savedRoot = QJsonDocument::fromJson(saved).object();
-    check(savedRoot.value(QStringLiteral("schema_version")).toInt() == 3, "schema version 3");
+    check(savedRoot.value(QStringLiteral("schema_version")).toInt() == 4, "schema version 4");
     check(savedRoot.value(QStringLiteral("notes")).toArray().size() == 2, "two notes persisted");
     check(savedRoot.value(QStringLiteral("note_tree")).toArray().size() >= 1, "tree persisted");
 
@@ -247,7 +248,7 @@ int main(int argc, char **argv)
     check(afterReject.readAll() == oldBytes, "old schema file remains unchanged");
     afterReject.close();
     QFile restore(annotationsPath);
-    check(restore.open(QIODevice::WriteOnly | QIODevice::Truncate), "restore schema 3");
+    check(restore.open(QIODevice::WriteOnly | QIODevice::Truncate), "restore schema 4");
     restore.write(latestSaved);
     restore.close();
 
@@ -255,7 +256,7 @@ int main(int argc, char **argv)
     {
         pano::DocumentSession reopened(&manager, manager.bookInfo(bookId), &settings);
         QString loadError;
-        check(reopened.load(&loadError), "reopen schema 3");
+        check(reopened.load(&loadError), "reopen schema 4");
         check(reopened.notes()->size() == 2, "reopen notes count");
         check(reopened.noteTree().nodes().size() == 4, "reopen tree nodes");
         check(reopened.noteForAnnotation(annotation.id) != nullptr, "reopen link");
@@ -633,7 +634,7 @@ int main(int argc, char **argv)
               "json export format");
         check(exportError.isEmpty(), "json export no error");
     }
-    // New Phase 4 annotation types upgrade the file to schema 3 on save.
+    // Existing text markup remains readable and writable under schema 4.
     {
         pano::Annotation squiggly;
         squiggly.id = pano::newAnnotationId();
@@ -644,12 +645,12 @@ int main(int argc, char **argv)
         squiggly.text = QStringLiteral("squiggly test");
         squiggly.style.strokeColor = QColor(QStringLiteral("#d94f4f"));
         view->annotations()->insertAt(view->annotations()->count(), squiggly);
-        check(session.saveNow(&error), "save schema 3 annotation");
+        check(session.saveNow(&error), "save schema 4 annotation");
         QFile schemaFile(annotationsPath);
-        check(schemaFile.open(QIODevice::ReadOnly), "read schema 3 file");
+        check(schemaFile.open(QIODevice::ReadOnly), "read schema 4 file");
         const QJsonObject schemaRoot = QJsonDocument::fromJson(schemaFile.readAll()).object();
-        check(schemaRoot.value(QStringLiteral("schema_version")).toInt() == 3,
-              "new annotation upgrades schema to 3");
+        check(schemaRoot.value(QStringLiteral("schema_version")).toInt() == 4,
+              "existing markup writes schema 4");
         const QJsonArray savedAnnotations =
             schemaRoot.value(QStringLiteral("annotations")).toArray();
         bool foundSquiggly = false;
@@ -659,7 +660,159 @@ int main(int argc, char **argv)
                 foundSquiggly = true;
             }
         }
-        check(foundSquiggly, "squiggly annotation persisted with schema 3 type");
+        check(foundSquiggly, "squiggly annotation keeps its existing type");
+    }
+
+    // Upgrade an isolated schema-3 fixture, then exercise content and image
+    // ownership across two sessions without loading user data.
+    {
+        QStringList imported;
+        check(manager.importBooks({sample}, pano::ImportMode::Copy, true, &imported, nullptr, &error)
+                  && imported.size() == 1, "prepare independent schema 3 fixture");
+        const QString legacyId = imported.value(0);
+        const auto legacyBook = manager.bookInfo(legacyId);
+        const QString legacyPath = QDir(root + QStringLiteral("/library")).filePath(legacyBook.directory + QStringLiteral("/annotations.json"));
+        const QJsonObject old{
+            {QStringLiteral("format"), QStringLiteral("pano-annotations")},
+            {QStringLiteral("schema_version"), 3}, {QStringLiteral("book_id"), legacyId},
+            {QStringLiteral("annotations"), QJsonArray{}}, {QStringLiteral("notes"), QJsonArray{}},
+            {QStringLiteral("note_tree"), QJsonArray{}}};
+        const QByteArray legacyBytes = QJsonDocument(old).toJson();
+        const auto fileBytes = [](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QFile legacyFile(legacyPath);
+        const auto writeFixture = [&](const QByteArray &bytes) {
+            if (!legacyFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                return false;
+            const bool written = legacyFile.write(bytes) == bytes.size();
+            legacyFile.close();
+            return written;
+        };
+        auto wrongVersion = old;
+        pano::Annotation premature;
+        premature.id = pano::newAnnotationId();
+        premature.type = pano::AnnotationType::TextBox;
+        premature.rect = QRectF(40, 40, 100, 50);
+        premature.content.text = QStringLiteral("schema 4 only");
+        wrongVersion.insert(QStringLiteral("annotations"), QJsonArray{premature.toJson()});
+        const auto invalidBytes = QJsonDocument(wrongVersion).toJson();
+        check(writeFixture(invalidBytes), "write mismatched schema 3 fixture");
+        {
+            pano::DocumentSession invalid(&manager, legacyBook, &settings);
+            check(!invalid.load(&error) && fileBytes(legacyPath) == invalidBytes,
+                  "schema 3 rejects content without rewriting the file");
+        }
+        check(writeFixture(legacyBytes), "write legal schema 3 fixture");
+        pano::DocumentSession legacy(&manager, legacyBook, &settings);
+        if (legacy.load(&error)) {
+            bool allowUpgrade = false;
+            int prompts = 0;
+            legacy.setUpgradeConfirmation([&] { ++prompts; return allowUpgrade; });
+            check(legacy.saveNow(&error) && prompts == 0 && fileBytes(legacyPath) == legacyBytes,
+                  "clean save preserves schema 3 bytes without confirmation");
+            auto *legacyView = legacy.view();
+            pano::Annotation box;
+            box.type = pano::AnnotationType::TextBox;
+            box.rect = QRectF(35, 40, 170, 65);
+            box.content.text = QStringLiteral("第一行\nsecond line");
+            box.style.fontFamily = QStringLiteral("Sans Serif");
+            box.style.fontSizePt = 15.25;
+            box.style.textColor = QColor(QStringLiteral("#365294"));
+            box.style.textAlignment = Qt::AlignHCenter;
+            check(legacyView->submitContentAnnotation(box, &error), "create content text box");
+            const QString textId = legacyView->selectedAnnotationId();
+            legacy.flush();
+            check(prompts == 0 && fileBytes(legacyPath) == legacyBytes, "automatic flush cannot upgrade");
+            check(!legacy.saveNow(&error) && prompts == 1 && fileBytes(legacyPath) == legacyBytes,
+                  "declining upgrade preserves legacy data");
+            allowUpgrade = true;
+            check(legacy.saveNow(&error) && prompts == 2, "explicit save upgrades to schema 4");
+            const QDir legacyDir(QFileInfo(legacyPath).absolutePath());
+            const auto backups = legacyDir.entryList({QStringLiteral("annotations.json.schema3-*.bak")}, QDir::Files);
+            check(backups.size() == 1 && fileBytes(legacyDir.filePath(backups.value(0))) == legacyBytes,
+                  "upgrade retains an exact schema 3 backup");
+
+            auto edited = *legacyView->annotations()->find(textId);
+            edited.content.text += QStringLiteral(" edited");
+            check(legacyView->submitContentAnnotation(edited, &error), "edit text without replacing its ID");
+            legacyView->undoStack()->undo();
+            check(legacyView->annotations()->find(textId)->content.text == box.content.text,
+                  "undo restores original text body");
+            legacyView->undoStack()->redo();
+
+            pano::Annotation link;
+            link.type = pano::AnnotationType::Link;
+            link.rect = QRectF(40, 130, 180, 30);
+            link.content.targetType = QStringLiteral("url");
+            link.content.target = QStringLiteral("file:///tmp/forbidden");
+            link.content.label = QStringLiteral("PANO");
+            check(!legacyView->submitContentAnnotation(link, &error), "link rejects a disallowed scheme");
+            link.content.target = QStringLiteral("https://example.org/pano");
+            check(legacyView->submitContentAnnotation(link, &error), "create a link without opening its target");
+            const QString linkId = legacyView->selectedAnnotationId();
+
+            QImage source(96, 48, QImage::Format_RGB32);
+            source.fill(QColor(QStringLiteral("#33a574")));
+            auto *mime = new QMimeData;
+            mime->setImageData(source);
+            QApplication::clipboard()->setMimeData(mime);
+            const bool imagePasted = legacyView->pasteAnnotation();
+            check(imagePasted, "standard image clipboard creates an image annotation");
+            const QString imageId = legacyView->selectedAnnotationId();
+            if (imagePasted) {
+                const auto original = *legacyView->annotations()->find(imageId);
+                check(legacy.annotationImage(original.content.asset).size() == source.size(),
+                      "image resolves through the book resource provider");
+                check(legacyView->duplicateSelected()
+                          && legacyView->annotations()->find(legacyView->selectedAnnotationId())->content.asset == original.content.asset,
+                      "same-book duplicate shares image bytes");
+                legacyView->undoStack()->undo();
+                const auto png = pano::AnnotationImage::png(source);
+                const QString replacement = legacy.importAnnotationImage(png, nullptr, &error);
+                auto modified = original;
+                modified.content.asset = replacement;
+                check(!replacement.isEmpty() && legacyView->submitContentAnnotation(modified, &error),
+                      "replacement keeps image ID");
+                legacyView->undoStack()->undo();
+                check(legacyView->annotations()->find(imageId)->content.asset == original.content.asset
+                          && !legacy.annotationImageBytes(replacement).isEmpty(),
+                      "image replacement is undoable and retains redo bytes");
+                legacy.discardDraftAssets({original.content.asset});
+                check(!legacy.annotationImageBytes(original.content.asset).isEmpty(),
+                      "draft cleanup protects image annotation resources");
+                legacyView->selectAnnotation(imageId);
+                check(legacyView->copySelectionOrAnnotation(), "copy image packages its bytes");
+                check(legacy.saveNow(&error), "save mixed schema 4 content annotations");
+                legacyView->closeDocument();
+                const bool crossPaste = view->pasteAnnotation();
+                check(crossPaste, "image paste works across books after closing its source");
+                if (crossPaste) {
+                    const auto pasted = *view->annotations()->find(view->selectedAnnotationId());
+                    check(pasted.content.asset != original.content.asset
+                              && session.annotationImage(pasted.content.asset).size() == source.size(),
+                          "cross-book paste has a new local asset");
+                    view->undoStack()->undo();
+                    check(!session.annotationImageBytes(pasted.content.asset).isEmpty(),
+                          "undo keeps imported bytes for redo");
+                }
+                pano::DocumentSession reopened(&manager, legacyBook, &settings);
+                check(reopened.load(&error), "reopen schema 4 content");
+                const auto *text = reopened.view()->annotations()->find(textId);
+                const auto *url = reopened.view()->annotations()->find(linkId);
+                const auto *image = reopened.view()->annotations()->find(imageId);
+                check(text && text->content.text == edited.content.text && text->style.equals(box.style)
+                          && url && url->content.target == link.content.target && image
+                          && image->content.asset == original.content.asset,
+                      "text, link and image content survive save and reopen");
+                check(reopened.annotationImage(QStringLiteral("assets/absent.png")).isNull()
+                          && !pano::isSafeAnnotationAsset(QStringLiteral("assets/../escape.png")),
+                      "missing image is detectable and traversal is rejected");
+            }
+        } else {
+            check(false, "legal schema 3 can be loaded");
+        }
     }
 
     workspace->close();

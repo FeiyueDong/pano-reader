@@ -3,12 +3,12 @@
 PANO 是一款本地优先的 PDF 阅读与标注工作区。它把 PDF 视为只读源文件，在独立的书库
 目录中保存标注、阅读状态和 Markdown 笔记；不依赖账号、云端或网络。
 
-当前阶段为 Phase 4.0.3.2。正式主窗口使用 SARibbon 紧凑三行布局，保留系统原生标题栏。
+当前阶段为 Phase 4.0.3.3。正式主窗口使用 SARibbon 紧凑三行布局，保留系统原生标题栏。
 Ribbon 提供文件、书库、阅读、标注、笔记五个页面，与下方多文档工作区联动。
 笔记编辑器使用 MD4C + JKQTMathText 渲染 Markdown/公式，提供两栏预览、格式工具栏、
 查找、字号持久化和笔记/树导出；笔记可以生成连续阅读文档并通过 ZIP 携带真实图片。
-阅读器继续使用独立 `Note` 模型、`NoteTree` 和
-`annotations.json` schema 3。旧 schema 1/2 数据会被明确拒绝，不做自动迁移。
+阅读器保留独立 `Note` 模型与 `NoteTree`。正式标注文件写入 schema 4，
+可读取合法 schema 3。已有书籍首次保存升级时需要确认并保留原文件备份。
 
 Phase 4.0.1 在阅读器中加入文本波浪线、单向/双向箭头、折线和多边形，新增可编辑的
 “格式”面板、工具快捷颜色、整书旋转菜单和笔记菜单。正式标注协议统一为
@@ -66,6 +66,9 @@ Phase 0 的 PDF Demo 和 Phase 3.0 Markdown Demo 归档在 [`demo/`](demo/)，�
 - 文本高亮与区域高亮独立。直接绘制和选区菜单使用同一套区域高亮预设。便签在页面上
   标记笔记位置，通过现有编辑器显式保存。截图笔记按实际页面坐标渲染单页区域，可新建
   或追加笔记。编辑器截图追加到发起操作的草稿。
+- 页面可放置文本框、图片和链接。文本框支持多行纯文本和独立文字样式。图片可从本地文件
+  导入或从剪贴板粘贴，随书保存。链接可保存 HTTP/HTTPS 网页和受支持的本地文件路径，
+  通过双击或右键明确打开。
 - 阅读界面采用 Ribbon、文档标签和共享状态栏。快捷颜色和工具样式按当前工具显示，
   已选标注通过右侧格式面板编辑。左侧保留目录、缩略图、书签和查找页。
 - 阅读交互：页码输入 + 上一页/下一页；非连续布局滚轮翻页、组语义和反向定位；页按钮
@@ -261,8 +264,9 @@ Ribbon 技术验证 Demo 由 `--build_ribbon_demo=y` 单独启用，构建目标
 
 本机配置（主题、上次书库、打开标签、映射源覆盖）放在 Qt 配置目录，不写入书库。
 完整字段与语义见 [`docs/specification/phase1-data-formats.md`](docs/specification/phase1-data-formats.md)。
-`annotations.json` 使用 `schema_version: 3`，同时保存 `annotations`、`notes` 和
-`note_tree`；旧 schema 1/2 会被拒绝读取并保持原文件不变。
+`annotations.json` 使用 `schema_version: 4` 写入，保存 `annotations`、`notes` 和
+`note_tree`。schema 3 在浏览和无修改保存时保持原样。首次需要升级时，由显式保存确认，
+并在书籍目录保留 `annotations.json.schema3-*.bak`。schema 1/2 与未知版本会拒绝读取。
 
 原则：
 
@@ -296,7 +300,7 @@ PANO_CONFIG_DIR=/tmp/pano-config QT_QPA_PLATFORM=offscreen \
 Ribbon 属性组布局、缩略图缓存与全屏退出；报告探针覆盖深层标题、来源页、报告归属标记、
 旧报告拒绝和 ZIP 不覆盖；Phase 2 探针还覆盖波浪线/折线/箭头与格式面板截图。
 桌面效果由人工验收。正式 Ribbon 的构建与验证记录见 [Phase 4.0.3.2](docs/development/log/phase4.0.3.2-results.md)
-和 [Phase 4.0.3.2.1](docs/development/log/phase4.0.3.2.1-results.md)。Phase 4.0.2 见
+、[Phase 4.0.3.2.1](docs/development/log/phase4.0.3.2.1-results.md) 和 [Phase 4.0.3.3](docs/development/log/phase4.0.3.3-results.md)。Phase 4.0.2 见
 [`phase4.0.2-results.md`](docs/development/log/phase4.0.2-results.md)，Phase 4.0.1.1 见
 [`phase4.0.1.1-results.md`](docs/development/log/phase4.0.1.1-results.md)，Phase 4.0.1 见
 [`phase4.0.1-results.md`](docs/development/log/phase4.0.1-results.md)，Phase 3.3.1 见

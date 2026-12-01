@@ -100,6 +100,7 @@ signals:
     void commandStateChanged();
     void statusMessage(const QString &message);
     void fullscreenRequested();
+    void activationRequested();
 
 private slots:
     void onAnnotationsChanged();
@@ -147,6 +148,11 @@ private slots:
 private:
     void buildUi();
     void buildToolStyleWidget();
+    void editContentAnnotation(Annotation annotation);
+    void editContentById(const QString &id);
+    void openContentLink(const QString &id);
+    void editObjectTextStyle();
+    void editPresetTextStyle();
     void buildQuickColorsWidget();
     void syncToolControls();
     void syncQuickColors();
@@ -256,6 +262,8 @@ private:
     QLabel *m_detailMeta = nullptr;
     QLabel *m_detailPlaceholder = nullptr;
     QWidget *m_detailFields = nullptr;
+    QPushButton *m_formatEditContent = nullptr;
+    QPushButton *m_formatTextStyle = nullptr;
     QPushButton *m_formatColorButton = nullptr;
     QDoubleSpinBox *m_formatWidthSpin = nullptr;
     QComboBox *m_formatLineStyle = nullptr;
@@ -289,6 +297,7 @@ private:
     QWidget *m_opacityWidget = nullptr;
     QWidget *m_lineStyleWidget = nullptr;
     QWidget *m_blendWidget = nullptr;
+    QPushButton *m_toolTextStyle = nullptr;
     QPushButton *m_colorButton = nullptr;
     QPushButton *m_fillButton = nullptr;
     QCheckBox *m_fillCheck = nullptr;

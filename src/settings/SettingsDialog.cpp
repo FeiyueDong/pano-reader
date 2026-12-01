@@ -230,12 +230,16 @@ QWidget *SettingsDialog::buildAnnotationTab()
 
     m_strokeButton = new QPushButton(tr("选择颜色"), box);
     connect(m_strokeButton, &QPushButton::clicked, this, [this]() {
-        const QColor initial = m_style.strokeColor;
+        const bool text = m_currentPresetTool == QLatin1String("text_box") || m_currentPresetTool == QLatin1String("link");
+        const QColor initial = text ? m_style.textColor : m_style.strokeColor;
         const QColor color = QColorDialog::getColor(initial, this, tr("工具预设颜色"),
                                                     QColorDialog::ShowAlphaChannel);
         if (!color.isValid())
             return;
-        m_style.strokeColor = color;
+        if (text)
+            m_style.textColor = color;
+        else
+            m_style.strokeColor = color;
         m_strokeButton->setText(color.name(QColor::HexArgb));
         m_strokeButton->setStyleSheet(
             QStringLiteral("background:%1; color:%2;")
@@ -438,7 +442,8 @@ void SettingsDialog::storePresetEditor()
         return;
     AnnotationStyle style = m_style;
     style.opacity = m_opacitySpin->value() / 100.0;
-    if (m_currentPresetTool == QStringLiteral("region_highlight")) {
+    if (m_currentPresetTool == QStringLiteral("region_highlight")
+        || m_currentPresetTool == QStringLiteral("image")) {
         m_presetEdits.insert(m_currentPresetTool, style);
         return;
     }
@@ -458,11 +463,14 @@ void SettingsDialog::loadPresetEditor(const QString &toolId)
     if (toolId.isEmpty())
         return;
     const bool region = toolId == QStringLiteral("region_highlight");
+    const bool image = toolId == QLatin1String("image");
+    const bool text = toolId == QLatin1String("text_box") || toolId == QLatin1String("link");
+    m_presetForm->setRowVisible(m_strokeButton, ToolPresets::hasColor(toolId));
     if (auto *label = qobject_cast<QLabel *>(m_presetForm->labelForField(m_strokeButton)))
-        label->setText(region ? tr("高亮颜色") : tr("描边"));
+        label->setText(region ? tr("高亮颜色") : text ? tr("文字颜色") : tr("描边"));
     for (QWidget *field : QList<QWidget *>{m_widthSpin, m_presetStrokeCheck,
                           m_presetLineStyleCombo, m_presetFillCheck->parentWidget(), m_blendCombo})
-        m_presetForm->setRowVisible(field, !region);
+        m_presetForm->setRowVisible(field, !region && !image);
     const QSignalBlocker fillBlocker(m_presetFillCheck);
     m_currentPresetTool = toolId;
     const AnnotationStyle style = m_presetEdits.value(toolId, ToolPresets::defaultStyle(toolId));
@@ -485,8 +493,8 @@ void SettingsDialog::loadPresetEditor(const QString &toolId)
     const int blendIndex = m_blendCombo->findData(static_cast<int>(style.blend));
     if (blendIndex >= 0)
         m_blendCombo->setCurrentIndex(blendIndex);
-    if (style.strokeColor.isValid()) {
-        const QColor color = style.strokeColor;
+    const QColor color = text ? style.textColor : style.strokeColor;
+    if (color.isValid()) {
         m_strokeButton->setText(color.name(QColor::HexArgb));
         m_strokeButton->setStyleSheet(
             QStringLiteral("background:%1; color:%2;")

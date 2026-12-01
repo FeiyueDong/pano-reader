@@ -311,6 +311,9 @@ void MainWindow::buildActions()
         {PdfView::Tool::Highlighter, "荧光笔", "M"},
         {PdfView::Tool::Eraser, "橡皮", "E"},
         {PdfView::Tool::Note, "便签", "N"},
+        {PdfView::Tool::TextBox, "文本框", ""},
+        {PdfView::Tool::Image, "图片", ""},
+        {PdfView::Tool::Link, "链接", ""},
     };
     for (const auto &entry : tools) {
         auto *action = new QAction(QString::fromUtf8(entry.text), this);
@@ -513,6 +516,12 @@ bool MainWindow::openBook(const QString &bookId)
         qInfo().noquote() << QStringLiteral("[PANO_TIMING] session loaded pages=%1 ms=%2")
                                  .arg(session->view()->pageCount())
                                  .arg(openTimer.elapsed());
+    session->setUpgradeConfirmation([this, session] {
+        return QMessageBox::question(this, tr("升级标注文件"),
+            tr("《%1》的标注将升级到 schema 4。PANO 会先保留 schema 3 的原文件备份。"
+               "旧版 PANO 将无法读取升级后的标注。是否继续？").arg(session->title()),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+    });
     session->setAutosaveSeconds(m_settings->settings().autosaveSeconds);
     attachSession(session);
     if (timing)
@@ -574,6 +583,11 @@ void MainWindow::connectSession(DocumentSession *session)
                 if (session == currentSession())
                     toggleFullscreen();
             });
+
+    connect(session->workspace(), &ReaderWorkspace::activationRequested, this, [this, session] {
+        if (m_tabs->indexOf(session->workspace()) >= 0)
+            m_tabs->setCurrentWidget(session->workspace());
+    });
 
     PdfView *view = session->view();
     const auto refresh = [this, session] {

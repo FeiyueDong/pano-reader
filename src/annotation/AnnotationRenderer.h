@@ -3,6 +3,7 @@
 #include "Annotation.h"
 
 #include <QPainter>
+#include <QImage>
 #include <QPainterPath>
 #include <QTransform>
 
@@ -16,7 +17,7 @@ bool hitTest(const Annotation &annotation, const QPointF &pagePoint, qreal toler
 // Paints one annotation. pageToView maps page coordinates (unrotated, pt) to
 // viewport logical pixels; pageRectInView is the page's displayed rectangle.
 void paint(QPainter &painter, const Annotation &annotation, const QTransform &pageToView,
-           const QRectF &pageRectInView, qreal devicePixelRatio);
+           const QRectF &pageRectInView, qreal devicePixelRatio, const QImage &image = {});
 
 } // namespace AnnotationRenderer
 } // namespace pano

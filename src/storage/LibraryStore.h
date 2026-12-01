@@ -45,7 +45,7 @@ public:
 
     bool readReadingData(const QString &bookDirectory, const QString &bookId,
                          QJsonArray *annotations, QJsonArray *notes, QJsonArray *noteTree,
-                         QString *errorMessage) const;
+                         QString *errorMessage, int *schemaVersion = nullptr) const;
     bool writeReadingData(const QString &bookDirectory, const QString &bookId,
                           const QJsonArray &annotations, const QJsonArray &notes,
                           const QJsonArray &noteTree, QString *errorMessage);

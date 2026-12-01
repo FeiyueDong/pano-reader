@@ -1,6 +1,12 @@
 #include "Annotation.h"
 #include "common/TimeUtils.h"
 #include "AnnotationGeometry.h"
+#include "common/JsonUtils.h"
+
+#include <QDir>
+#include <QRegularExpression>
+#include <QUrl>
+#include <limits>
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -75,6 +81,74 @@ bool Annotation::isTextType() const
         || type == AnnotationType::StrikeOut || type == AnnotationType::Squiggly;
 }
 
+bool Annotation::isContentType() const
+{
+    return type == AnnotationType::TextBox || type == AnnotationType::Image || type == AnnotationType::Link;
+}
+
+bool isSafeAnnotationAsset(const QString &path)
+{
+    return path.startsWith(QLatin1String("assets/")) && path.size() > 7
+        && isSafeLibraryRelativePath(path) && QDir::cleanPath(path) == path
+        && !path.endsWith(QLatin1Char('/')) && !path.contains(QLatin1Char(':'));
+}
+
+bool isValidAnnotationTarget(const QString &type, const QString &target)
+{
+    if (target.isEmpty() || target.size() > 4096 || target.contains(QChar::Null)
+        || target.contains(QLatin1Char('\n')) || target.contains(QLatin1Char('\r')))
+        return false;
+    if (type == QLatin1String("url")) {
+        const QUrl url(target, QUrl::StrictMode);
+        return url.isValid() && !url.host().isEmpty() && url.userInfo().isEmpty()
+            && (url.scheme() == QLatin1String("http") || url.scheme() == QLatin1String("https"));
+    }
+    if (type != QLatin1String("file") || target.startsWith(QLatin1String("//")))
+        return false;
+    static const QRegularExpression drivePath(QStringLiteral("^[A-Za-z]:/"));
+    return !target.contains(QLatin1Char('\\'))
+        && (target.startsWith(QLatin1Char('/')) || drivePath.match(target).hasMatch());
+}
+
+QJsonObject annotationTextStyleToJson(const AnnotationStyle &style)
+{
+    const auto alignment = style.textAlignment == Qt::AlignHCenter ? "center"
+        : style.textAlignment == Qt::AlignRight ? "right" : "left";
+    return {{QStringLiteral("font_family"), style.fontFamily},
+            {QStringLiteral("font_size_pt"), style.fontSizePt},
+            {QStringLiteral("text_color"), colorToString(style.textColor)},
+            {QStringLiteral("text_alignment"), QString::fromLatin1(alignment)}};
+}
+
+bool annotationTextStyleFromJson(const QJsonObject &object, AnnotationStyle &style)
+{
+    const auto family = object.value(QStringLiteral("font_family"));
+    const auto size = object.value(QStringLiteral("font_size_pt"));
+    const auto color = object.value(QStringLiteral("text_color"));
+    const auto alignment = object.value(QStringLiteral("text_alignment"));
+    if (!family.isUndefined()) {
+        if (!family.isString() || family.toString().size() > 256 || family.toString().contains(QChar::Null))
+            return false;
+        style.fontFamily = family.toString();
+    }
+    if (!size.isUndefined() && (!readFinite(size, &style.fontSizePt)
+        || style.fontSizePt < 4 || style.fontSizePt > 144))
+        return false;
+    if (!color.isUndefined() && (!color.isString() || !colorFromString(color.toString(), &style.textColor)))
+        return false;
+    if (!alignment.isUndefined()) {
+        if (alignment == QLatin1String("left"))
+            style.textAlignment = Qt::AlignLeft;
+        else if (alignment == QLatin1String("center"))
+            style.textAlignment = Qt::AlignHCenter;
+        else if (alignment == QLatin1String("right"))
+            style.textAlignment = Qt::AlignRight;
+        else
+            return false;
+    }
+    return true;
+}
+
 bool Annotation::isPathType() const
 {
     return type == AnnotationType::Pencil || type == AnnotationType::Highlighter
@@ -97,7 +171,7 @@ bool Annotation::isMovable() const
 
 bool Annotation::isResizable() const
 {
-    return isShapeType() || isPathType();
+    return isShapeType() || isPathType() || isContentType();
 }
 
 QRectF Annotation::bounds() const
@@ -209,7 +283,24 @@ QJsonObject Annotation::toJson() const
         if (style.endEnding != LineEnding::None)
             styleObject.insert(QStringLiteral("end_ending"), lineEndingName(style.endEnding));
     }
+    if (type == AnnotationType::TextBox || type == AnnotationType::Link) {
+        const auto textStyle = annotationTextStyleToJson(style);
+        for (auto it = textStyle.constBegin(); it != textStyle.constEnd(); ++it)
+            styleObject.insert(it.key(), it.value());
+    }
     root.insert(QStringLiteral("style"), styleObject);
+    if (isContentType()) {
+        QJsonObject value;
+        if (type == AnnotationType::TextBox)
+            value.insert(QStringLiteral("text"), content.text);
+        else if (type == AnnotationType::Image)
+            value.insert(QStringLiteral("asset"), content.asset);
+        else
+            value = {{QStringLiteral("target_type"), content.targetType},
+                     {QStringLiteral("target"), content.target},
+                     {QStringLiteral("label"), content.label}};
+        root.insert(QStringLiteral("content"), value);
+    }
 
     root.insert(QStringLiteral("created_at"), createdAt);
     root.insert(QStringLiteral("modified_at"), modifiedAt);
@@ -267,7 +358,8 @@ bool Annotation::fromJson(const QJsonObject &object, Annotation *out, QString *e
     if (!object.value(QStringLiteral("page_index")).isDouble())
         return fail(QStringLiteral("标注 %1 缺少 page_index").arg(result.id));
     const qreal pageValue = object.value(QStringLiteral("page_index")).toDouble();
-    if (!std::isfinite(pageValue) || pageValue < 0.0 || pageValue != std::floor(pageValue))
+    if (!std::isfinite(pageValue) || pageValue < 0.0 || pageValue != std::floor(pageValue)
+        || pageValue > std::numeric_limits<int>::max())
         return fail(QStringLiteral("标注 %1 的 page_index 无效").arg(result.id));
     result.pageIndex = static_cast<int>(pageValue);
 
@@ -422,6 +514,44 @@ bool Annotation::fromJson(const QJsonObject &object, Annotation *out, QString *e
         && !lineEndingFromString(endEnding, &result.style.endEnding))
         return fail(QStringLiteral("标注 %1 的终点样式无效：%2").arg(result.id, endEnding));
 
+    if (result.isContentType()) {
+        if (!object.value(QStringLiteral("content")).isObject()
+            || result.rect.width() <= 0 || result.rect.height() <= 0
+            || result.rect.x() < 0 || result.rect.y() < 0
+            || !std::isfinite(result.rect.right()) || !std::isfinite(result.rect.bottom())
+            || opacity < 0 || opacity > 1)
+            return fail(QStringLiteral("标注 %1 的内容、几何或透明度无效").arg(result.id));
+        const auto content = object.value(QStringLiteral("content")).toObject();
+        switch (result.type) {
+        case AnnotationType::TextBox:
+            result.content.text = content.value(QStringLiteral("text")).toString();
+            if (result.content.text.trimmed().isEmpty() || result.content.text.size() > 65536
+                || result.content.text.contains(QChar::Null))
+                return fail(QStringLiteral("文本框正文为空、无效或超过 65536 字符"));
+            break;
+        case AnnotationType::Image:
+            result.content.asset = content.value(QStringLiteral("asset")).toString();
+            if (!isSafeAnnotationAsset(result.content.asset))
+                return fail(QStringLiteral("图片标注引用了无效的书籍资源路径"));
+            break;
+        case AnnotationType::Link:
+            result.content.targetType = content.value(QStringLiteral("target_type")).toString();
+            result.content.target = content.value(QStringLiteral("target")).toString();
+            result.content.label = content.value(QStringLiteral("label")).toString();
+            if (!isValidAnnotationTarget(result.content.targetType, result.content.target)
+                || result.content.label.trimmed().isEmpty() || result.content.label.size() > 512
+                || result.content.label.contains(QChar::Null))
+                return fail(QStringLiteral("链接类型、目标或名称无效"));
+            break;
+        default:
+            break;
+        }
+        if (result.type != AnnotationType::Image && !annotationTextStyleFromJson(styleObject, result.style))
+            return fail(QStringLiteral("标注 %1 的文字样式无效").arg(result.id));
+    } else if (object.contains(QStringLiteral("content"))) {
+        return fail(QStringLiteral("标注 %1 的类型不支持独立内容").arg(result.id));
+    }
+
     result.createdAt = object.value(QStringLiteral("created_at")).toString();
     result.modifiedAt = object.value(QStringLiteral("modified_at")).toString();
     if (result.createdAt.isEmpty())
@@ -461,6 +591,12 @@ QString annotationTypeName(AnnotationType type)
         return QStringLiteral("highlighter");
     case AnnotationType::NotePoint:
         return QStringLiteral("note_point");
+    case AnnotationType::TextBox:
+        return QStringLiteral("text_box");
+    case AnnotationType::Image:
+        return QStringLiteral("image");
+    case AnnotationType::Link:
+        return QStringLiteral("link");
     }
     return QStringLiteral("rectangle");
 }
@@ -492,6 +628,12 @@ QString annotationTypeDisplayName(AnnotationType type)
         return QStringLiteral("荧光笔");
     case AnnotationType::NotePoint:
         return QStringLiteral("便签");
+    case AnnotationType::TextBox:
+        return QStringLiteral("文本框");
+    case AnnotationType::Image:
+        return QStringLiteral("图片");
+    case AnnotationType::Link:
+        return QStringLiteral("链接");
     }
     return QStringLiteral("标注");
 }
@@ -523,6 +665,12 @@ bool annotationTypeFromString(const QString &name, AnnotationType *type)
         *type = AnnotationType::Highlighter;
     else if (name == QLatin1String("note_point") || name == QLatin1String("note"))
         *type = AnnotationType::NotePoint;
+    else if (name == QLatin1String("text_box"))
+        *type = AnnotationType::TextBox;
+    else if (name == QLatin1String("image"))
+        *type = AnnotationType::Image;
+    else if (name == QLatin1String("link"))
+        *type = AnnotationType::Link;
     else
         return false;
     return true;

@@ -98,6 +98,9 @@ QString toolIconName(PdfView::Tool tool)
     case PdfView::Tool::Highlighter: return QStringLiteral("highlighter");
     case PdfView::Tool::Eraser: return QStringLiteral("eraser");
     case PdfView::Tool::Note: return QStringLiteral("sticky-note");
+    case PdfView::Tool::TextBox: return QStringLiteral("text-cursor");
+    case PdfView::Tool::Image: return QStringLiteral("image-plus");
+    case PdfView::Tool::Link: return QStringLiteral("link");
     default: return QStringLiteral("mouse-pointer-2");
     }
 }
@@ -125,6 +128,9 @@ QString toolStableId(PdfView::Tool tool)
     case PdfView::Tool::Highlighter: return QStringLiteral("highlighter");
     case PdfView::Tool::Eraser: return QStringLiteral("eraser");
     case PdfView::Tool::Note: return QStringLiteral("note_point");
+    case PdfView::Tool::TextBox: return QStringLiteral("text_box");
+    case PdfView::Tool::Image: return QStringLiteral("image");
+    case PdfView::Tool::Link: return QStringLiteral("link");
     default: return QString();
     }
 }
@@ -430,7 +436,8 @@ void MainWindow::buildMarkupRibbon(SARibbonCategory *page)
         if (auto *workspace = currentWorkspace())
             workspace->showFormatPanel();
     });
-    addSmallActions(notes, {toolAction(Tool::Note), capture});
+    addSmallActions(notes, {toolAction(Tool::Note), capture, toolAction(Tool::TextBox),
+                            toolAction(Tool::Image), toolAction(Tool::Link)});
     addSmallActions(page->addPanel(tr("对象操作")), {m_formatPanel, m_editNoteAction, m_deleteAction});
     m_colorsHost = new QStackedWidget(page);
     m_styleHost = new QStackedWidget(page);
