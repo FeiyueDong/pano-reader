@@ -2,6 +2,11 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QCheckBox>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QIntValidator>
+#include <QPlainTextEdit>
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
@@ -19,7 +24,6 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
-#include <QMimeData>
 #include <QPainter>
 #include <QPushButton>
 #include <QSplitter>
@@ -113,6 +117,13 @@ LibraryView::LibraryView(LibraryManager *manager, SettingsManager *settings, QWi
     buildUi();
     if (m_manager) {
         connect(m_manager, &LibraryManager::libraryChanged, this, &LibraryView::refresh);
+        connect(m_manager, &LibraryManager::bookChanged, this, [this](const QString &id) {
+            const auto entry = std::find_if(m_bookCache.begin(), m_bookCache.end(),
+                [&](const BookInfo &book) { return book.id == id; });
+            if (entry != m_bookCache.end())
+                *entry = m_manager->bookInfo(id, false);
+            refreshBooks();
+        });
     }
     refresh();
 }
@@ -164,7 +175,7 @@ void LibraryView::buildUi()
     top->addWidget(m_breadcrumb, 1);
 
     m_search = new QLineEdit(this);
-    m_search->setPlaceholderText(tr("搜索书名、作者…"));
+    m_search->setPlaceholderText(tr("搜索书名、作者、标签或备注…"));
     m_search->setClearButtonEnabled(true);
     m_search->setMinimumWidth(180);
     connect(m_search, &QLineEdit::textChanged, this, &LibraryView::refreshBooks);
@@ -176,6 +187,7 @@ void LibraryView::buildUi()
     m_sort->addItem(tr("按导入时间"), QStringLiteral("imported"));
     m_sort->addItem(tr("最近阅读"), QStringLiteral("recent"));
     m_sort->addItem(tr("收藏优先"), QStringLiteral("favorite"));
+    m_sort->addItem(tr("出版年份（新到旧）"), QStringLiteral("year"));
     connect(m_sort, &QComboBox::currentIndexChanged, this, &LibraryView::refreshBooks);
     top->addWidget(m_sort);
 
@@ -188,6 +200,41 @@ void LibraryView::buildUi()
     connect(m_viewToggle, &QToolButton::toggled, this, &LibraryView::onViewModeToggled);
     top->addWidget(m_viewToggle);
     layout->addLayout(top);
+
+    auto *filters = new QHBoxLayout;
+    m_tagFilter = new QComboBox(this);
+    m_statusFilter = new QComboBox(this);
+    m_modeFilter = new QComboBox(this);
+    m_sourceFilter = new QComboBox(this);
+    m_tagFilter->addItem(tr("所有标签"));
+    m_statusFilter->addItem(tr("所有阅读状态"));
+    for (auto status : {ReadingStatus::Unread, ReadingStatus::Reading, ReadingStatus::Finished})
+        m_statusFilter->addItem(readingStatusLabel(status), int(status));
+    m_modeFilter->addItem(tr("所有存储模式"));
+    for (auto mode : {ImportMode::Copy, ImportMode::Reference})
+        m_modeFilter->addItem(importModeDisplayName(mode), int(mode));
+    m_sourceFilter->addItem(tr("所有源文件状态"));
+    for (auto status : {SourceStatus::Unverified, SourceStatus::Verified, SourceStatus::Missing,
+                        SourceStatus::Mismatch, SourceStatus::Error})
+        m_sourceFilter->addItem(sourceStatusLabel(status), int(status));
+    for (QComboBox *filter : {m_tagFilter, m_statusFilter, m_modeFilter, m_sourceFilter}) {
+        filters->addWidget(filter);
+        connect(filter, &QComboBox::currentIndexChanged, this, &LibraryView::refreshBooks);
+    }
+    auto *clear = new QPushButton(tr("清除筛选"), this);
+    connect(clear, &QPushButton::clicked, this, [this] {
+        const QSignalBlocker blockSearch(m_search), blockTag(m_tagFilter), blockStatus(m_statusFilter),
+            blockMode(m_modeFilter), blockSource(m_sourceFilter);
+        m_search->clear();
+        for (QComboBox *filter : {m_tagFilter, m_statusFilter, m_modeFilter, m_sourceFilter})
+            filter->setCurrentIndex(0);
+        refreshBooks();
+    });
+    filters->addWidget(clear);
+    filters->addStretch();
+    m_matchCount = new QLabel(this);
+    filters->addWidget(m_matchCount);
+    layout->addLayout(filters);
 
     m_splitter = new QSplitter(Qt::Horizontal, this);
     m_navigation = new QTreeWidget(m_splitter);
@@ -298,14 +345,33 @@ QWidget *LibraryView::buildInfoPane()
     actions2->addWidget(m_sourceButton);
     layout->addLayout(actions2);
 
+    auto *details = new QHBoxLayout;
+    m_editButton = new QPushButton(tr("编辑信息…"), pane);
+    connect(m_editButton, &QPushButton::clicked, this, &LibraryView::editBook);
+    details->addWidget(m_editButton);
+    m_statsButton = new QPushButton(tr("读取标注与笔记数量"), pane);
+    connect(m_statsButton, &QPushButton::clicked, this, [this] {
+        const BookInfo book = m_manager->bookInfo(selectedBookId(), true);
+        m_counts->setText(book.readingDataError.isEmpty()
+            ? tr("标注：%1 个\n笔记：%2 个").arg(book.annotationCount).arg(book.noteCount)
+            : book.readingDataError);
+    });
+    details->addWidget(m_statsButton);
+    layout->addLayout(details);
+    for (QLabel *label : {m_title, m_author, m_meta, m_source, m_counts})
+        label->setTextFormat(Qt::PlainText);
     layout->addStretch(1);
     return pane;
 }
 
 void LibraryView::refresh()
 {
-    if (!m_manager || !m_manager->isOpen())
+    m_bookCache.clear();
+    if (!m_manager || !m_manager->isOpen()) {
+        m_books->clear();
         return;
+    }
+    m_bookCache = m_manager->books(true, false);
     rebuildNavigation();
     refreshBooks();
 }
@@ -313,14 +379,16 @@ void LibraryView::refresh()
 void LibraryView::rebuildNavigation()
 {
     const Navigation previous = currentNavigation();
-    const bool wasExpanded = m_navigation->topLevelItemCount() > 2
-        && m_navigation->topLevelItem(2)->isExpanded();
+
     QSignalBlocker blocker(m_navigation);
     m_navigation->clear();
 
     auto *all = new QTreeWidgetItem(m_navigation, {tr("全部书籍")});
     all->setData(0, Qt::UserRole, QStringLiteral("all"));
     all->setIcon(0, IconManager::instance()->icon(QStringLiteral("book-open")));
+    auto *recent = new QTreeWidgetItem(m_navigation, {tr("最近阅读")});
+    recent->setData(0, Qt::UserRole, QStringLiteral("recent"));
+    recent->setIcon(0, IconManager::instance()->icon(QStringLiteral("history")));
     auto *favorites = new QTreeWidgetItem(m_navigation, {tr("收藏")});
     favorites->setData(0, Qt::UserRole, QStringLiteral("favorites"));
     favorites->setIcon(0, IconManager::instance()->icon(QStringLiteral("star")));
@@ -349,13 +417,14 @@ void LibraryView::rebuildNavigation()
             parentItem->addChild(item);
         }
     }
-    shelvesRoot->setExpanded(wasExpanded);
     shelvesRoot->setExpanded(true);
 
     // Restore the closest navigation selection.
     QTreeWidgetItem *target = all;
     if (previous.kind == Navigation::Trash)
         target = trash;
+    else if (previous.kind == Navigation::Recent)
+        target = recent;
     else if (previous.kind == Navigation::Favorites)
         target = favorites;
     else if (previous.kind == Navigation::Shelf) {
@@ -385,6 +454,8 @@ LibraryView::Navigation LibraryView::currentNavigation() const
     const QString kind = item->data(0, Qt::UserRole).toString();
     if (kind == QStringLiteral("favorites"))
         nav.kind = Navigation::Favorites;
+    else if (kind == QStringLiteral("recent"))
+        nav.kind = Navigation::Recent;
     else if (kind == QStringLiteral("trash"))
         nav.kind = Navigation::Trash;
     else if (kind == QStringLiteral("shelf")) {
@@ -425,6 +496,8 @@ void LibraryView::updateBreadcrumb()
     QString text;
     if (nav.kind == Navigation::Favorites) {
         text = home + QStringLiteral(" / <a href=\"favorites\">收藏</a>");
+    } else if (nav.kind == Navigation::Recent) {
+        text = home + QStringLiteral(" / 最近阅读");
     } else if (nav.kind == Navigation::Trash) {
         text = home + QStringLiteral(" / <a href=\"trash\">回收站</a>");
     } else if (nav.kind == Navigation::Shelf) {
@@ -555,6 +628,8 @@ void LibraryView::onNavigationChanged(QTreeWidgetItem *current, QTreeWidgetItem 
         return;
     const QString kind = current->data(0, Qt::UserRole).toString();
     const bool shelfSelected = kind == QStringLiteral("shelf");
+    m_books->clearSelection();
+    m_books->setCurrentItem(nullptr);
     m_renameShelfButton->setEnabled(shelfSelected);
     m_deleteShelfButton->setEnabled(shelfSelected);
     updateBreadcrumb();
@@ -570,7 +645,28 @@ void LibraryView::refreshBooks()
     const QString query = m_search ? m_search->text().trimmed() : QString();
 
     QVector<ShelfRecord> folders;
-    QVector<BookInfo> books = m_manager->books(true, false);
+    const QVector<BookInfo> &books = m_bookCache;
+    const QSignalBlocker tagSignals(m_tagFilter);
+    const QString oldTag = m_tagFilter->currentData().toString();
+    QStringList allTags;
+    for (const BookInfo &book : books) {
+        if (!book.deleted)
+            allTags.append(book.tags);
+    }
+    allTags = normalizedBookTags(allTags);
+    std::sort(allTags.begin(), allTags.end(), [](const QString &a, const QString &b) {
+        return a.localeAwareCompare(b) < 0;
+    });
+    while (m_tagFilter->count() > 1)
+        m_tagFilter->removeItem(1);
+    for (const QString &tag : std::as_const(allTags))
+        m_tagFilter->addItem(tag, tag.toCaseFolded());
+    if (!oldTag.isEmpty() && m_tagFilter->findData(oldTag) < 0)
+        m_tagFilter->addItem(oldTag, oldTag);
+    m_tagFilter->setCurrentIndex(qMax(0, m_tagFilter->findData(oldTag)));
+    const bool hasFilters = !query.isEmpty() || m_tagFilter->currentIndex() > 0
+        || m_statusFilter->currentIndex() > 0 || m_modeFilter->currentIndex() > 0
+        || m_sourceFilter->currentIndex() > 0;
     QVector<BookInfo> filtered;
     filtered.reserve(books.size());
 
@@ -591,9 +687,27 @@ void LibraryView::refreshBooks()
             continue;
         if (nav.kind == Navigation::Shelf && !directBookIds.contains(book.id))
             continue;
+        if (nav.kind == Navigation::Recent && !m_manager->data().history.contains(book.id))
+            continue;
+        if (m_tagFilter->currentIndex() > 0
+            && std::none_of(book.tags.begin(), book.tags.end(), [&](const QString &tag) {
+                return tag.toCaseFolded() == m_tagFilter->currentData().toString();
+            }))
+            continue;
+        if ((m_statusFilter->currentIndex() > 0
+             && (!book.schemaVersion || m_statusFilter->currentData().toInt() != int(book.readingStatus)))
+            || (m_modeFilter->currentIndex() > 0
+                && (!book.schemaVersion || m_modeFilter->currentData().toInt() != int(book.mode)))
+            || (m_sourceFilter->currentIndex() > 0
+                && m_sourceFilter->currentData().toInt() != int(book.sourceStatus)))
+            continue;
         if (!query.isEmpty()
             && !book.title.contains(query, Qt::CaseInsensitive)
-            && !book.author.contains(query, Qt::CaseInsensitive))
+            && !book.author.contains(query, Qt::CaseInsensitive)
+            && !book.remark.contains(query, Qt::CaseInsensitive)
+            && std::none_of(book.tags.begin(), book.tags.end(), [&](const QString &tag) {
+                return tag.contains(query, Qt::CaseInsensitive);
+            }))
             continue;
         filtered.append(book);
     }
@@ -608,17 +722,22 @@ void LibraryView::refreshBooks()
         }
     }
 
-    const QString sortKey = m_sort ? m_sort->currentData().toString() : QStringLiteral("title");
+    const QString sortKey = nav.kind == Navigation::Recent
+        ? QStringLiteral("recent") : m_sort->currentData().toString();
     std::sort(filtered.begin(), filtered.end(), [this, sortKey](const BookInfo &a, const BookInfo &b) {
         if (sortKey == QStringLiteral("favorite") && a.favorite != b.favorite)
             return a.favorite;
-        if (sortKey == QStringLiteral("imported"))
+        if (sortKey == QStringLiteral("imported") && a.importedAt != b.importedAt)
             return a.importedAt > b.importedAt;
-        if (sortKey == QStringLiteral("author"))
+        if (sortKey == QStringLiteral("author") && a.author.localeAwareCompare(b.author) != 0)
             return a.author.localeAwareCompare(b.author) < 0;
-        if (sortKey == QStringLiteral("recent"))
-            return m_manager->data().history.value(a.id) > m_manager->data().history.value(b.id);
-        return a.title.localeAwareCompare(b.title) < 0;
+        const auto &history = m_manager->data().history;
+        if (sortKey == QStringLiteral("recent") && history.value(a.id) != history.value(b.id))
+            return history.value(a.id) > history.value(b.id);
+        if (sortKey == QStringLiteral("year") && a.publicationYear != b.publicationYear)
+            return a.publicationYear > b.publicationYear;
+        const int title = a.title.localeAwareCompare(b.title);
+        return title == 0 ? a.id < b.id : title < 0;
     });
     std::sort(folders.begin(), folders.end(), [](const ShelfRecord &a, const ShelfRecord &b) {
         return a.name.localeAwareCompare(b.name) < 0;
@@ -662,16 +781,17 @@ void LibraryView::refreshBooks()
     }
     if (m_books->count() == 0) {
         auto *empty = new QListWidgetItem(
-            m_search->text().trimmed().isEmpty()
-                ? tr("书库为空\n\n点击“导入 PDF”，或把 PDF 拖到这里。")
-                : tr("没有匹配的书籍。"),
+            hasFilters ? tr("没有匹配的书籍。")
+                : books.isEmpty() ? tr("书库为空。请选择或拖入 PDF。")
+                                  : tr("当前范围内没有书籍。"),
             m_books);
         empty->setFlags(Qt::NoItemFlags);
         empty->setTextAlignment(Qt::AlignCenter);
         empty->setSizeHint(QSize(0, 120));
-    } else if (m_books->currentRow() < 0) {
+    } else if (m_books->currentRow() < 0 && keepId.isEmpty() && !hasFilters) {
         m_books->setCurrentRow(0);
     }
+    m_matchCount->setText(tr("%1 本书籍").arg(filtered.size()));
     refreshInfo();
 }
 
@@ -685,7 +805,7 @@ QString LibraryView::selectedBookId() const
 
 BookInfo LibraryView::selectedBook() const
 {
-    return m_manager ? m_manager->bookInfo(selectedBookId()) : BookInfo();
+    return m_manager ? m_manager->bookInfo(selectedBookId(), false) : BookInfo();
 }
 
 bool LibraryView::coverView() const
@@ -731,6 +851,8 @@ void LibraryView::onBookSelectionChanged()
 void LibraryView::refreshInfo()
 {
     emit commandStateChanged();
+    m_editButton->setEnabled(false);
+    m_statsButton->setEnabled(false);
     const QListWidgetItem *item = m_books ? m_books->currentItem() : nullptr;
     if (item && item->data(Qt::UserRole).toString() == QStringLiteral("shelf")) {
         const QString shelfId = item->data(Qt::UserRole + 1).toString();
@@ -777,22 +899,23 @@ void LibraryView::refreshInfo()
     QString readingText;
     if (reading.valid)
         readingText = tr("\n上次阅读：第 %1 页").arg(reading.pageIndex + 1);
-    m_meta->setText(tr("导入：%1\n大小：%2\n模式：%3%4")
-                        .arg(book.importedAt.left(10), humanSize(book.sizeBytes),
-                             importModeDisplayName(book.mode), readingText));
-    if (book.sourceAvailable) {
-        m_source->setText(tr("源文件：可用\n%1").arg(book.pdfPath));
-    } else {
-        m_source->setText(tr("源文件：不可用\n%1")
-                              .arg(book.sourceError.isEmpty() ? book.pdfPath : book.sourceError));
+    QStringList shelves;
+    for (const ShelfRecord &shelf : m_manager->data().shelves) {
+        if (shelf.bookIds.contains(book.id))
+            shelves.append(shelfPath(shelf.id));
     }
-    QString counts = tr("标注：%1 个\n笔记：%2 个\nSHA-256：%3")
-                          .arg(book.annotationCount)
-                          .arg(book.noteCount)
-                          .arg(book.sha256.left(16) + QStringLiteral("…"));
-    if (!book.readingDataError.isEmpty())
-        counts += tr("\n数据警告：%1").arg(book.readingDataError);
-    m_counts->setText(counts);
+    m_meta->setText(tr("出版：%1　　导入：%2\n阅读状态：%3\n标签：%4\n书架：%5%6%7")
+                        .arg(book.publicationYear ? QString::number(*book.publicationYear) : tr("未知"),
+                             book.importedAt.left(10), readingStatusLabel(book.readingStatus),
+                             book.tags.join(QStringLiteral("、")), shelves.join(QStringLiteral("、")),
+                             readingText, book.remark.isEmpty() ? QString() : QStringLiteral("\n") + book.remark));
+    m_source->setText(tr("%1 · %2 · %3\n%4%5")
+        .arg(importModeDisplayName(book.mode), humanSize(book.sizeBytes),
+             sourceStatusLabel(book.sourceStatus), book.resolvedSourcePath,
+             book.sourceError.isEmpty() ? QString() : QStringLiteral("\n") + book.sourceError));
+    m_counts->clear();
+    m_editButton->setEnabled(book.schemaVersion && !book.deleted);
+    m_statsButton->setEnabled(book.schemaVersion != 0);
 
     const bool deleted = book.deleted;
     m_openButton->setEnabled(!deleted && book.sourceAvailable);
@@ -824,6 +947,122 @@ void LibraryView::onBookActivated()
         return;
     }
     emit bookOpenRequested(book.id);
+}
+
+void LibraryView::editBook()
+{
+    const BookInfo book = selectedBook();
+    if (!book.schemaVersion || book.deleted)
+        return;
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("编辑书籍信息"));
+    auto *form = new QFormLayout(&dialog);
+    auto *title = new QLineEdit(book.title, &dialog);
+    auto *author = new QLineEdit(book.author, &dialog);
+    auto *year = new QLineEdit(&dialog);
+    year->setPlaceholderText(tr("未知"));
+    year->setValidator(new QIntValidator(1000, 9999, year));
+    if (book.publicationYear)
+        year->setText(QString::number(*book.publicationYear));
+    auto *remark = new QPlainTextEdit(book.remark, &dialog);
+    auto *tags = new QPlainTextEdit(book.tags.join(QLatin1Char('\n')), &dialog);
+    tags->setPlaceholderText(tr("每行一个标签"));
+    tags->setMaximumHeight(90);
+    auto *status = new QComboBox(&dialog);
+    for (auto value : {ReadingStatus::Unread, ReadingStatus::Reading, ReadingStatus::Finished})
+        status->addItem(readingStatusLabel(value), int(value));
+    status->setCurrentIndex(status->findData(int(book.readingStatus)));
+
+    form->addRow(tr("书名"), title);
+    form->addRow(tr("作者"), author);
+    form->addRow(tr("出版年份"), year);
+    form->addRow(tr("备注"), remark);
+    form->addRow(tr("标签"), tags);
+    form->addRow(tr("阅读状态"), status);
+
+    auto *extract = new QPushButton(tr("从 PDF 重新提取…"), &dialog);
+    extract->setEnabled(book.sourceAvailable);
+    form->addRow(extract);
+    connect(extract, &QPushButton::clicked, &dialog, [&] {
+        BookMetadata candidates;
+        QString error;
+        if (!m_manager->extractPdfMetadata(book.id, &candidates, &error)) {
+            QMessageBox::warning(&dialog, tr("无法提取书籍信息"), error);
+            return;
+        }
+        QDialog preview(&dialog);
+        preview.setWindowTitle(tr("选择要采用的 PDF 元信息"));
+        auto *layout = new QFormLayout(&preview);
+        auto addCandidate = [&](const QString &label, const QString &value) {
+            auto *select = new QCheckBox(&preview);
+            select->setEnabled(!value.isEmpty());
+            auto *text = new QLabel(value.isEmpty() ? tr("PDF 未提供") : value, &preview);
+            text->setTextFormat(Qt::PlainText);
+            text->setWordWrap(true);
+            auto *row = new QHBoxLayout;
+            row->addWidget(select);
+            row->addWidget(text, 1);
+            layout->addRow(label, row);
+            return select;
+        };
+        auto *useTitle = addCandidate(tr("书名"), candidates.title);
+        auto *useAuthor = addCandidate(tr("作者"), candidates.author);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Cancel, &preview);
+        connect(buttons->button(QDialogButtonBox::Apply), &QPushButton::clicked, &preview, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &preview, &QDialog::reject);
+        layout->addRow(buttons);
+        if (preview.exec() != QDialog::Accepted)
+            return;
+        if (useTitle->isChecked())
+            title->setText(candidates.title);
+        if (useAuthor->isChecked())
+            author->setText(candidates.author);
+    });
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        BookMetadata metadata;
+        metadata.title = title->text().trimmed();
+        metadata.author = author->text().trimmed();
+        if (metadata.title.isEmpty() || (!year->text().isEmpty() && !year->hasAcceptableInput())) {
+            QMessageBox::warning(&dialog, tr("书籍信息无效"), tr("请输入书名，出版年份留空或填写 1000–9999。"));
+            return;
+        }
+        if (!year->text().isEmpty())
+            metadata.publicationYear = year->text().toInt();
+        metadata.remark = remark->toPlainText();
+        metadata.tags = normalizedBookTags(tags->toPlainText().split(QLatin1Char('\n')));
+        metadata.readingStatus = ReadingStatus(status->currentData().toInt());
+        const bool upgrade = book.schemaVersion == 1 && static_cast<const BookMetadata &>(book) != metadata;
+        if (upgrade && QMessageBox::question(&dialog, tr("升级书籍清单"),
+                tr("保存时将此书清单升级至 schema 2，并保留原始清单副本。是否继续？"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+            return;
+        QString error;
+        if (!m_manager->updateMetadata(book.id, metadata, book.fingerprint, upgrade, &error)) {
+            QMessageBox::warning(&dialog, tr("无法保存书籍信息"), error);
+            return;
+        }
+        dialog.accept();
+    });
+    dialog.resize(510, 430);
+    dialog.exec();
+}
+
+void LibraryView::changeCover(bool restore)
+{
+    const BookInfo book = selectedBook();
+    if (book.id.isEmpty() || book.deleted)
+        return;
+    const QString image = restore ? QString() : QFileDialog::getOpenFileName(
+        this, tr("选择封面图片"), {}, tr("图片 (*.png *.jpg *.jpeg *.bmp *.webp)"));
+    if (!restore && image.isEmpty())
+        return;
+    QString error;
+    if (!m_manager->changeCover(book.id, image, &error))
+        QMessageBox::warning(this, tr("无法更新封面"), error);
 }
 
 void LibraryView::setStatus(const QString &message)
@@ -1175,6 +1414,12 @@ void LibraryView::showBookContextMenu(const QPoint &position)
     QAction *shelf = menu.addAction(tr("加入书架…"));
     shelf->setEnabled(!book.deleted);
     menu.addSeparator();
+    if (!book.deleted && book.schemaVersion) {
+        menu.addAction(tr("编辑书籍信息…"), this, &LibraryView::editBook);
+        menu.addAction(tr("更换封面…"), this, [this] { changeCover(false); });
+        menu.addAction(tr("恢复 PDF 首页封面"), this, [this] { changeCover(true); })
+            ->setEnabled(book.sourceAvailable);
+    }
     QAction *trash = menu.addAction(book.deleted ? tr("恢复") : tr("移入回收站"));
     QAction *remove = nullptr;
     if (book.deleted)

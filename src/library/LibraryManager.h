@@ -39,6 +39,11 @@ public:
     bool importBooks(const QStringList &paths, ImportMode mode, bool allowDuplicate,
                      QStringList *importedIds, QStringList *duplicates,
                      QString *errorMessage);
+    bool updateMetadata(const QString &bookId, const BookMetadata &metadata,
+                        const QByteArray &expectedFingerprint, bool allowUpgrade,
+                        QString *errorMessage);
+    bool extractPdfMetadata(const QString &bookId, BookMetadata *candidates, QString *errorMessage);
+    bool changeCover(const QString &bookId, const QString &imagePath, QString *errorMessage);
     bool setFavorite(const QString &bookId, bool favorite, QString *errorMessage);
     bool moveToTrash(const QString &bookId, QString *errorMessage);
     bool restoreBook(const QString &bookId, QString *errorMessage);
@@ -68,6 +73,7 @@ signals:
     void errorOccurred(const QString &message);
 
 private:
+    bool loadBookDocument(const BookRecord &record, BookDocument *document, QString *error) const;
     BookInfo readBookInfo(const BookRecord &record, bool includeReadingCounts) const;
     QString absoluteSourcePath(const BookRecord &record, const BookDocument &document,
                                QString *errorMessage = nullptr) const;

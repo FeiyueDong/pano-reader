@@ -3,7 +3,9 @@
 #include <QDateTime>
 #include <QHash>
 #include <QPointF>
-#include <QString>
+#include <QStringList>
+
+#include <optional>
 #include <QVector>
 
 namespace pano {
@@ -53,10 +55,30 @@ struct ReadingState {
     bool valid = false;
 };
 
-struct BookDocument {
-    QString id;
+enum class ReadingStatus { Unread, Reading, Finished };
+enum class SourceStatus { Unverified, Verified, Missing, Mismatch, Error };
+
+QString readingStatusKey(ReadingStatus status);
+QString readingStatusLabel(ReadingStatus status);
+QString sourceStatusLabel(SourceStatus status);
+QStringList normalizedBookTags(const QStringList &tags);
+bool isPortableAbsolutePath(const QString &path);
+
+struct BookMetadata {
     QString title;
     QString author;
+    std::optional<int> publicationYear;
+    QString remark;
+    QStringList tags;
+    ReadingStatus readingStatus = ReadingStatus::Unread;
+
+    bool operator==(const BookMetadata &) const = default;
+};
+
+struct BookDocument : BookMetadata {
+    QString id;
+    int schemaVersion = 2;
+    QByteArray fingerprint;
     QString importedAt;
     ImportMode mode = ImportMode::Copy;
     QString sourcePath; // copy: book-relative; reference: absolute
@@ -64,15 +86,15 @@ struct BookDocument {
     qint64 sizeBytes = 0;
 };
 
-struct BookInfo {
+struct BookInfo : BookMetadata {
     QString id;
     QString directory;
     bool favorite = false;
     bool deleted = false;
     QString deletedAt;
 
-    QString title;
-    QString author;
+    int schemaVersion = 0;
+    QByteArray fingerprint;
     QString importedAt;
     ImportMode mode = ImportMode::Copy;
     QString sourcePath;
@@ -81,6 +103,9 @@ struct BookInfo {
     QString coverPath;   // absolute, empty when unavailable
     QString pdfPath;     // absolute, resolved and safe (not necessarily hash-verified)
     bool sourceAvailable = false;
+    SourceStatus sourceStatus = SourceStatus::Error;
+    QString resolvedSourcePath;
+    bool sourceOverride = false;
     bool sourceVerified = false;
     QString sourceError;
 

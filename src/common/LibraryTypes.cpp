@@ -1,5 +1,8 @@
 #include "common/LibraryTypes.h"
 
+#include <QRegularExpression>
+#include <QSet>
+
 namespace pano {
 
 QString importModeToString(ImportMode mode)
@@ -25,6 +28,63 @@ bool importModeFromString(const QString &value, ImportMode *mode)
 QString importModeDisplayName(ImportMode mode)
 {
     return mode == ImportMode::Reference ? QStringLiteral("映射") : QStringLiteral("拷贝");
+}
+
+QString readingStatusKey(ReadingStatus status)
+{
+    switch (status) {
+    case ReadingStatus::Unread: return QStringLiteral("unread");
+    case ReadingStatus::Reading: return QStringLiteral("reading");
+    case ReadingStatus::Finished: return QStringLiteral("finished");
+    }
+    return {};
+}
+
+QString readingStatusLabel(ReadingStatus status)
+{
+    switch (status) {
+    case ReadingStatus::Unread: return QStringLiteral("未读");
+    case ReadingStatus::Reading: return QStringLiteral("阅读中");
+    case ReadingStatus::Finished: return QStringLiteral("已读完");
+    }
+    return {};
+}
+
+QString sourceStatusLabel(SourceStatus status)
+{
+    switch (status) {
+    case SourceStatus::Unverified: return QStringLiteral("可用（未验证）");
+    case SourceStatus::Verified: return QStringLiteral("已验证");
+    case SourceStatus::Missing: return QStringLiteral("缺失／待定位");
+    case SourceStatus::Mismatch: return QStringLiteral("内容不一致");
+    case SourceStatus::Error: return QStringLiteral("读取或数据异常");
+    }
+    return {};
+}
+
+QStringList normalizedBookTags(const QStringList &tags)
+{
+    QStringList normalized;
+    QSet<QString> seen;
+    for (const QString &tag : tags) {
+        const QString name = tag.trimmed();
+        const QString key = name.toCaseFolded();
+        if (name.isEmpty() || seen.contains(key))
+            continue;
+        seen.insert(key);
+        normalized.append(name);
+    }
+    return normalized;
+}
+
+bool isPortableAbsolutePath(const QString &path)
+{
+    QString normalized = path;
+    normalized.replace(QLatin1Char(92), QLatin1Char('/'));
+    static const QRegularExpression drive(QStringLiteral("^[A-Za-z]:/"));
+    return !path.contains(QChar::Null)
+        && (path.startsWith(QLatin1Char('/')) || drive.match(normalized).hasMatch()
+            || normalized.startsWith(QStringLiteral("//")));
 }
 
 QString zoomModeToString(ZoomMode mode)

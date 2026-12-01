@@ -3,6 +3,7 @@
 #include <QCryptographicHash>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTextStream>
@@ -75,6 +76,58 @@ int main(int argc, char **argv)
     check(manager.importBooks({sample}, ImportMode::Copy, false, &imported, &duplicates, &error),
           QStringLiteral("duplicate import returns success: %1").arg(error));
     check(imported.isEmpty() && duplicates.size() == 1, QStringLiteral("duplicate reported, no import"));
+
+    const QDir bookDir(QDir(libraryRoot).filePath(book.directory));
+    const QString manifest = bookDir.filePath(QStringLiteral("document.json"));
+    QJsonObject legacy = QJsonDocument::fromJson(readAll(manifest)).object();
+    check(legacy.value(QStringLiteral("schema_version")).toInt() == 2,
+          QStringLiteral("new imports write manifest schema 2"));
+    legacy.insert(QStringLiteral("schema_version"), 1);
+    for (const QString &field : {QStringLiteral("publication_year"), QStringLiteral("remark"),
+                                 QStringLiteral("tags"), QStringLiteral("reading_status")})
+        legacy.remove(field);
+    legacy.insert(QStringLiteral("extension"), QStringLiteral("keep"));
+    check(writeJsonObjectAtomic(manifest, legacy, &error), QStringLiteral("prepare legacy manifest"));
+    const QByteArray legacyBytes = readAll(manifest);
+    book = manager.bookInfo(bookId, false);
+    BookMetadata edited = book;
+    edited.title = QStringLiteral("Renamed title");
+    edited.publicationYear = 2024;
+    edited.remark = QStringLiteral("Reading notes");
+    edited.tags = {QStringLiteral("教材"), QStringLiteral(" Qt "), QStringLiteral("qt")};
+    edited.readingStatus = ReadingStatus::Reading;
+    check(book.schemaVersion == 1 && !book.publicationYear && book.tags.isEmpty()
+              && book.readingStatus == ReadingStatus::Unread && readAll(manifest) == legacyBytes
+              && !manager.updateMetadata(bookId, edited, book.fingerprint, false, &error),
+          QStringLiteral("legacy reads unchanged and upgrades require approval"));
+    check(manager.updateMetadata(bookId, edited, book.fingerprint, true, &error),
+          QStringLiteral("approved metadata upgrade: %1").arg(error));
+    const BookInfo updated = manager.bookInfo(bookId, false);
+    const auto backups = bookDir.entryList({QStringLiteral("document.json.schema1-*.bak")}, QDir::Files);
+    check(updated.schemaVersion == 2 && updated.title == edited.title && updated.id == bookId
+              && updated.directory == book.directory && updated.publicationYear == 2024
+              && updated.tags == QStringList({QStringLiteral("教材"), QStringLiteral("Qt")})
+              && updated.readingStatus == ReadingStatus::Reading
+              && updated.sha256 == book.sha256 && backups.size() == 1
+              && readAll(bookDir.filePath(backups.first())) == legacyBytes
+              && QJsonDocument::fromJson(readAll(manifest)).object().value(QStringLiteral("extension"))
+                    == QStringLiteral("keep"),
+          QStringLiteral("upgrade preserves identity, unknown fields and original bytes"));
+    const QByteArray upgraded = readAll(manifest);
+    check(!manager.updateMetadata(bookId, edited, book.fingerprint, true, &error)
+              && readAll(manifest) == upgraded,
+          QStringLiteral("outdated drafts cannot replace the manifest"));
+    const QString customCover = QDir(root).filePath(QStringLiteral("custom.png"));
+    QImage testCover(16, 24, QImage::Format_RGB32);
+    testCover.fill(Qt::red);
+    check(testCover.save(customCover) && manager.changeCover(bookId, customCover, &error)
+              && QImage(book.coverPath).size() == testCover.size(),
+          QStringLiteral("custom cover uses the existing cover path"));
+    const QByteArray customBytes = readAll(book.coverPath);
+    check(!manager.changeCover(bookId, manifest, &error) && readAll(book.coverPath) == customBytes
+              && manager.changeCover(bookId, {}, &error) && readAll(book.coverPath) != customBytes
+              && readAll(manifest) == upgraded,
+          QStringLiteral("failed cover update preserves old image and restore leaves manifest unchanged"));
 
     // Shelf hierarchy: 论文 -> 阅读 -> 本周.
     QString shelfA;

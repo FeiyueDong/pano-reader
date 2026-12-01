@@ -1,6 +1,9 @@
 #include "storage/LibraryStore.h"
 
+#include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
+#include <QRegularExpression>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QLockFile>
@@ -27,6 +30,93 @@ bool readNonEmptyString(const QJsonObject &object, const char *key, QString *val
 bool validateBookDirectory(const QString &directory)
 {
     return isSafeLibraryRelativePath(directory) && directory.startsWith(QLatin1String("books/"));
+}
+
+bool decodeDocument(const QJsonObject &root, BookDocument *document)
+{
+    BookDocument result;
+    result.schemaVersion = root.value(QStringLiteral("schema_version")).toInt(-1);
+    if (root.value(QStringLiteral("format")) != QLatin1String("pano-document")
+        || (result.schemaVersion != 1 && result.schemaVersion != 2)
+        || !readNonEmptyString(root, "id", &result.id)
+        || !readNonEmptyString(root, "title", &result.title)
+        || !root.value(QStringLiteral("author")).isString()
+        || !root.value(QStringLiteral("imported_at")).isString())
+        return false;
+
+    result.author = root.value(QStringLiteral("author")).toString();
+    result.importedAt = root.value(QStringLiteral("imported_at")).toString();
+    if (result.schemaVersion == 2) {
+        const QJsonValue year = root.value(QStringLiteral("publication_year"));
+        if (!year.isNull()) {
+            const int value = year.toInt(-1);
+            if (value < 1000 || value > 9999)
+                return false;
+            result.publicationYear = value;
+        }
+        const QJsonValue remark = root.value(QStringLiteral("remark"));
+        const QJsonValue tags = root.value(QStringLiteral("tags"));
+        if (!remark.isString() || !tags.isArray())
+            return false;
+        result.remark = remark.toString();
+        for (const QJsonValue tag : tags.toArray()) {
+            if (!tag.isString() || tag.toString().contains(QChar::Null))
+                return false;
+            result.tags.append(tag.toString());
+        }
+        result.tags = normalizedBookTags(result.tags);
+        const QString status = root.value(QStringLiteral("reading_status")).toString();
+        if (status == QLatin1String("reading"))
+            result.readingStatus = ReadingStatus::Reading;
+        else if (status == QLatin1String("finished"))
+            result.readingStatus = ReadingStatus::Finished;
+        else if (status != QLatin1String("unread"))
+            return false;
+    }
+
+    const QJsonObject source = root.value(QStringLiteral("source")).toObject();
+    if (!importModeFromString(source.value(QStringLiteral("mode")).toString(), &result.mode))
+        return false;
+    result.sourcePath = source.value(QStringLiteral("path")).toString();
+    result.sha256 = source.value(QStringLiteral("sha256")).toString().toLower();
+    result.sizeBytes = source.value(QStringLiteral("size_bytes")).toInteger(-1);
+    static const QRegularExpression hash(QStringLiteral("^[0-9a-f]{64}$"));
+    if (result.sizeBytes < 0 || !hash.match(result.sha256).hasMatch())
+        return false;
+    if (result.mode == ImportMode::Copy) {
+        if (!isSafeLibraryRelativePath(result.sourcePath)
+            || QDir::cleanPath(result.sourcePath) != result.sourcePath
+            || result.sourcePath.contains(QLatin1Char(92))
+            || result.sourcePath.contains(QLatin1Char(':'))
+            || result.sourcePath.contains(QChar::Null))
+            return false;
+    } else if (!isPortableAbsolutePath(result.sourcePath)) {
+        return false;
+    }
+    *document = result;
+    return true;
+}
+
+bool readManifest(const QString &path, QJsonObject *root, BookDocument *document,
+                  QString *errorMessage)
+{
+    const QFileInfo info(path);
+    QFile file(path);
+    constexpr qint64 maximumSize = 4 * 1024 * 1024;
+    if (info.isFile() && !info.isSymLink() && info.size() <= maximumSize
+        && file.open(QIODevice::ReadOnly)) {
+        const QByteArray bytes = file.read(maximumSize + 1);
+        const QJsonDocument json = QJsonDocument::fromJson(bytes);
+        if (file.error() == QFileDevice::NoError && bytes.size() <= maximumSize
+            && json.isObject() && decodeDocument(json.object(), document)) {
+            *root = json.object();
+            document->fingerprint = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+            return true;
+        }
+    }
+    if (errorMessage)
+        *errorMessage = QStringLiteral("书籍清单无法读取、格式错误或版本不受支持：%1").arg(path);
+    return false;
 }
 
 } // namespace
@@ -604,68 +694,114 @@ bool LibraryStore::saveHistory(const LibraryData &data, QString *errorMessage)
 bool LibraryStore::readDocument(const QString &bookDirectory, BookDocument *document,
                                 QString *errorMessage) const
 {
-    if (!document)
+    const QString directory = absoluteBookDirectory(bookDirectory);
+    const QFileInfo info(directory);
+    if (directory.isEmpty() || !info.isDir() || info.isSymLink()
+        || !isPathInside(directory, m_rootPath)) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("书籍目录缺失或不安全：%1").arg(bookDirectory);
         return false;
-    const QString path = QDir(absoluteBookDirectory(bookDirectory)).filePath(QStringLiteral("document.json"));
+    }
     QJsonObject root;
-    if (!readJsonObject(path, &root, errorMessage))
-        return false;
-    if (root.value(QStringLiteral("format")).toString() != QLatin1String("pano-document")
-        || root.value(QStringLiteral("schema_version")).toInt(-1) != 1) {
+    return readManifest(QDir(directory).filePath(QStringLiteral("document.json")),
+                        &root, document, errorMessage);
+}
+
+bool LibraryStore::checkLibraryWrite(QString *errorMessage) const
+{
+    if (!m_open || !m_lock || !m_lock->isLocked() || !QFileInfo::exists(lockPath())) {
         if (errorMessage)
-            *errorMessage = QStringLiteral("document.json 格式或版本无效：%1").arg(path);
+            *errorMessage = QStringLiteral("书库未打开或写入锁已丢失。");
         return false;
     }
-    BookDocument result;
-    if (!readNonEmptyString(root, "id", &result.id)
-        || !readNonEmptyString(root, "title", &result.title)) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("document.json 缺少书籍 ID 或标题：%1").arg(path);
-        return false;
-    }
-    result.author = root.value(QStringLiteral("author")).toString();
-    result.importedAt = root.value(QStringLiteral("imported_at")).toString();
-    const QJsonObject source = root.value(QStringLiteral("source")).toObject();
-    if (!importModeFromString(source.value(QStringLiteral("mode")).toString(), &result.mode)) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("document.json 的 source.mode 无效：%1").arg(path);
-        return false;
-    }
-    result.sourcePath = source.value(QStringLiteral("path")).toString();
-    result.sha256 = source.value(QStringLiteral("sha256")).toString().toLower();
-    result.sizeBytes = static_cast<qint64>(source.value(QStringLiteral("size_bytes")).toDouble());
-    if (result.sha256.size() != 64 || result.sourcePath.isEmpty()) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("document.json 的源文件信息不完整：%1").arg(path);
-        return false;
-    }
-    if (result.mode == ImportMode::Copy && !isSafeLibraryRelativePath(result.sourcePath)) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("拷贝模式源路径必须位于书籍目录内：%1").arg(path);
-        return false;
-    }
-    *document = result;
-    return true;
+    return checkExternalChange(QDir(m_rootPath).filePath(QStringLiteral("library.json")),
+                               errorMessage);
 }
 
 bool LibraryStore::writeDocument(const QString &bookDirectory, const BookDocument &document,
-                                 QString *errorMessage)
+                                 QString *errorMessage, bool allowUpgrade)
 {
-    QJsonObject source;
+    if (!checkLibraryWrite(errorMessage))
+        return false;
+    const QString directory = absoluteBookDirectory(bookDirectory);
+    const QFileInfo dirInfo(directory);
+#ifdef Q_OS_WIN
+    constexpr Qt::CaseSensitivity pathCase = Qt::CaseInsensitive;
+#else
+    constexpr Qt::CaseSensitivity pathCase = Qt::CaseSensitive;
+#endif
+    if (directory.isEmpty() || !validateBookDirectory(bookDirectory)
+        || !dirInfo.isDir() || dirInfo.isSymLink()
+        || dirInfo.canonicalFilePath().compare(dirInfo.absoluteFilePath(), pathCase) != 0) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("拒绝向不安全的书籍目录写入清单。");
+        return false;
+    }
+    const QString path = QDir(directory).filePath(QStringLiteral("document.json"));
+    const QFileInfo info(path);
+    QJsonObject root;
+    BookDocument current;
+    const bool replacing = !document.fingerprint.isEmpty();
+    if (replacing) {
+        if (!readManifest(path, &root, &current, errorMessage))
+            return false;
+        if (current.id != document.id || current.fingerprint != document.fingerprint) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("书籍 ID 或清单已变化，请重新读取后再操作。");
+            return false;
+        }
+        if (current.schemaVersion == 1 && !allowUpgrade) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("这本书需要明确确认升级清单至 schema 2。");
+            return false;
+        }
+    } else if (info.exists() || info.isSymLink()) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("新书的清单路径已存在。");
+        return false;
+    }
+
+    QJsonObject source = root.value(QStringLiteral("source")).toObject();
     source.insert(QStringLiteral("mode"), importModeToString(document.mode));
     source.insert(QStringLiteral("path"), document.sourcePath);
     source.insert(QStringLiteral("sha256"), document.sha256);
-    source.insert(QStringLiteral("size_bytes"), static_cast<double>(document.sizeBytes));
-
-    QJsonObject root;
+    source.insert(QStringLiteral("size_bytes"), document.sizeBytes);
     root.insert(QStringLiteral("format"), QStringLiteral("pano-document"));
-    root.insert(QStringLiteral("schema_version"), 1);
+    root.insert(QStringLiteral("schema_version"), 2);
     root.insert(QStringLiteral("id"), document.id);
     root.insert(QStringLiteral("title"), document.title);
     root.insert(QStringLiteral("author"), document.author);
     root.insert(QStringLiteral("imported_at"), document.importedAt);
+    root.insert(QStringLiteral("publication_year"), document.publicationYear
+                    ? QJsonValue(*document.publicationYear) : QJsonValue(QJsonValue::Null));
+    root.insert(QStringLiteral("remark"), document.remark);
+    root.insert(QStringLiteral("tags"), QJsonArray::fromStringList(normalizedBookTags(document.tags)));
+    root.insert(QStringLiteral("reading_status"), readingStatusKey(document.readingStatus));
     root.insert(QStringLiteral("source"), source);
-    const QString path = QDir(absoluteBookDirectory(bookDirectory)).filePath(QStringLiteral("document.json"));
+    BookDocument validated;
+    if (!decodeDocument(root, &validated)
+        || QJsonDocument(root).toJson().size() > 4 * 1024 * 1024) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("书籍信息不符合清单格式或大小限制。");
+        return false;
+    }
+
+    if (replacing && current.schemaVersion == 1) {
+        const QString backup = path + QStringLiteral(".schema1-%1.bak").arg(newStableId());
+        if (!QFile::copy(path, backup) || currentHash(backup) != document.fingerprint) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("无法保留旧清单的原始副本：%1").arg(backup);
+            return false;
+        }
+    }
+    if (!checkLibraryWrite(errorMessage))
+        return false;
+    const QFileInfo latest(path);
+    if (latest.isSymLink() || (replacing ? currentHash(path) != document.fingerprint : latest.exists())) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("书籍清单已在写入前变化，请重新读取。");
+        return false;
+    }
     return writeJsonObjectAtomic(path, root, errorMessage);
 }
 

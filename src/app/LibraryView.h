@@ -61,6 +61,8 @@ private slots:
     void restoreBook();
     void deletePermanently();
     void changeSource();
+    void editBook();
+    void changeCover(bool restore);
     void addBookToShelf();
     void createShelf();
     void renameShelf();
@@ -79,7 +81,7 @@ protected:
 
 private:
     struct Navigation {
-        enum Kind { All, Favorites, Shelf, Trash } kind = All;
+        enum Kind { All, Recent, Favorites, Shelf, Trash } kind = All;
         QString shelfId;
     };
 
@@ -105,6 +107,11 @@ private:
     QTreeWidget *m_navigation = nullptr;
     QLineEdit *m_search = nullptr;
     QComboBox *m_sort = nullptr;
+    QComboBox *m_tagFilter = nullptr;
+    QComboBox *m_statusFilter = nullptr;
+    QComboBox *m_modeFilter = nullptr;
+    QComboBox *m_sourceFilter = nullptr;
+    QLabel *m_matchCount = nullptr;
     QListWidget *m_books = nullptr;
     QSplitter *m_splitter = nullptr;
     QLabel *m_breadcrumb = nullptr;
@@ -121,12 +128,15 @@ private:
     QPushButton *m_trashButton = nullptr;
     QPushButton *m_restoreButton = nullptr;
     QPushButton *m_deleteButton = nullptr;
+    QPushButton *m_editButton = nullptr;
+    QPushButton *m_statsButton = nullptr;
     QPushButton *m_sourceButton = nullptr;
     QPushButton *m_shelfButton = nullptr;
     QToolButton *m_importButton = nullptr;
     QToolButton *m_newShelfButton = nullptr;
     QToolButton *m_renameShelfButton = nullptr;
     QToolButton *m_deleteShelfButton = nullptr;
+    QVector<BookInfo> m_bookCache;
     bool m_coverMode = true;
     std::function<bool(const QString &)> m_beforeTrash;
 };

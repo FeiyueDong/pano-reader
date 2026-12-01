@@ -41,7 +41,8 @@ public:
     bool readDocument(const QString &bookDirectory, BookDocument *document,
                       QString *errorMessage) const;
     bool writeDocument(const QString &bookDirectory, const BookDocument &document,
-                       QString *errorMessage);
+                       QString *errorMessage, bool allowUpgrade = false);
+    bool checkLibraryWrite(QString *errorMessage) const;
 
     bool readReadingData(const QString &bookDirectory, const QString &bookId,
                          QJsonArray *annotations, QJsonArray *notes, QJsonArray *noteTree,

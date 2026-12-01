@@ -5,6 +5,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QImageReader>
+#include <QSaveFile>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QPdfDocument>
@@ -73,6 +75,19 @@ QString managedBookPath(const QString &root, const QString &relative)
         return {};
     const QString path = QDir(root).filePath(normalized);
     return validDirectoryPath(path) ? path : QString();
+}
+
+bool saveCover(const QString &targetPath, const QImage &image, QString *errorMessage)
+{
+    const QFileInfo target(targetPath);
+    QSaveFile file(targetPath);
+    file.setDirectWriteFallback(false);
+    if (!image.isNull() && !target.isSymLink() && (!target.exists() || target.isFile())
+        && file.open(QIODevice::WriteOnly) && image.save(&file, "PNG") && file.commit())
+        return true;
+    if (errorMessage)
+        *errorMessage = QStringLiteral("封面保存失败：%1").arg(targetPath);
+    return false;
 }
 
 } // namespace
@@ -156,6 +171,18 @@ BookInfo LibraryManager::bookInfo(const QString &bookId, bool includeReadingCoun
     return record ? readBookInfo(*record, includeReadingCounts) : BookInfo();
 }
 
+bool LibraryManager::loadBookDocument(const BookRecord &record, BookDocument *document,
+                                      QString *error) const
+{
+    if (!m_store->readDocument(record.directory, document, error))
+        return false;
+    if (document->id == record.id)
+        return true;
+    if (error)
+        *error = QStringLiteral("清单的书籍 ID 与书库索引不一致：%1").arg(record.directory);
+    return false;
+}
+
 BookInfo LibraryManager::readBookInfo(const BookRecord &record, bool includeReadingCounts) const
 {
     BookInfo info;
@@ -168,28 +195,43 @@ BookInfo LibraryManager::readBookInfo(const BookRecord &record, bool includeRead
     BookDocument document;
     QString error;
     const QString bookDirectory = m_store->absoluteBookDirectory(record.directory);
-    if (!m_store->readDocument(record.directory, &document, &error)) {
+    if (!loadBookDocument(record, &document, &error)) {
         info.title = record.directory.section(QLatin1Char('/'), -1);
         info.sourceError = error;
         return info;
     }
-    info.title = document.title;
-    info.author = document.author;
+    static_cast<BookMetadata &>(info) = document;
+    info.schemaVersion = document.schemaVersion;
+    info.fingerprint = document.fingerprint;
     info.importedAt = document.importedAt;
     info.mode = document.mode;
     info.sourcePath = document.sourcePath;
     info.sha256 = document.sha256;
     info.sizeBytes = document.sizeBytes;
     const QString cover = QDir(bookDirectory).filePath(QStringLiteral("cover.png"));
-    if (QFileInfo::exists(cover))
+    if (QFileInfo(cover).isFile() && !QFileInfo(cover).isSymLink())
         info.coverPath = cover;
 
     QString sourceError;
     const QString source = absoluteSourcePath(record, document, &sourceError);
-    info.sourceAvailable = !source.isEmpty() && QFileInfo(source).isFile();
-    info.pdfPath = info.sourceAvailable ? source : QString();
-    if (!info.sourceAvailable)
-        info.sourceError = sourceError.isEmpty() ? QStringLiteral("源 PDF 不存在或不可读。") : sourceError;
+    const QString override = document.mode == ImportMode::Reference
+        ? m_store->sourceOverride(record.id) : QString();
+    info.sourceOverride = !override.isEmpty();
+    info.resolvedSourcePath = source.isEmpty()
+        ? (info.sourceOverride ? override : document.sourcePath) : source;
+    const QFileInfo file(source);
+    if (source.isEmpty() && !sourceError.isEmpty()) {
+        info.sourceError = sourceError;
+    } else if (!file.exists()) {
+        info.sourceStatus = SourceStatus::Missing;
+        info.sourceError = QStringLiteral("源 PDF 不存在或当前系统无法解析路径。");
+    } else if (!file.isFile() || !file.isReadable()) {
+        info.sourceError = QStringLiteral("源 PDF 不是可读的普通文件。");
+    } else {
+        info.sourceAvailable = true;
+        info.pdfPath = source;
+        info.sourceStatus = SourceStatus::Unverified;
+    }
 
     if (!includeReadingCounts)
         return info;
@@ -221,7 +263,7 @@ QString LibraryManager::findBookBySha256(const QString &sha256) const
         return QString();
     for (const BookRecord &record : m_data.books) {
         BookDocument document;
-        if (!m_store->readDocument(record.directory, &document, nullptr))
+        if (!loadBookDocument(record, &document, nullptr))
             continue;
         if (document.sha256.compare(normalized, Qt::CaseInsensitive) == 0)
             return record.id;
@@ -366,6 +408,106 @@ bool LibraryManager::importBooks(const QStringList &paths, ImportMode mode, bool
     return true;
 }
 
+bool LibraryManager::updateMetadata(const QString &bookId, const BookMetadata &metadata,
+                                    const QByteArray &expectedFingerprint, bool allowUpgrade,
+                                    QString *errorMessage)
+{
+    const BookRecord *record = m_data.book(bookId);
+    if (!record || !record->deletedAt.isEmpty()) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("书籍不存在或已在回收站。");
+        return false;
+    }
+    BookDocument document;
+    if (!loadBookDocument(*record, &document, errorMessage))
+        return false;
+    if (!expectedFingerprint.isEmpty() && document.fingerprint != expectedFingerprint) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("书籍清单已变化，请重新打开编辑对话框。");
+        return false;
+    }
+    BookMetadata normalized = metadata;
+    normalized.title = metadata.title.trimmed();
+    normalized.author = metadata.author.trimmed();
+    normalized.tags = normalizedBookTags(metadata.tags);
+    if (static_cast<const BookMetadata &>(document) == normalized)
+        return true;
+    static_cast<BookMetadata &>(document) = normalized;
+    if (!m_store->writeDocument(record->directory, document, errorMessage, allowUpgrade))
+        return false;
+    emit bookChanged(bookId);
+    return true;
+}
+
+bool LibraryManager::extractPdfMetadata(const QString &bookId, BookMetadata *candidates,
+                                       QString *errorMessage)
+{
+    if (!verifySource(bookId, errorMessage))
+        return false;
+    const BookInfo book = bookInfo(bookId, false);
+    QPdfDocument pdf;
+    pdf.load(book.pdfPath);
+    if (pdf.pageCount() <= 0) {
+        if (errorMessage)
+            *errorMessage = pdfErrorText(pdf.error());
+        return false;
+    }
+    candidates->title = pdf.metaData(QPdfDocument::MetaDataField::Title).toString().trimmed();
+    candidates->author = pdf.metaData(QPdfDocument::MetaDataField::Author).toString().trimmed();
+    return true;
+}
+
+bool LibraryManager::changeCover(const QString &bookId, const QString &imagePath,
+                                 QString *errorMessage)
+{
+    const BookRecord *record = m_data.book(bookId);
+    if (!record || !record->deletedAt.isEmpty()) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("书籍不存在或已在回收站。");
+        return false;
+    }
+    if (!m_store->checkLibraryWrite(errorMessage))
+        return false;
+    BookDocument document;
+    if (!loadBookDocument(*record, &document, errorMessage))
+        return false;
+    const QString directory = managedBookPath(rootPath(), record->directory);
+    if (directory.isEmpty()) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("书籍目录不安全。");
+        return false;
+    }
+    const QString target = QDir(directory).filePath(QStringLiteral("cover.png"));
+    if (imagePath.isEmpty()) {
+        if (!verifySource(bookId, errorMessage)
+            || !writeCover(absoluteSourcePath(*record, document), target, errorMessage))
+            return false;
+    } else {
+        const QFileInfo file(imagePath);
+        QImageReader reader(imagePath);
+        reader.setAutoTransform(true);
+        const QSize size = reader.size();
+        if (!file.isFile() || file.size() > 32 * 1024 * 1024 || !size.isValid()
+            || qint64(size.width()) * size.height() > 24000000) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("请选择可解码且不超过 32 MiB、2400 万像素的图片。");
+            return false;
+        }
+        const QImage decoded = reader.read();
+        if (decoded.isNull() || qint64(decoded.width()) * decoded.height() > 24000000) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("无法安全解码封面图片：%1").arg(reader.errorString());
+            return false;
+        }
+        const QImage cover = decoded.width() > 1200 || decoded.height() > 1600
+            ? decoded.scaled(1200, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation) : decoded;
+        if (!saveCover(target, cover, errorMessage))
+            return false;
+    }
+    emit bookChanged(bookId);
+    return true;
+}
+
 bool LibraryManager::setFavorite(const QString &bookId, bool favorite, QString *errorMessage)
 {
     LibraryData candidate = m_data;
@@ -445,7 +587,7 @@ bool LibraryManager::deletePermanently(const QString &bookId, QString *errorMess
     const bool hasDirectory = QFileInfo(directory).isDir();
     if (hasDirectory) {
         BookDocument document;
-        if (!m_store->readDocument(record.directory, &document, errorMessage))
+        if (!loadBookDocument(record, &document, errorMessage))
             return false;
         if (document.id != bookId) {
             if (errorMessage)
@@ -657,7 +799,7 @@ bool LibraryManager::setSourcePath(const QString &bookId, const QString &absolut
     }
     const BookRecord &record = m_data.books.at(index);
     BookDocument document;
-    if (!m_store->readDocument(record.directory, &document, errorMessage))
+    if (!loadBookDocument(record, &document, errorMessage))
         return false;
     const QFileInfo info(absolutePath);
     if (!info.isFile()) {
@@ -882,12 +1024,12 @@ QString LibraryManager::absoluteSourcePath(const BookRecord &record, const BookD
     if (document.mode == ImportMode::Reference) {
         const QString override = m_store->sourceOverride(record.id);
         const QString path = override.isEmpty() ? document.sourcePath : override;
-        if (path.isEmpty() || !QFileInfo(path).isAbsolute()) {
+        if (!isPortableAbsolutePath(path)) {
             if (errorMessage)
                 *errorMessage = QStringLiteral("映射模式书籍的源路径无效。");
             return QString();
         }
-        return QFileInfo(path).absoluteFilePath();
+        return QDir::isAbsolutePath(path) ? QFileInfo(path).absoluteFilePath() : QString();
     }
 
     const QString directory = m_store->absoluteBookDirectory(record.directory);
@@ -897,7 +1039,9 @@ QString LibraryManager::absoluteSourcePath(const BookRecord &record, const BookD
         return QString();
     }
     const QString path = QDir(directory).filePath(document.sourcePath);
-    if (!isPathInside(path, directory)) {
+    const QFileInfo file(path);
+    if (!validDirectoryPath(directory) || !validDirectoryPath(file.absolutePath())
+        || file.isSymLink() || (file.exists() && !isPathInside(path, directory))) {
         if (errorMessage)
             *errorMessage = QStringLiteral("源路径逃逸出书籍目录，已拒绝。");
         return QString();
@@ -944,16 +1088,11 @@ bool LibraryManager::writeCover(const QString &pdfPath, const QString &targetPat
             *errorMessage = QStringLiteral("页面尺寸无效。");
         return false;
     }
-    const int width = 480;
-    const int height = std::max(1, qRound(width * pageSize.height() / pageSize.width()));
-    const QImage image = pdf.render(0, QSize(width, height), QPdfDocumentRenderOptions(),
+    const QSizeF bounded = pageSize.scaled(QSizeF(480, 960), Qt::KeepAspectRatio);
+    const QSize size(qMax(1, qRound(bounded.width())), qMax(1, qRound(bounded.height())));
+    const QImage image = pdf.render(0, size, QPdfDocumentRenderOptions(),
                                          QImage::Format_ARGB32_Premultiplied, QColor(Qt::white));
-    if (image.isNull() || !image.save(targetPath, "PNG")) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("保存封面失败：%1").arg(targetPath);
-        return false;
-    }
-    return true;
+    return saveCover(targetPath, image, errorMessage);
 }
 
 bool LibraryManager::shelfIsDescendant(const QString &shelfId, const QString &possibleChild) const

@@ -82,11 +82,15 @@
 ```json
 {
   "format": "pano-document",
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "0e9b4d3a-6f6f-4c86-9d5c-1f0b2f46f1a1",
   "title": "PANO Phase 0 Sample Document",
   "author": "",
   "imported_at": "2026-11-27T08:20:00.000Z",
+  "publication_year": null,
+  "remark": "",
+  "tags": ["论文"],
+  "reading_status": "unread",
   "source": {
     "mode": "copy",
     "path": "source.pdf",
@@ -96,6 +100,14 @@
 }
 ```
 
+- `title` 为非空白字符串，`author` 与 `remark` 为字符串。年份为 `null` 或 1000–9999 的整数。
+- 标签 trim 后忽略空项，按 Unicode 大小写折叠去重，保留首个名称。阅读状态由用户显式设置，
+  值为 `unread`、`reading` 或 `finished`。
+- schema 1 可读，新增字段的内存默认值依次为 `null`、空字符串、空数组和 `unread`。
+  首次正式修改清单时须确认升级，原始字节保存在同目录 `document.json.schema1-<UUID>.bak`。
+  修改以清单指纹检查和原子替换提交，拒绝无效格式、未知版本、外部变化及 ID 不匹配，保留未识别字段。
+  升级后请使用支持 schema 2 的 PANO 版本管理书库。
+- `cover.png` 为正式数据，可从 PDF 首页生成或从限大小、限像素数的本地图片解码并原子保存。
 - `id` 与 `library.json` 中的书籍 ID 一致。
 - `source.mode` 为 `copy` 或 `reference`。
 - `copy` 的 `source.path` 是书籍目录内的相对路径（通常是 `source.pdf`）。
