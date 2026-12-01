@@ -56,7 +56,7 @@ bool decodeDocument(const QJsonObject &root, BookDocument *document)
     result.title = readText(QStringLiteral("title")).trimmed();
     if (result.title.isEmpty() && root.value(QStringLiteral("title")).isString())
         warn(QStringLiteral("title"));
-    result.author = readText(QStringLiteral("author"));
+    result.author = readText(QStringLiteral("author")).trimmed();
     result.importedAt = readText(QStringLiteral("imported_at"));
     if (!result.importedAt.isEmpty()
         && !QDateTime::fromString(result.importedAt, Qt::ISODate).isValid()) {
@@ -1169,6 +1169,21 @@ QByteArray LibraryStore::currentHash(const QString &path) const
 
 bool LibraryStore::checkExternalChange(const QString &path, QString *errorMessage) const
 {
+    // A missing optional sidecar can be created under a safe ancestor, but
+    // neither an existing parent nor the final file may redirect the write.
+    QDir parent(QFileInfo(path).absolutePath());
+    while (!parent.exists() && parent.absolutePath() != m_rootPath && parent.cdUp()) {
+    }
+#ifdef Q_OS_WIN
+    constexpr auto pathCase = Qt::CaseInsensitive;
+#else
+    constexpr auto pathCase = Qt::CaseSensitive;
+#endif
+    if (parent.canonicalPath().compare(parent.absolutePath(), pathCase) != 0) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("辅助文件的目录不安全，已停止写入：%1").arg(path);
+        return false;
+    }
     const auto protectedFile = m_protectedFiles.constFind(path);
     if (protectedFile != m_protectedFiles.cend() || QFileInfo(path).isSymLink()) {
         if (errorMessage)

@@ -46,7 +46,7 @@ public:
     enum class Command {
         Information, NewShelf, RenameShelf, MoveShelf, DeleteShelf, Favorite, Unfavorite, Trash,
         Restore, Delete, Open, Edit, CustomCover, RestoreCover, AddTags, RemoveTags, ReadingState,
-        AddToShelf, RemoveFromShelf, Verify, Relocate, Convert, Covers, List, Sort, Filter, ImportPackage, ExportPackage, BackupLibrary, RestoreBackup, Migration
+        AddToShelf, RemoveFromShelf, Verify, Relocate, Convert, Covers, List, Sort, Filter, ImportPackage, ExportPackage, BackupLibrary, RestoreBackup, Migration, CheckLibrary, CheckBooks, Storage, RefreshAssets
     };
     bool isBusy() const { return m_busy; }
     bool canRunCommand(Command command) const;
@@ -69,6 +69,7 @@ signals:
     void bookOpenRequested(const QString &bookId);
     void commandStateChanged();
     void restoredLibraryOpenRequested(const QString &path);
+    void refreshBookAssetsRequested(const QStringList &ids);
     void statusMessage(const QString &message);
 
 private slots:
@@ -136,7 +137,8 @@ private:
     void backupLibrary();
     void restoreLibraryBackup();
     void migrationGuide();
-    bool chooseExchangeMode(const QString &title, ExchangeMode *mode);
+    void showDataCheck(bool selected, bool storageOnly);
+    bool chooseExchangeMode(const QString &title, ExchangeMode *mode, bool *includeHistory = nullptr);
     bool makeSnapshot(const QStringList &ids, ExchangeSnapshot *snapshot, QString *error);
     void withTask(const QString &title, const std::function<void(const LibraryIo &)> &operation);
     class Task;

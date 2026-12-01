@@ -192,6 +192,13 @@ void MainWindow::buildRibbon()
     help->addLargeAction(m_settingsAction);
     addSmallActions(help, {m_shortcutsAction, m_diagnosticsAction, m_aboutAction});
 
+    auto *preferences = ribbonAction(tr("偏好交换"), QStringLiteral("settings"), false, [] {});
+    auto *preferencesMenu = new QMenu(help);
+    preferencesMenu->addAction(tr("导出软件偏好…"), this, &MainWindow::exportPreferences);
+    preferencesMenu->addAction(tr("导入软件偏好…"), this, &MainWindow::importPreferences);
+    preferences->setMenu(preferencesMenu);
+    help->addSmallAction(preferences, QToolButton::InstantPopup);
+
     buildLibraryRibbon(bar->addCategoryPage(tr("书库")));
     libraries->addSmallAction(m_libraryActions.value(int(LibraryView::Command::RestoreBackup)));
     buildReadingRibbon(bar->addCategoryPage(tr("阅读")));
@@ -326,6 +333,14 @@ void MainWindow::buildLibraryRibbon(SARibbonCategory *library)
     backup->addSmallAction(command(L::BackupLibrary, "backup", tr("备份书库"), "file-plus"));
     backup->addSmallAction(command(L::RestoreBackup, "restoreBackup", tr("恢复书库"), "folder-open"));
     backup->addSmallAction(command(L::Migration, "migration", tr("迁移或副本"), "folder-input"));
+
+    auto *maintenance = library->addPanel(tr("数据维护"));
+    menu(maintenance, tr("数据检查"), "search", {
+        command(L::CheckLibrary, "checkLibrary", tr("检查书库…"), "search"),
+        command(L::CheckBooks, "checkBooks", tr("检查所选书籍…"), "check"),
+        command(L::Storage, "storage", tr("存储统计"), "info"),
+        command(L::RefreshAssets, "refreshAssets", tr("刷新所选书籍的图片"), "images")
+    });
 
     auto *views = library->addPanel(tr("视图"));
     auto *mode = new QActionGroup(this);

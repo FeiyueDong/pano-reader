@@ -15,7 +15,6 @@
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QLabel>
-#include <QMimeDatabase>
 #include <QPushButton>
 #include <QUrl>
 
@@ -25,27 +24,6 @@
 
 namespace pano {
 namespace {
-
-QString localLinkError(const QString &path)
-{
-    const QFileInfo file(path);
-    const QString suffix = file.suffix().toLower();
-    static const QHash<QString, QString> types{
-        {QStringLiteral("pdf"), QStringLiteral("application/pdf")},
-        {QStringLiteral("txt"), QStringLiteral("text/plain")},
-        {QStringLiteral("png"), QStringLiteral("image/png")},
-        {QStringLiteral("jpg"), QStringLiteral("image/jpeg")},
-        {QStringLiteral("jpeg"), QStringLiteral("image/jpeg")},
-        {QStringLiteral("webp"), QStringLiteral("image/webp")},
-        {QStringLiteral("bmp"), QStringLiteral("image/bmp")}
-    };
-    if (!file.isAbsolute() || !file.isFile() || file.isSymLink() || file.isExecutable()
-        || !types.contains(suffix))
-        return QObject::tr("请选择可用的 PDF、TXT、PNG、JPEG、WebP 或 BMP 普通文件。");
-    const auto mime = QMimeDatabase().mimeTypeForFile(path, QMimeDatabase::MatchContent);
-    return mime.name() == types.value(suffix)
-        ? QString() : QObject::tr("文件内容与其扩展名不符。");
-}
 
 bool editLink(QWidget *parent, AnnotationContent &content)
 {
@@ -80,7 +58,7 @@ bool editLink(QWidget *parent, AnnotationContent &content)
         location->setPlaceholderText(file ? QObject::tr("绝对路径") : QStringLiteral("https://example.org"));
         const QString path = location->text().trimmed();
         const bool valid = isValidAnnotationTarget(type->currentData().toString(), path);
-        const QString error = file && valid ? localLinkError(path) : QString();
+        const QString error = file && valid ? localAnnotationTargetError(path) : QString();
         hint->setText(error);
         hint->setVisible(!error.isEmpty());
         buttons->button(QDialogButtonBox::Ok)->setEnabled(valid && error.isEmpty());
@@ -244,7 +222,7 @@ void ReaderWorkspace::openContentLink(const QString &id)
     }
     QUrl url(content.target, QUrl::StrictMode);
     if (content.targetType == QLatin1String("file")) {
-        const QString error = localLinkError(content.target);
+        const QString error = localAnnotationTargetError(content.target);
         if (!error.isEmpty()) {
             showStatus(error);
             return;

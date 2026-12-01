@@ -34,6 +34,8 @@ public:
     int eraserRadius() const { return m_eraserRadius; }
     void setEraserRadius(int radius);
 
+    QJsonObject toJson() const;
+    bool loadExchangeJson(const QJsonObject &root, QString *error);
     bool load(QString *warningMessage = nullptr);
     bool save(QString *errorMessage = nullptr) const;
     static QString filePath();

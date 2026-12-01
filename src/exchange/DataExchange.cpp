@@ -7,6 +7,8 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QImageReader>
+#include <QPdfDocument>
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QUuid>
@@ -14,8 +16,10 @@
 #include <algorithm>
 
 #include "annotation/Annotation.h"
+#include "annotation/AnnotationImage.h"
+#include "pdf/PdfDocument.h"
 #include "common/JsonUtils.h"
-#include "note/NoteDocumentExporter.h"
+#include "note/MarkdownRenderer.h"
 #include "note/NoteModel.h"
 #include "note/NoteTree.h"
 #include "storage/LibraryStore.h"
@@ -90,7 +94,8 @@ bool recognizedBackup(const QString &name)
 }
 
 bool checkReading(const QString &directory, const QString &id, QSet<QString> *references,
-                  bool *protectedReading, QStringList *warnings, QString *error, int pageCount = -1)
+                  bool *protectedReading, QStringList *warnings, QString *error,
+                  const QSizeF *pageSizes = nullptr, int pageCount = -1)
 {
     const QString path = QDir(directory).filePath(AnnotationsFile);
     if (!hasEntry(path))
@@ -113,7 +118,10 @@ bool checkReading(const QString &directory, const QString &id, QSet<QString> *re
         Annotation annotation;
         if (!Annotation::fromJson(raw, &annotation, nullptr) || annotationIds.contains(annotation.id)
             || (schema == 3 && (annotation.isContentType() || raw.contains(QStringLiteral("content"))))
-            || (pageCount >= 0 && annotation.pageIndex >= pageCount)) {
+            || (pageCount >= 0 && annotation.pageIndex >= pageCount)
+            || (pageSizes && annotation.isContentType()
+                && !QRectF(QPointF(), pageSizes[annotation.pageIndex]).adjusted(-0.01, -0.01, 0.01, 0.01)
+                    .contains(annotation.rect))) {
             valid = false;
             continue;
         }
@@ -122,7 +130,7 @@ bool checkReading(const QString &directory, const QString &id, QSet<QString> *re
             references->insert(annotation.content.asset);
         if (annotation.type == AnnotationType::Link
             && annotation.content.targetType == QLatin1String("file")
-            && !QFileInfo(annotation.content.target).isFile())
+            && !localAnnotationTargetError(annotation.content.target).isEmpty())
             warnings->append(QStringLiteral("%1：本地链接不可用（%2）").arg(id, annotation.id));
     }
     NoteModel model;
@@ -135,9 +143,19 @@ bool checkReading(const QString &directory, const QString &id, QSet<QString> *re
             continue;
         }
         noteIds.insert(note.id);
-        const auto assets = NoteDocumentExporter::referencedAssets(note.markdown);
-        for (const QString &asset : assets)
-            references->insert(asset);
+        QStringList assets;
+        if (!MarkdownRenderer::imageSources(note.markdown, &assets)) {
+            warnings->append(QStringLiteral("%1：无法检查笔记 %2 的 Markdown 图片引用。").arg(id, note.id));
+            continue;
+        }
+        for (const QString &asset : assets) {
+            const QString relative = MarkdownRenderer::assetRelativePath(asset);
+            if (relative.isEmpty()) {
+                warnings->append(QStringLiteral("%1：笔记引用了书籍资源目录之外的图片。").arg(id));
+                continue;
+            }
+            references->insert(relative);
+        }
     }
     NoteTree parsed;
     valid = valid && NoteTree::fromJson(tree.toArray(), &parsed, nullptr) && parsed.validate(noteIds, nullptr);
@@ -771,6 +789,231 @@ bool DataExchange::restoreLibrary(const QString &archive, const QString &destina
         return fail(error, QStringLiteral("恢复取消或无法发布，目标必须仍不存在。"));
     staged.setAutoRemove(false);
     return true;
+}
+
+namespace {
+
+void addIssue(DataCheck &result, const ExchangeSnapshot &snapshot, const QString &book,
+              const QString &code, DataSeverity severity, const QString &path, const QString &reason,
+              QVector<DataOperation> affects = {})
+{
+    result.issues.append({code, severity, snapshot.libraryId, book, path, reason, std::move(affects)});
+}
+
+void countStoredBook(const ExchangeSnapshot &snapshot, const BookInfo &book, const QDir &directory,
+                     DataCheck &result, const ArchiveControl &control)
+{
+    QDirIterator files(directory.absolutePath(), QDir::AllEntries | QDir::Hidden | QDir::System
+                       | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (!control.isCancelled() && files.hasNext()) {
+        const QFileInfo file(files.next());
+        if (!file.isReadable() || file.isSymLink() || (!file.isFile() && !file.isDir())) {
+            result.storage.incomplete = true;
+            addIssue(result, snapshot, book.id, QStringLiteral("storage.unreadable"), DataSeverity::Warning,
+                file.absoluteFilePath(), QStringLiteral("未统计链接、不可读取的目录或特殊文件。"));
+            continue;
+        }
+        if (file.isDir())
+            continue;
+        const QString relative = directory.relativeFilePath(file.absoluteFilePath());
+        const qint64 size = file.size();
+        if (relative == DocumentFile || relative == AnnotationsFile || relative == BookmarksFile)
+            result.storage.reading += size;
+        else if (relative == CoverFile)
+            result.storage.covers += size;
+        else if (recognizedBackup(relative))
+            result.storage.protocolBackups += size;
+        else if (relative.startsWith(QStringLiteral("assets/")))
+            result.storage.assets += size;
+        else if (relative.startsWith(QStringLiteral("export/")))
+            result.storage.reports += size;
+        else if (relative.startsWith(QStringLiteral(".pano-")))
+            result.storage.temporary += size;
+        else if (file.suffix().compare(QStringLiteral("pdf"), Qt::CaseInsensitive) == 0
+                 || (book.mode == ImportMode::Copy && relative == book.sourcePath))
+            result.storage.pdf += size;
+        else
+            result.storage.other += size;
+    }
+}
+
+void checkOrphanDirectories(const ExchangeSnapshot &snapshot, const LibraryData &index, DataCheck &result,
+                            bool countStorage, const ArchiveControl &control)
+{
+    const QDir root(snapshot.root);
+    for (const QString &name : {QStringLiteral(".pending-delete"), QStringLiteral(".pending-import")}) {
+        const QString absolute = root.filePath(name);
+        if (!hasEntry(absolute))
+            continue;
+        const QDir directory(absolute);
+        if (!canonicalPath(absolute) || !QFileInfo(absolute).isDir()
+            || !directory.entryList(QDir::AllEntries | QDir::System | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty()) {
+            addIssue(result, snapshot, {}, QStringLiteral("library.pending_transaction"), DataSeverity::Warning,
+                absolute, QStringLiteral("含待检查的事务或目录。请保留原件并查看诊断。"),
+                {DataOperation::ExportFull, DataOperation::ExportLight});
+        }
+    }
+    QSet<QString> used;
+    for (const auto &book : index.books)
+        used.insert(book.directory.section(QLatin1Char('/'), 1, 1));
+    const QDir books(root.filePath(QStringLiteral("books")));
+    for (const QFileInfo &dir : books.entryInfoList(QDir::Dirs | QDir::System | QDir::Hidden | QDir::NoDotAndDotDot)) {
+        if (!used.contains(dir.fileName())) {
+            addIssue(result, snapshot, {}, QStringLiteral("library.orphan_book_directory"), DataSeverity::Warning,
+                dir.absoluteFilePath(), QStringLiteral("书籍目录没有索引记录。请保留并检查归属。"));
+        }
+    }
+    if (!countStorage)
+        return;
+    for (const QString &relative : {IndexFile, ReadingFile, HistoryFile, QStringLiteral("shelves/shelves.json")}) {
+        const QString path = root.filePath(relative);
+        if (safeFile(path))
+            result.storage.reading += QFileInfo(path).size();
+        else if (hasEntry(path))
+            result.storage.incomplete = true;
+    }
+    const QFileInfoList temporary = root.entryInfoList(
+        {QStringLiteral(".pending-*"), QStringLiteral(".pano-import-*"), QStringLiteral(".pano-restore-*")},
+        QDir::Dirs | QDir::System | QDir::Hidden | QDir::NoDotAndDotDot);
+    for (const QFileInfo &path : temporary) {
+        if (control.isCancelled())
+            return;
+        if (!path.isDir() || !canonicalPath(path.absoluteFilePath())) {
+            result.storage.incomplete = true;
+            continue;
+        }
+        QDirIterator entries(path.absoluteFilePath(), QDir::Files | QDir::System | QDir::Hidden,
+                             QDirIterator::Subdirectories);
+        while (!control.isCancelled() && entries.hasNext()) {
+            const QFileInfo file(entries.next());
+            if (file.isFile() && file.isReadable() && !file.isSymLink())
+                result.storage.temporary += file.size();
+            else
+                result.storage.incomplete = true;
+        }
+    }
+}
+
+} // namespace
+
+DataCheck DataExchange::check(const ExchangeSnapshot &snapshot, bool full, bool storage,
+                               bool wholeLibrary, const ArchiveControl &control)
+{
+    DataCheck result;
+    const QDir root(snapshot.root);
+    LibraryData index;
+    QString error;
+    if (!loadPackageIndex(root, snapshot.libraryId, &index, &error)) {
+        addIssue(result, snapshot, {}, QStringLiteral("library.index_invalid"), DataSeverity::Blocking,
+            root.filePath(IndexFile), error, {DataOperation::ExportFull, DataOperation::ExportLight});
+        result.storage.incomplete = true;
+        return result;
+    }
+    QStringList auxiliaries;
+    if (!inspectAuxiliary(root, index, &auxiliaries, nullptr, &error))
+        auxiliaries.append(error);
+    for (const auto &message : std::as_const(auxiliaries)) {
+        addIssue(result, snapshot, {}, QStringLiteral("library.auxiliary"), DataSeverity::Error,
+                 root.path(), message);
+    }
+
+    result.storage.books = snapshot.books.size();
+    for (const auto &book : snapshot.books) {
+        if (control.isCancelled()) {
+            result.cancelled = true;
+            break;
+        }
+        if (control.progress)
+            control.progress(book.title, 0, 0);
+        ++result.checked;
+        result.storage.trashed += book.deleted ? 1 : 0;
+        if (book.mode == ImportMode::Reference && book.schemaVersion > 0 && book.sourceAvailable)
+            result.storage.mappedLogical += book.sourceActualSize;
+        result.issues += book.issues;
+        const QString absolute = root.filePath(book.directory);
+        const QDir directory(absolute);
+        if (!canonicalPath(absolute) || !QFileInfo(absolute).isReadable()) {
+            result.storage.incomplete = true;
+            continue;
+        }
+        if (storage)
+            countStoredBook(snapshot, book, directory, result, control);
+        if (!full || book.schemaVersion == 0)
+            continue;
+
+        QVector<QSizeF> sizes;
+        if (book.sourceAvailable) {
+            PdfDocument pdf;
+            QString reason;
+            if (pdf.load(book.pdfPath, &reason, book.sha256)) {
+                for (int page = 0; page < pdf.pageCount(); ++page)
+                    sizes.append(pdf.pagePointSize(page));
+            } else {
+                const auto code = reason.contains(QStringLiteral("SHA-256"))
+                    ? QStringLiteral("source.hash_mismatch") : QStringLiteral("source.read_failed");
+                addIssue(result, snapshot, book.id, code, DataSeverity::Error, book.pdfPath, reason,
+                         {DataOperation::ReadSource, DataOperation::ExportFull});
+            }
+        }
+        if (control.isCancelled()) {
+            result.cancelled = true;
+            break;
+        }
+        if (sizes.isEmpty() && hasEntry(directory.filePath(AnnotationsFile))) {
+            addIssue(result, snapshot, book.id, QStringLiteral("reading.geometry_unchecked"), DataSeverity::Information,
+                directory.filePath(AnnotationsFile), QStringLiteral("原文不可用，未核对标注所在页与内容边界。"));
+        }
+        QSet<QString> references;
+        bool protectedReading = false;
+        QStringList readingWarnings;
+        QString reason;
+        if (!checkReading(absolute, book.id, &references, &protectedReading, &readingWarnings, &reason,
+                          sizes.isEmpty() ? nullptr : sizes.constData(), sizes.isEmpty() ? -1 : int(sizes.size()))) {
+            addIssue(result, snapshot, book.id, QStringLiteral("reading.identity_invalid"), DataSeverity::Error,
+                directory.filePath(AnnotationsFile), reason, {DataOperation::EditReading, DataOperation::ExportFull,
+                                                              DataOperation::ExportLight});
+        } else {
+            if (protectedReading) {
+                addIssue(result, snapshot, book.id, QStringLiteral("reading.protected"), DataSeverity::Error,
+                    directory.filePath(AnnotationsFile), QStringLiteral("格式、对象、几何或笔记关系异常，原件将保持受保护。"),
+                    {DataOperation::EditReading});
+            }
+            for (const auto &message : std::as_const(readingWarnings)) {
+                addIssue(result, snapshot, book.id, QStringLiteral("reading.validation"), DataSeverity::Warning,
+                    directory.filePath(AnnotationsFile), message);
+            }
+        }
+        QStringList bookmarkWarnings;
+        bool protectedBookmarks = false;
+        if (!checkBookmarks(absolute, book.id, &protectedBookmarks, &bookmarkWarnings, &reason))
+            bookmarkWarnings.append(reason);
+        for (const auto &message : std::as_const(bookmarkWarnings)) {
+            addIssue(result, snapshot, book.id, QStringLiteral("bookmarks.validation"), DataSeverity::Warning,
+                directory.filePath(BookmarksFile), message);
+        }
+        for (const QString &relative : std::as_const(references)) {
+            const QString path = directory.filePath(relative);
+            if (!safeFile(path))
+                continue;
+            const QFileInfo file(path);
+            QImageReader reader(path);
+            if (file.size() > AnnotationImage::MaxBytes || !AnnotationImage::validSize(reader.size())
+                || reader.read().isNull()) {
+                addIssue(result, snapshot, book.id, QStringLiteral("reading.image_invalid"), DataSeverity::Warning,
+                    path, QStringLiteral("被引用的图片无法安全解码。查看原文件或恢复可信备份。"));
+            }
+        }
+        const QString cover = directory.filePath(CoverFile);
+        if (hasEntry(cover) && (!safeFile(cover) || !AnnotationImage::validSize(QImageReader(cover).size()))) {
+            addIssue(result, snapshot, book.id, QStringLiteral("cover.unusable"), DataSeverity::Warning, cover,
+                QStringLiteral("封面无法读取，可从合法 PDF 恢复首页封面。"));
+        }
+    }
+    if (wholeLibrary && (full || storage) && !control.isCancelled())
+        checkOrphanDirectories(snapshot, index, result, storage, control);
+    result.cancelled |= control.isCancelled();
+    result.storage.incomplete |= result.cancelled;
+    return result;
 }
 
 } // namespace pano

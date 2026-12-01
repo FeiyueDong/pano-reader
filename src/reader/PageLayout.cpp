@@ -28,7 +28,8 @@ bool pageLayoutModeFromString(const QString &value, PageLayoutMode *mode)
         if (mode) *mode = PageLayoutMode::SinglePage;
         return true;
     }
-    if (key == QLatin1String("continuous") || key == QLatin1String("single_continuous")) {
+    if (key == QLatin1String("continuous") || key == QLatin1String("single_continuous")
+        || key == QLatin1String("continuous_single")) {
         if (mode) *mode = PageLayoutMode::ContinuousSingle;
         return true;
     }

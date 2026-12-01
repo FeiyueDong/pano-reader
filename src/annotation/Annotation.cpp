@@ -1,4 +1,8 @@
 #include "Annotation.h"
+
+#include <QFileInfo>
+#include <QMimeDatabase>
+#include <QObject>
 #include "common/TimeUtils.h"
 #include "AnnotationGeometry.h"
 #include "common/JsonUtils.h"
@@ -91,6 +95,27 @@ bool isSafeAnnotationAsset(const QString &path)
     return path.startsWith(QLatin1String("assets/")) && path.size() > 7
         && isSafeLibraryRelativePath(path) && QDir::cleanPath(path) == path
         && !path.endsWith(QLatin1Char('/')) && !path.contains(QLatin1Char(':'));
+}
+
+QString localAnnotationTargetError(const QString &path)
+{
+    const QFileInfo file(path);
+    const QString suffix = file.suffix().toLower();
+    static const QHash<QString, QString> types{
+        {QStringLiteral("pdf"), QStringLiteral("application/pdf")},
+        {QStringLiteral("txt"), QStringLiteral("text/plain")},
+        {QStringLiteral("png"), QStringLiteral("image/png")},
+        {QStringLiteral("jpg"), QStringLiteral("image/jpeg")},
+        {QStringLiteral("jpeg"), QStringLiteral("image/jpeg")},
+        {QStringLiteral("webp"), QStringLiteral("image/webp")},
+        {QStringLiteral("bmp"), QStringLiteral("image/bmp")}
+    };
+    if (!file.isAbsolute() || !file.isFile() || file.isSymLink() || file.isExecutable()
+        || !types.contains(suffix))
+        return QObject::tr("请选择可用的 PDF、TXT、PNG、JPEG、WebP 或 BMP 普通文件。");
+    const auto mime = QMimeDatabase().mimeTypeForFile(path, QMimeDatabase::MatchContent);
+    return mime.name() == types.value(suffix)
+        ? QString() : QObject::tr("文件内容与其扩展名不符。");
 }
 
 bool isValidAnnotationTarget(const QString &type, const QString &target)

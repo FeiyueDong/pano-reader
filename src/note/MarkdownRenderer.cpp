@@ -152,15 +152,23 @@ bool MarkdownRenderer::imageSources(const QString &markdown, QStringList *source
     return true;
 }
 
-bool MarkdownRenderer::resolveAsset(const QString &baseDirectory, const QString &source,
-                                    QString *absolutePath, QString *relativePath, QString *reason)
+QString MarkdownRenderer::assetRelativePath(const QString &source)
 {
     const QString decoded = QUrl::fromPercentEncoding(source.toUtf8());
     const QString relative = QDir::cleanPath(decoded);
     if (!relative.startsWith(QStringLiteral("assets/")) || decoded.startsWith(QLatin1Char('/'))
         || QDir::isAbsolutePath(decoded) || decoded.contains(QLatin1Char(':'))
         || decoded.contains(QLatin1Char('\\')) || decoded.contains(QChar(u'\0'))
-        || decoded.split(QLatin1Char('/')).contains(QStringLiteral(".."))) {
+        || decoded.split(QLatin1Char('/')).contains(QStringLiteral("..")))
+        return {};
+    return relative;
+}
+
+bool MarkdownRenderer::resolveAsset(const QString &baseDirectory, const QString &source,
+                                    QString *absolutePath, QString *relativePath, QString *reason)
+{
+    const QString relative = assetRelativePath(source);
+    if (relative.isEmpty()) {
         *reason = QStringLiteral("资源必须位于书籍 assets/ 内");
         return false;
     }

@@ -137,6 +137,7 @@ struct Annotation {
 };
 
 bool isSafeAnnotationAsset(const QString &path);
+QString localAnnotationTargetError(const QString &path);
 bool isValidAnnotationTarget(const QString &type, const QString &target);
 QJsonObject annotationTextStyleToJson(const AnnotationStyle &style);
 bool annotationTextStyleFromJson(const QJsonObject &object, AnnotationStyle &style);

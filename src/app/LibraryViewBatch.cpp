@@ -96,15 +96,15 @@ public:
         io.progress = [this](const QString &name, qint64 current, qint64 total) {
             const qint64 now = m_elapsed.elapsed();
             const qint64 last = m_lastUpdate.load(std::memory_order_relaxed);
-            if (now - last < 90 && current != total)
+            if (now - last < 90 && (current != total || !total))
                 return;
             m_lastUpdate.store(now, std::memory_order_relaxed);
             QMetaObject::invokeMethod(this, [this, name, current, total] {
                 if (m_cancelled.load())
                     return;
-                m_target->setText(tr("%1\n%2 / %3 MiB").arg(name)
-                    .arg(current / (1024 * 1024)).arg(total / (1024 * 1024)));
-                m_progress->setRange(0, 1000);
+                m_target->setText(total > 0 ? tr("%1\n%2 / %3 MiB").arg(name)
+                    .arg(current / (1024 * 1024)).arg(total / (1024 * 1024)) : name);
+                m_progress->setRange(0, total > 0 ? 1000 : 0);
                 m_progress->setValue(total > 0 ? int(std::clamp<qint64>(current * 1000 / total, 0, 1000)) : 0);
             }, Qt::QueuedConnection);
         };

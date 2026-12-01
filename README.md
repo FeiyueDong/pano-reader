@@ -3,12 +3,12 @@
 PANO 是一款本地优先的 PDF 阅读与标注工作区。它把 PDF 视为只读源文件，在独立的书库
 目录中保存标注、阅读状态和 Markdown 笔记；不依赖账号、云端或网络。
 
-当前阶段为 Phase 4.1.1。正式主窗口使用 SARibbon 紧凑三行布局，保留系统原生标题栏。
+当前阶段为 Phase 4.1.2。正式主窗口使用 SARibbon 紧凑三行布局，保留系统原生标题栏。
 Ribbon 提供文件、书库、阅读、标注、笔记五个页面，与下方多文档工作区联动。
 笔记编辑器使用 MD4C + JKQTMathText 渲染 Markdown/公式，提供两栏预览、格式工具栏、
 查找、字号持久化和笔记/树导出；笔记可以生成连续阅读文档并通过 ZIP 携带真实图片。
 阅读器保留独立 `Note` 模型与 `NoteTree`。正式标注文件写入 schema 4，
-可读取合法 schema 3。已有书籍首次保存升级时需要确认并保留原文件备份。
+可读取合法 schema 3。首次实际修改旧标注前需要确认并保留原文件备份。
 
 Phase 4.0.1 在阅读器中加入文本波浪线、单向/双向箭头、折线和多边形，新增可编辑的
 “格式”面板、工具快捷颜色、整书旋转菜单和笔记菜单。正式标注协议统一为
@@ -246,6 +246,20 @@ Ribbon 技术验证 Demo 由 `--build_ribbon_demo=y` 单独启用，构建目标
 
 示例 PDF：`examples/sample-paper.pdf`（源文件 `examples/sample-paper.tex`）。
 
+## 数据交换、备份与迁移
+
+- 在“书库 → 数据交换”中导出选中书籍或导入 `.panobook`。完整包包括已校验的 PDF；
+  轻量包保留书籍信息、标注、笔记、书签和资源，可在导入后重新定位 PDF。
+- 在“备份与迁移”中备份整库为 `.panolib`。恢复始终发布到新的目录。迁移同一个书库时
+  保留身份，长期同时使用两个目录时选择独立书库。完整恢复生成内部 PDF，轻量恢复需在
+  新设备匹配原文。备份包含回收站和已验证的协议原始副本。
+- 在“数据维护”中检查整个书库或所选书籍，查看异常位置和存储统计。完整检查会读取源 PDF
+  和正式资源，可取消。原文校验通过而阅读数据异常时，阅读器保留原文阅读并保护异常原件。
+- 在“文件 → 偏好交换”中导入或导出 `.panoconfig`，可分别选择外观、行为或工具。当前
+  书库路径与书内数据不属于软件偏好。
+- 跨设备顺序使用书库。关闭原设备上的会话并完成文件复制后再打开新目录。归档会拒绝
+  不可移植的路径或不安全成员。两种归档及软件偏好的字段见 [数据交换格式](docs/specification/data-exchange-formats.md)。
+
 ## 书库目录
 
 ```text
@@ -294,6 +308,7 @@ Ribbon 技术验证 Demo 由 `--build_ribbon_demo=y` 单独启用，构建目标
 xmake -j4                                  # 全部目标
 # 先使用 --build_tests=y 配置并构建
 ./build/linux/x86_64/debug/pano-library-probe
+./build/linux/x86_64/debug/pano-exchange-probe
 ./build/linux/x86_64/debug/pano-phase1-probe examples/sample-paper.pdf build/probe/phase1-ui.png
 ./build/linux/x86_64/debug/pano-coordinate-probe
 ./build/linux/x86_64/debug/pano-text-geometry-probe
@@ -312,7 +327,7 @@ PANO_CONFIG_DIR=/tmp/pano-config QT_QPA_PLATFORM=offscreen \
 布局、缩放模式、搜索/书签/导航、复制粘贴、橡皮连续擦除、滚轮翻页冷却、Shift 两点路径、
 Ribbon 属性组布局、缩略图缓存与全屏退出；报告探针覆盖深层标题、来源页、报告归属标记、
 旧报告拒绝和 ZIP 不覆盖；Phase 2 探针还覆盖波浪线/折线/箭头与格式面板截图。
-桌面效果由人工验收。书库改造的构建与验证记录见 [Phase 4.1.1](docs/development/log/phase4.1.1-results.md)。正式 Ribbon 的记录见 [Phase 4.0.3.2](docs/development/log/phase4.0.3.2-results.md)
+桌面效果由人工验收。数据交换与备份的验证记录见 [Phase 4.1.2](docs/development/log/phase4.1.2-results.md)。书库改造记录见 [Phase 4.1.1](docs/development/log/phase4.1.1-results.md)。正式 Ribbon 的记录见 [Phase 4.0.3.2](docs/development/log/phase4.0.3.2-results.md)
 、[Phase 4.0.3.2.1](docs/development/log/phase4.0.3.2.1-results.md) 和 [Phase 4.0.3.3](docs/development/log/phase4.0.3.3-results.md)。Phase 4.0.2 见
 [`phase4.0.2-results.md`](docs/development/log/phase4.0.2-results.md)，Phase 4.0.1.1 见
 [`phase4.0.1.1-results.md`](docs/development/log/phase4.0.1.1-results.md)，Phase 4.0.1 见

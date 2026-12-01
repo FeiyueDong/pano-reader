@@ -32,9 +32,33 @@ struct BookPackage {
     bool protectedReading = false;
 };
 
+struct LibraryStorage {
+    qsizetype books = 0;
+    qsizetype trashed = 0;
+    qint64 pdf = 0;
+    qint64 reading = 0;
+    qint64 assets = 0;
+    qint64 covers = 0;
+    qint64 protocolBackups = 0;
+    qint64 reports = 0;
+    qint64 temporary = 0;
+    qint64 other = 0;
+    qint64 mappedLogical = 0;
+    bool incomplete = false;
+};
+
+struct DataCheck {
+    QVector<DataIssue> issues;
+    LibraryStorage storage;
+    qsizetype checked = 0;
+    bool cancelled = false;
+};
+
 class DataExchange
 {
 public:
+    static DataCheck check(const ExchangeSnapshot &snapshot, bool full, bool storage,
+                           bool wholeLibrary, const ArchiveControl &control);
     static bool backupLibrary(const ExchangeSnapshot &snapshot, ExchangeMode mode, const QString &target,
                               bool allowWarnings, QStringList *warnings,
                               const ArchiveControl &control, QString *error);

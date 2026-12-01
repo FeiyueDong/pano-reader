@@ -887,6 +887,7 @@ bool LibraryView::canRunCommand(Command command) const
     switch (command) {
     case Command::Information: case Command::NewShelf: case Command::Covers: case Command::List:
     case Command::Sort: case Command::Filter: case Command::ImportPackage: case Command::BackupLibrary:
+    case Command::CheckLibrary: case Command::Storage:
         return true;
     case Command::RenameShelf: case Command::MoveShelf: case Command::DeleteShelf:
         return !targetShelfId().isEmpty();
@@ -921,7 +922,8 @@ bool LibraryView::canRunCommand(Command command) const
     const bool trash = currentNavigation().kind == Navigation::Trash;
     if (command == Command::Restore || command == Command::Delete)
         return trash;
-    if (command == Command::Verify || command == Command::ExportPackage)
+    if (command == Command::Verify || command == Command::ExportPackage || command == Command::CheckBooks
+        || command == Command::RefreshAssets)
         return valid > 0;
     if (trash)
         return false;
@@ -982,6 +984,10 @@ void LibraryView::runCommand(Command command)
     case Command::BackupLibrary: backupLibrary(); break;
     case Command::RestoreBackup: restoreLibraryBackup(); break;
     case Command::Migration: migrationGuide(); break;
+    case Command::CheckLibrary: showDataCheck(false, false); break;
+    case Command::CheckBooks: showDataCheck(true, false); break;
+    case Command::Storage: showDataCheck(false, true); break;
+    case Command::RefreshAssets: emit refreshBookAssetsRequested(selectedBookIds()); break;
     }
 }
 
@@ -1432,6 +1438,7 @@ void LibraryView::showBookContextMenu(const QPoint &position)
     }
     menu.addSeparator();
     add(&menu, tr("导出书籍包…"), C::ExportPackage);
+    add(&menu, tr("检查所选书籍…"), C::CheckBooks);
     menu.exec(m_books->viewport()->mapToGlobal(position));
 }
 

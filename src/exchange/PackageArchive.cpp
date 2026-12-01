@@ -193,6 +193,7 @@ bool loadManifest(Zip &zip, QJsonObject *manifest, QHash<QString, Member> *files
         const bool directory = name.endsWith(QLatin1Char('/'));
         const QString path = directory ? name.chopped(1) : name;
         if (name.toUtf8() != raw || directory != bool(stat.m_is_directory)
+            || (stat.m_external_attr & 0x400u) != 0 // Windows reparse point
             || (unixType != 0 && unixType != (directory ? 0040000u : 0100000u))
             || (directory && stat.m_uncomp_size)
             || !names.add(path, directory))

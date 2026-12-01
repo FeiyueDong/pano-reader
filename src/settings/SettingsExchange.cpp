@@ -1,0 +1,346 @@
+#include "settings/SettingsManager.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QLockFile>
+#include <QSaveFile>
+#include <QTemporaryDir>
+#include <QTemporaryFile>
+
+#include "common/JsonUtils.h"
+#include "reader/PageLayout.h"
+#include "settings/ThemeManager.h"
+
+namespace pano {
+
+namespace {
+
+const QString Appearance = QStringLiteral("appearance");
+const QString Behavior = QStringLiteral("behavior");
+const QString Tools = QStringLiteral("tools");
+const QString Format = QStringLiteral("pano-settings-export");
+constexpr qint64 Limit = 1024 * 1024;
+
+bool fail(QString *error, const QString &message)
+{
+    if (error)
+        *error = message;
+    return false;
+}
+
+QJsonObject appearance(const AppSettings &app)
+{
+    return {{QStringLiteral("theme"), app.themeKey}, {QStringLiteral("ui_font_size"), app.uiFontSize},
+            {QStringLiteral("editor_font_size"), app.editorFontSize}, {QStringLiteral("read_font_size"), app.readFontSize},
+            {QStringLiteral("icon_size"), app.iconSize}};
+}
+
+QJsonObject behavior(const AppSettings &app)
+{
+    return {{QStringLiteral("default_editor_mode"), app.defaultEditorMode},
+            {QStringLiteral("restore_last_library"), app.restoreLastLibrary},
+            {QStringLiteral("restore_open_tabs"), app.restoreOpenTabs},
+            {QStringLiteral("autosave_seconds"), app.autosaveSeconds},
+            {QStringLiteral("default_import_mode"), importModeToString(app.defaultImportMode)},
+            {QStringLiteral("library_cover_view"), app.libraryCoverView},
+            {QStringLiteral("default_layout_mode"), app.defaultLayoutMode},
+            {QStringLiteral("default_zoom_mode"), zoomModeToString(app.defaultZoomMode)},
+            {QStringLiteral("first_page_alone"), app.firstPageAlone},
+            {QStringLiteral("page_gap"), app.pageGap},
+            {QStringLiteral("wheel_turns_page"), app.wheelTurnsPage}};
+}
+
+bool inRange(const QJsonObject &object, const QString &key, int low, int high)
+{
+    const int value = object.value(key).toInt(-1);
+    return value >= low && value <= high;
+}
+
+bool applyAppearance(const QJsonObject &values, AppSettings *app)
+{
+    if (values.keys() != appearance(*app).keys()
+        || !inRange(values, QStringLiteral("ui_font_size"), 8, 24)
+        || !inRange(values, QStringLiteral("editor_font_size"), 8, 24)
+        || !inRange(values, QStringLiteral("read_font_size"), 8, 28)
+        || !inRange(values, QStringLiteral("icon_size"), 14, 32))
+        return false;
+    ThemeId theme;
+    const QString key = values.value(QStringLiteral("theme")).toString();
+    if (!ThemeManager::fromKey(key, &theme))
+        return false;
+    app->themeKey = key;
+    app->uiFontSize = values.value(QStringLiteral("ui_font_size")).toInt();
+    app->editorFontSize = values.value(QStringLiteral("editor_font_size")).toInt();
+    app->readFontSize = values.value(QStringLiteral("read_font_size")).toInt();
+    app->iconSize = values.value(QStringLiteral("icon_size")).toInt();
+    return true;
+}
+
+bool applyBehavior(const QJsonObject &values, AppSettings *app)
+{
+    if (values.keys() != behavior(*app).keys()
+        || !inRange(values, QStringLiteral("default_editor_mode"), 0, 2)
+        || !inRange(values, QStringLiteral("autosave_seconds"), 1, 30)
+        || !inRange(values, QStringLiteral("page_gap"), 8, 64))
+        return false;
+    for (const auto &key : {QStringLiteral("restore_last_library"), QStringLiteral("restore_open_tabs"),
+             QStringLiteral("library_cover_view"), QStringLiteral("first_page_alone"), QStringLiteral("wheel_turns_page")}) {
+        if (!values.value(key).isBool())
+            return false;
+    }
+    PageLayoutMode layout;
+    if (!importModeFromString(values.value(QStringLiteral("default_import_mode")).toString(), &app->defaultImportMode)
+        || !zoomModeFromString(values.value(QStringLiteral("default_zoom_mode")).toString(), &app->defaultZoomMode)
+        || !pageLayoutModeFromString(values.value(QStringLiteral("default_layout_mode")).toString(), &layout))
+        return false;
+    app->defaultLayoutMode = pageLayoutModeToString(layout);
+    app->defaultEditorMode = values.value(QStringLiteral("default_editor_mode")).toInt();
+    app->autosaveSeconds = values.value(QStringLiteral("autosave_seconds")).toInt();
+    app->pageGap = values.value(QStringLiteral("page_gap")).toInt();
+    app->restoreLastLibrary = values.value(QStringLiteral("restore_last_library")).toBool();
+    app->restoreOpenTabs = values.value(QStringLiteral("restore_open_tabs")).toBool();
+    app->libraryCoverView = values.value(QStringLiteral("library_cover_view")).toBool();
+    app->firstPageAlone = values.value(QStringLiteral("first_page_alone")).toBool();
+    app->wheelTurnsPage = values.value(QStringLiteral("wheel_turns_page")).toBool();
+    return true;
+}
+
+bool readLimited(const QString &path, QByteArray *bytes, QString *error)
+{
+    const QFileInfo info(path);
+    QFile file(path);
+    if (!info.isFile() || info.isSymLink() || info.size() > Limit || !file.open(QIODevice::ReadOnly))
+        return fail(error, QStringLiteral("无法安全读取偏好文件：%1").arg(path));
+    *bytes = file.read(Limit + 1);
+    if (file.error() != QFileDevice::NoError || bytes->size() > Limit)
+        return fail(error, QStringLiteral("偏好文件读取失败或大小超限：%1").arg(path));
+    return true;
+}
+
+bool validateBundle(const QJsonObject &root, QStringList *found, QString *error)
+{
+    if (root.value(QStringLiteral("format")) != Format
+        || root.value(QStringLiteral("schema_version")).toInt(-1) != 1
+        || !root.value(QStringLiteral("categories")).isObject())
+        return fail(error, QStringLiteral("偏好文件类型或版本不受支持。"));
+    const auto groups = root.value(QStringLiteral("categories")).toObject();
+    AppSettings settings;
+    ToolPresets tools;
+    QStringList categories;
+    for (auto entry = groups.begin(); entry != groups.end(); ++entry) {
+        if (!entry.value().isObject())
+            return fail(error, QStringLiteral("偏好类别格式无效：%1").arg(entry.key()));
+        const auto object = entry.value().toObject();
+        bool valid = false;
+        if (entry.key() == Appearance)
+            valid = applyAppearance(object, &settings);
+        else if (entry.key() == Behavior)
+            valid = applyBehavior(object, &settings);
+        else if (entry.key() == Tools)
+            valid = tools.loadExchangeJson(object, error);
+        if (!valid)
+            return fail(error, QStringLiteral("偏好类别不受支持或含无效字段：%1").arg(entry.key()));
+        categories.append(entry.key());
+    }
+    if (categories.isEmpty())
+        return fail(error, QStringLiteral("偏好文件没有可导入的类别。"));
+    if (found)
+        *found = categories;
+    return true;
+}
+
+void overlay(QJsonObject &target, const QJsonObject &fields)
+{
+    for (auto it = fields.constBegin(); it != fields.constEnd(); ++it)
+        target.insert(it.key(), it.value());
+}
+
+struct PendingConfig {
+    QString path;
+    QByteArray original;
+    QByteArray replacement;
+    bool existed = false;
+};
+
+bool readLocal(PendingConfig *file, const QString &format, QJsonObject *object, QString *error)
+{
+    const QFileInfo info(file->path);
+    if (!info.exists() && !info.isSymLink()) {
+        *object = {{QStringLiteral("format"), format}, {QStringLiteral("schema_version"), 1}};
+        return true;
+    }
+    if (!readLimited(file->path, &file->original, error))
+        return false;
+    const auto document = QJsonDocument::fromJson(file->original);
+    if (!document.isObject() || document.object().value(QStringLiteral("format")) != format
+        || document.object().value(QStringLiteral("schema_version")).toInt(-1) != 1)
+        return fail(error, QStringLiteral("本机偏好文件格式或版本异常，已保留原件：%1").arg(file->path));
+    *object = document.object();
+    file->existed = true;
+    return true;
+}
+
+bool stillCurrent(const PendingConfig &file)
+{
+    const QFileInfo info(file.path);
+    if (!file.existed)
+        return !info.exists() && !info.isSymLink();
+    QByteArray current;
+    return readLimited(file.path, &current, nullptr) && current == file.original;
+}
+
+bool writeBytes(const QString &path, const QByteArray &bytes)
+{
+    QSaveFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
+}
+
+bool commitPreferences(const QString &directory, const QVector<PendingConfig> &files, QString *error)
+{
+    if (!ensureDirectory(directory, error))
+        return false;
+    QLockFile lock(QDir(directory).filePath(QStringLiteral(".pano-preferences.lock")));
+    if (!lock.tryLock(0))
+        return fail(error, QStringLiteral("本机偏好正被另一个任务使用。"));
+    QTemporaryDir originals(QDir(directory).filePath(QStringLiteral(".pano-preferences-XXXXXX")));
+    if (!originals.isValid())
+        return fail(error, QStringLiteral("无法暂存原始偏好。"));
+    for (const auto &file : files) {
+        if (!stillCurrent(file) || (file.existed && !writeBytes(QDir(originals.path()).filePath(
+                    QFileInfo(file.path).fileName()), file.original)))
+            return fail(error, QStringLiteral("本机偏好已变化或无法验证原始备份：%1").arg(file.path));
+    }
+    for (qsizetype i = 0; i < files.size(); ++i) {
+        const auto &file = files.at(i);
+        if (stillCurrent(file) && writeBytes(file.path, file.replacement))
+            continue;
+        bool rolledBack = true;
+        while (i > 0) {
+            const auto &written = files.at(--i);
+            QByteArray current;
+            if (!readLimited(written.path, &current, nullptr) || current != written.replacement
+                || !(written.existed ? writeBytes(written.path, written.original) : QFile::remove(written.path)))
+                rolledBack = false;
+        }
+        if (!rolledBack)
+            originals.setAutoRemove(false);
+        return fail(error, rolledBack ? QStringLiteral("偏好发布失败，已恢复之前写入的文件。")
+            : QStringLiteral("部分原始偏好需人工恢复，备份保留在 %1。").arg(originals.path()));
+    }
+    return true;
+}
+
+} // namespace
+
+bool SettingsManager::exportPreferences(const QString &path, QString *error) const
+{
+    const QFileInfo target(path);
+    const QString parent = target.absolutePath();
+    if (target.exists() || target.isSymLink() || QFileInfo(parent).canonicalFilePath() != parent)
+        return fail(error, QStringLiteral("偏好导出目标已存在或路径不安全。"));
+    const QJsonObject categories{{Appearance, appearance(m_settings)}, {Behavior, behavior(m_settings)},
+                                 {Tools, m_toolPresets.toJson()}};
+    const QJsonObject root{{QStringLiteral("format"), Format}, {QStringLiteral("schema_version"), 1},
+                           {QStringLiteral("categories"), categories}};
+    QTemporaryFile file(QDir(parent).filePath(QStringLiteral(".pano-preferences-XXXXXX")));
+    const QByteArray data = QJsonDocument(root).toJson();
+    if (!file.open() || file.write(data) != data.size() || !file.flush())
+        return fail(error, QStringLiteral("无法写入待发布的偏好文件。"));
+    const QString temporary = file.fileName();
+    file.close();
+    if (QFileInfo(path).exists() || QFileInfo(path).isSymLink() || !QFile::rename(temporary, path))
+        return fail(error, QStringLiteral("无法无覆盖发布偏好文件。"));
+    return true;
+}
+
+bool SettingsManager::previewPreferences(const QString &path, QJsonObject *bundle, QStringList *categories, QString *error)
+{
+    QByteArray bytes;
+    if (!readLimited(path, &bytes, error))
+        return false;
+    const QJsonDocument doc = QJsonDocument::fromJson(bytes);
+    if (!doc.isObject())
+        return fail(error, QStringLiteral("无法读取有效的软件偏好导出。"));
+    if (!validateBundle(doc.object(), categories, error))
+        return false;
+    *bundle = doc.object();
+    return true;
+}
+
+bool SettingsManager::importPreferences(const QJsonObject &bundle, const QStringList &selected, QString *error)
+{
+    QStringList available;
+    if (!validateBundle(bundle, &available, error))
+        return false;
+    for (const QString &category : selected) {
+        if (!available.contains(category))
+            return fail(error, QStringLiteral("选择的偏好类别不在导入文件中。"));
+    }
+    if (selected.isEmpty())
+        return true;
+    const auto categories = bundle.value(QStringLiteral("categories")).toObject();
+    QVector<PendingConfig> changes;
+    AppSettings next = m_settings;
+    ToolPresets nextTools = m_toolPresets;
+    if (selected.contains(Appearance) || selected.contains(Behavior)) {
+        PendingConfig file{generalFilePath(), {}, {}, false};
+        QJsonObject current;
+        if (!readLocal(&file, QStringLiteral("pano-settings-general"), &current, error))
+            return false;
+        QJsonObject existingAppearance = appearance(m_settings);
+        QJsonObject existingBehavior = behavior(m_settings);
+        auto copyKnown = [&](QJsonObject &group) {
+            for (const QString &key : group.keys()) {
+                if (current.contains(key))
+                    group.insert(key, current.value(key));
+            }
+        };
+        copyKnown(existingAppearance);
+        copyKnown(existingBehavior);
+        AppSettings validated;
+        if (!applyAppearance(existingAppearance, &validated) || !applyBehavior(existingBehavior, &validated))
+            return fail(error, QStringLiteral("本机通用偏好含异常字段，已保留原件。"));
+        if (!file.existed) {
+            overlay(current, existingAppearance);
+            overlay(current, existingBehavior);
+        }
+        if (selected.contains(Appearance)) {
+            const auto group = categories.value(Appearance).toObject();
+            if (!applyAppearance(group, &next))
+                return false;
+            overlay(current, group);
+        }
+        if (selected.contains(Behavior)) {
+            const auto group = categories.value(Behavior).toObject();
+            if (!applyBehavior(group, &next))
+                return false;
+            overlay(current, group);
+        }
+        file.replacement = QJsonDocument(current).toJson();
+        changes.append(std::move(file));
+    }
+    if (selected.contains(Tools)) {
+        PendingConfig file{ToolPresets::filePath(), {}, {}, false};
+        QJsonObject current;
+        if (!readLocal(&file, QStringLiteral("pano-tool-presets"), &current, error))
+            return false;
+        ToolPresets existing;
+        if (file.existed && !existing.loadExchangeJson(current, error))
+            return fail(error, QStringLiteral("本机工具偏好含异常字段，已保留原件。"));
+        if (!nextTools.loadExchangeJson(categories.value(Tools).toObject(), error))
+            return false;
+        overlay(current, nextTools.toJson());
+        file.replacement = QJsonDocument(current).toJson();
+        changes.append(std::move(file));
+    }
+    if (!commitPreferences(configDirectory(), changes, error))
+        return false;
+    m_settings = std::move(next);
+    m_toolPresets = std::move(nextTools);
+    emit settingsChanged();
+    return true;
+}
+
+} // namespace pano

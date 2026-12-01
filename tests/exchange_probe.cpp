@@ -7,7 +7,12 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 
+#include <algorithm>
+
+#include "annotation/Annotation.h"
 #include "common/JsonUtils.h"
+#include "note/NoteModel.h"
+#include "note/NoteTree.h"
 #include "exchange/DataExchange.h"
 #include "library/LibraryManager.h"
 #include "storage/LibraryStore.h"
@@ -92,8 +97,23 @@ int main(int argc, char **argv)
     check(image.save(book.filePath(QStringLiteral("assets/图像.png")))
                   && image.save(book.filePath(QStringLiteral("assets/draft.png"))),
           QStringLiteral("create committed and draft resources"));
-    check(manager.store()->writeReadingData(original.directory, id, {}, {}, {}, &error),
-          QStringLiteral("seed formal reading data"));
+    Annotation illustration;
+    illustration.id = newAnnotationId();
+    illustration.type = AnnotationType::Image;
+    illustration.rect = QRectF(30, 30, 160, 120);
+    illustration.createdAt = illustration.modifiedAt = nowIsoUtc();
+    illustration.content.asset = QStringLiteral("assets/图像.png");
+    Note note;
+    note.id = newNoteId();
+    note.title = QStringLiteral("Note with a formal image");
+    note.markdown = QStringLiteral("![saved](assets/图像.png)");
+    note.annotationId = illustration.id;
+    note.createdAt = note.modifiedAt = nowIsoUtc();
+    NoteTree tree;
+    check(tree.addNote({}, note.id, &error)
+              && manager.store()->writeReadingData(original.directory, id, {illustration.toJson()},
+                                                   {note.toJson()}, tree.toJson(), &error),
+          QStringLiteral("seed linked annotation and note with a formal image reference"));
     ReadingState reading;
     reading.pageIndex = 1;
     check(manager.updateReadingState(id, reading, &error), QStringLiteral("seed reading position"));
@@ -105,6 +125,8 @@ int main(int argc, char **argv)
     const QString light = root.filePath(QStringLiteral("轻量.panobook"));
     check(DataExchange::exportBook(source, id, ExchangeMode::Full, full, false, false, &warnings, {}, &error),
           QStringLiteral("full reference export: %1").arg(error));
+    if (!warnings.isEmpty())
+        QTextStream(stdout) << warnings.join(QLatin1Char('\n')) << '\n';
     error.clear();
     check(DataExchange::exportBook(source, id, ExchangeMode::Light, light, false, false, &warnings, {}, &error),
           QStringLiteral("light reference export: %1").arg(error));
@@ -118,6 +140,27 @@ int main(int argc, char **argv)
               && !PackageArchive::safeMember(QStringLiteral("book/COM1.pdf"))
               && !PackageArchive::safeMember(QStringLiteral("book/record. ")),
           QStringLiteral("archive path rules reject traversal and nonportable names"));
+
+    // Rename only existing test members in a private copy of the archive.
+    // The archive reader must reject the noncanonical member before writing.
+    QFile originalArchive(full);
+    QByteArray malformed;
+    if (originalArchive.open(QIODevice::ReadOnly))
+        malformed = originalArchive.readAll();
+    const QByteArray regular = QStringLiteral("book/assets/图像.png").toUtf8();
+    const QByteArray traversal = QStringLiteral("book/../bad/图像.png").toUtf8();
+    const QString invalidPath = root.filePath(QStringLiteral("invalid.panobook"));
+    QFile malformedFile(invalidPath);
+    const bool fixture = regular.size() == traversal.size() && malformed.count(regular) >= 2
+        && malformedFile.open(QIODevice::WriteOnly)
+        && (malformed.replace(regular, traversal), malformedFile.write(malformed) == malformed.size());
+    malformedFile.close();
+    QTemporaryDir rejected(root.filePath(QStringLiteral("rejected-XXXXXX")));
+    QJsonObject invalidManifest;
+    check(fixture && rejected.isValid()
+              && !PackageArchive::unpack(invalidPath, rejected.path(), &invalidManifest, {}, &error)
+              && QDir(rejected.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty(),
+          QStringLiteral("ZIP reader refuses a traversal fixture before extraction"));
 
     LibraryManager target;
     const QString destination = root.filePath(QStringLiteral("destination"));
@@ -231,6 +274,24 @@ int main(int argc, char **argv)
     manager.store()->setSnapshotReadOnly(false);
     check(manager.setFavorite(id, false, &error) && sha256File(book.filePath(QStringLiteral("annotations.json"))) == originalReading,
           QStringLiteral("snapshot guard releases normal writes without touching formal reading data"));
+
+    const auto diagnosed = DataExchange::check(snapshot(manager), true, true, true, {});
+    check(diagnosed.checked == 2 && diagnosed.storage.trashed == 1
+              && diagnosed.storage.pdf == QFileInfo(pdf).size()
+              && diagnosed.storage.mappedLogical == QFileInfo(pdf).size()
+              && diagnosed.storage.assets > 0 && diagnosed.storage.protocolBackups > 0
+              && sha256File(book.filePath(QStringLiteral("annotations.json"))) == originalReading,
+          QStringLiteral("full check distinguishes internal and mapped PDF sizes and leaves source sidecars unchanged"));
+    const auto quick = DataExchange::check(snapshot(manager), false, false, true, {});
+    check(quick.checked == 2 && !quick.cancelled && quick.storage.pdf == 0,
+          QStringLiteral("quick inspection does not run storage or hash scans"));
+    check(QFile::remove(book.filePath(QStringLiteral("assets/图像.png"))),
+          QStringLiteral("simulate a missing resource in the temporary library"));
+    const auto missingResource = DataExchange::check(snapshot(manager), true, true, true, {});
+    check(std::any_of(missingResource.issues.cbegin(), missingResource.issues.cend(), [&](const DataIssue &issue) {
+              return issue.bookId == id && issue.message.contains(QStringLiteral("assets/图像.png"));
+          }) && sha256File(book.filePath(QStringLiteral("annotations.json"))) == originalReading,
+          QStringLiteral("checks report a missing referenced image without deleting the reference"));
 
     return failures ? 1 : 0;
 }

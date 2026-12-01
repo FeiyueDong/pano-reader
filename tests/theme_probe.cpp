@@ -1,14 +1,17 @@
 #include <QApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonObject>
 #include <QTimer>
 #include <QEventLoop>
 #include <QComboBox>
 #include <QTabWidget>
 #include <cstdio>
-#include <cstdio>
+#include <QUndoStack>
 
 #include "app/MainWindow.h"
+#include "common/JsonUtils.h"
+#include "reader/PdfView.h"
 #include "library/LibraryManager.h"
 #include "settings/ThemeManager.h"
 #include "settings/SettingsManager.h"
@@ -104,6 +107,53 @@ int main(int argc, char **argv)
     if (themes) {
         themes->setCurrentTheme(ThemeId::ModernLight, qApp);
         waitFor(100);
+    }
+    auto *activeSettings = window->findChild<SettingsManager *>();
+    auto *view = window->findChild<PdfView *>();
+    SettingsManager exported;
+    exported.setUiFontSize(16);
+    exported.setThemeKey(QStringLiteral("warm"));
+    exported.setAutosaveSeconds(15);
+    exported.setLastLibraryPath(QStringLiteral("/private-not-in-archive"));
+    exported.toolPresets()->setQuickColor(QStringLiteral("text_box"), 1, QColor(QStringLiteral("#214375")));
+    const QString exchange = QDir(root).absoluteFilePath(QStringLiteral("test.panoconfig"));
+    QJsonObject bundle;
+    QStringList available;
+    check(exported.exportPreferences(exchange, &error)
+              && SettingsManager::previewPreferences(exchange, &bundle, &available, &error)
+              && available.size() == 3, "preference export and validated preview");
+    if (bundle.isEmpty())
+        std::printf("  details: %s\n", qPrintable(error));
+    if (activeSettings && view && !bundle.isEmpty()) {
+        const auto workspaceHash = sha256File(activeSettings->workspaceFilePath());
+        const auto priorSettings = activeSettings->settings();
+        const int page = view->currentPage();
+        const int originalUndo = view->undoStack()->count();
+        check(activeSettings->importPreferences(bundle, {QStringLiteral("appearance")}, &error)
+                  && activeSettings->settings().themeKey == QStringLiteral("warm")
+                  && activeSettings->settings().uiFontSize == 16
+                  && activeSettings->settings().autosaveSeconds == priorSettings.autosaveSeconds
+                  && activeSettings->settings().lastLibraryPath == priorSettings.lastLibraryPath
+                  && sha256File(activeSettings->workspaceFilePath()) == workspaceHash
+                  && page == view->currentPage() && view->undoStack()->count() == originalUndo,
+              "selective appearance import preserves session, workspace and unselected preferences");
+        check(activeSettings->importPreferences(bundle, {QStringLiteral("tools")}, &error)
+                  && activeSettings->toolPresets()->quickColors(QStringLiteral("text_box")).at(1)
+                      == QColor(QStringLiteral("#214375")).name(QColor::HexArgb),
+              "tool exchange preserves all seven quick-color slots per tool");
+        auto invalid = bundle;
+        auto categories = invalid.value(QStringLiteral("categories")).toObject();
+        auto behavior = categories.value(QStringLiteral("behavior")).toObject();
+        behavior.insert(QStringLiteral("autosave_seconds"), 1000);
+        categories.insert(QStringLiteral("behavior"), behavior);
+        invalid.insert(QStringLiteral("categories"), categories);
+        const auto before = sha256File(activeSettings->generalFilePath());
+        check(!activeSettings->importPreferences(invalid, {QStringLiteral("behavior")}, &error)
+                  && sha256File(activeSettings->generalFilePath()) == before
+                  && !exported.exportPreferences(exchange, &error),
+              "out-of-range preference and existing export target are left untouched");
+    } else {
+        check(false, "active session available for selective preference validation");
     }
     delete window;
     waitFor(100);

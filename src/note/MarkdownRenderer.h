@@ -40,6 +40,7 @@ public:
                                        const MarkdownRenderOptions &options);
 
     static bool imageSources(const QString &markdown, QStringList *sources);
+    static QString assetRelativePath(const QString &source);
     static bool resolveAsset(const QString &baseDirectory, const QString &source,
                              QString *absolutePath, QString *relativePath, QString *reason);
 };

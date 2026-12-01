@@ -73,6 +73,8 @@ private slots:
     void rotateClockwise();
 
 private:
+    void exportPreferences();
+    void importPreferences();
     void buildUi();
     void buildActions();
     void buildRibbon();

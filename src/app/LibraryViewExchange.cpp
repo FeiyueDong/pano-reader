@@ -1,6 +1,10 @@
 #include "app/LibraryView.h"
 
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
 #include <QDir>
+#include <QFormLayout>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QInputDialog>
@@ -49,14 +53,29 @@ bool confirmWarnings(QWidget *parent, const QStringList &warnings)
 
 } // namespace
 
-bool LibraryView::chooseExchangeMode(const QString &title, ExchangeMode *mode)
+bool LibraryView::chooseExchangeMode(const QString &title, ExchangeMode *mode, bool *includeHistory)
 {
-    const QStringList choices{tr("完整（包含经过校验的 PDF）"), tr("轻量（保留阅读成果，之后补回 PDF）")};
-    bool accepted = false;
-    const QString choice = QInputDialog::getItem(this, title, tr("归档范围"), choices, 0, false, &accepted);
-    if (accepted)
-        *mode = choice == choices.first() ? ExchangeMode::Full : ExchangeMode::Light;
-    return accepted;
+    QDialog dialog(this);
+    dialog.setWindowTitle(title);
+    auto *form = new QFormLayout(&dialog);
+    auto *choice = new QComboBox(&dialog);
+    choice->addItems({tr("完整（包含经过校验的 PDF）"), tr("轻量（保留阅读成果，之后补回 PDF）")});
+    form->addRow(tr("归档范围"), choice);
+    QCheckBox *historical = nullptr;
+    if (includeHistory) {
+        historical = new QCheckBox(tr("包含旧协议的原始备份"), &dialog);
+        form->addRow(historical);
+    }
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    form->addRow(buttons);
+    if (dialog.exec() != QDialog::Accepted)
+        return false;
+    *mode = choice->currentIndex() == 0 ? ExchangeMode::Full : ExchangeMode::Light;
+    if (historical)
+        *includeHistory = historical->isChecked();
+    return true;
 }
 
 bool LibraryView::makeSnapshot(const QStringList &ids, ExchangeSnapshot *snapshot, QString *error)
@@ -88,7 +107,8 @@ void LibraryView::exportBookPackages()
     if (ids.isEmpty())
         return;
     ExchangeMode mode;
-    if (!chooseExchangeMode(tr("导出书籍包"), &mode))
+    bool history = false;
+    if (!chooseExchangeMode(tr("导出书籍包"), &mode, &history))
         return;
     QString target;
     const bool batch = ids.size() > 1;
@@ -109,39 +129,41 @@ void LibraryView::exportBookPackages()
         return;
     }
 
-    const auto results = runBatch(tr("导出书籍包"), ids, [&](const QString &id, const LibraryIo &io) {
-        const BookInfo book = m_manager->bookInfo(id, false);
-        const QString output = batch ? uniquePackageName(QDir(target), book.title) : target;
-        BatchResult result{book.title, BatchOutcome::Failed, {}, id};
-        QStringList warnings;
-        bool success = false;
+    const auto results = [&] {
         auto *store = m_manager->store();
         store->setSnapshotReadOnly(true);
         const auto unlock = qScopeGuard([store] { store->setSnapshotReadOnly(false); });
-        const auto exportTo = [&](bool allowWarnings) {
-            io.run([&] {
-                success = DataExchange::exportBook(snapshot, id, mode, output, false, allowWarnings,
-                    &warnings, ArchiveControl{io.cancelled, io.progress, {}}, &result.detail);
-            });
-        };
-        exportTo(false);
-        if (!success && !warnings.isEmpty() && !io.isCancelled()
-            && result.detail == QStringLiteral("书籍包包含数据警告，需要确认后导出。")) {
-            if (confirmWarnings(this, warnings))
-                exportTo(true);
-            else
+        return runBatch(tr("导出书籍包"), ids, [&](const QString &id, const LibraryIo &io) {
+            const BookInfo book = m_manager->bookInfo(id, false);
+            const QString output = batch ? uniquePackageName(QDir(target), book.title) : target;
+            BatchResult result{book.title, BatchOutcome::Failed, {}, id};
+            QStringList warnings;
+            bool success = false;
+            const auto exportTo = [&](bool allowWarnings) {
+                io.run([&] {
+                    success = DataExchange::exportBook(snapshot, id, mode, output, history, allowWarnings,
+                        &warnings, ArchiveControl{io.cancelled, io.progress, {}}, &result.detail);
+                });
+            };
+            exportTo(false);
+            if (!success && !warnings.isEmpty() && !io.isCancelled()
+                && result.detail == QStringLiteral("书籍包包含数据警告，需要确认后导出。")) {
+                if (confirmWarnings(this, warnings))
+                    exportTo(true);
+                else
+                    result.outcome = BatchOutcome::Cancelled;
+            }
+            if (success) {
+                result.outcome = BatchOutcome::Succeeded;
+                result.detail = warnings.isEmpty() ? output : output + QLatin1Char('\n') + warnings.join(QLatin1Char('\n'));
+            } else if (io.isCancelled()) {
                 result.outcome = BatchOutcome::Cancelled;
-        }
-        if (success) {
-            result.outcome = BatchOutcome::Succeeded;
-            result.detail = warnings.isEmpty() ? output : output + QLatin1Char('\n') + warnings.join(QLatin1Char('\n'));
-        } else if (io.isCancelled()) {
-            result.outcome = BatchOutcome::Cancelled;
-        } else if (sha256File(QDir(snapshot.root).filePath(QStringLiteral("library.json"))) != snapshot.indexFingerprint) {
-            result.stop = true;
-        }
-        return result;
-    });
+            } else if (sha256File(QDir(snapshot.root).filePath(QStringLiteral("library.json"))) != snapshot.indexFingerprint) {
+                result.stop = true;
+            }
+            return result;
+        });
+    }();
     showBatchResults(tr("导出书籍包"), results);
 }
 

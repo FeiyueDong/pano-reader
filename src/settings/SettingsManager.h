@@ -53,6 +53,9 @@ public:
     QString workspaceFilePath() const;
 
     void load();
+    bool exportPreferences(const QString &path, QString *error) const;
+    static bool previewPreferences(const QString &path, QJsonObject *bundle, QStringList *categories, QString *error);
+    bool importPreferences(const QJsonObject &bundle, const QStringList &categories, QString *error);
     bool save(QString *errorMessage = nullptr);
 
     void setThemeKey(const QString &key);
