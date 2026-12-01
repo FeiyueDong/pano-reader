@@ -4,6 +4,10 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QScopeGuard>
@@ -206,6 +210,174 @@ void LibraryView::importBookPackages()
             break;
         }
     }
+}
+
+void LibraryView::backupLibrary()
+{
+    ExchangeMode mode;
+    if (!chooseExchangeMode(tr("备份书库"), &mode))
+        return;
+    QString target = QFileDialog::getSaveFileName(this, tr("保存书库备份"), {}, tr("PANO 书库备份 (*.panolib)"),
+                                                   nullptr, QFileDialog::DontConfirmOverwrite);
+    if (target.isEmpty())
+        return;
+    if (!target.endsWith(QStringLiteral(".panolib"), Qt::CaseInsensitive))
+        target += QStringLiteral(".panolib");
+
+    ExchangeSnapshot snapshot;
+    QString error;
+    if (!makeSnapshot({}, &snapshot, &error)) {
+        QMessageBox::warning(this, tr("无法准备书库备份"), error);
+        return;
+    }
+    QStringList warnings;
+    bool success = false;
+    bool cancelled = false;
+    withTask(tr("备份书库"), [&](const LibraryIo &io) {
+        auto *store = m_manager->store();
+        store->setSnapshotReadOnly(true);
+        const auto unlock = qScopeGuard([store] { store->setSnapshotReadOnly(false); });
+        const auto create = [&](bool allowWarnings) {
+            io.run([&] {
+                success = DataExchange::backupLibrary(snapshot, mode, target, allowWarnings, &warnings,
+                    ArchiveControl{io.cancelled, io.progress, {}}, &error);
+            });
+        };
+        create(false);
+        if (!success && !io.isCancelled() && !warnings.isEmpty()
+            && error == QStringLiteral("书库备份包含数据警告，需要确认后导出。")) {
+            if (confirmWarnings(this, warnings))
+                create(true);
+            else
+                cancelled = true;
+        }
+        cancelled |= io.isCancelled();
+    });
+    if (!success) {
+        if (!cancelled)
+            QMessageBox::warning(this, tr("书库备份失败"), error);
+        return;
+    }
+
+    QMessageBox done(QMessageBox::Information, tr("书库备份已保存"),
+        tr("%1\n%2 本书籍 · %3 · %4 MiB")
+            .arg(target).arg(snapshot.books.size())
+            .arg(mode == ExchangeMode::Full ? tr("完整") : tr("轻量"))
+            .arg(QFileInfo(target).size() / (1024.0 * 1024.0), 0, 'f', 2),
+        QMessageBox::Ok, this);
+    done.setTextFormat(Qt::PlainText);
+    if (!warnings.isEmpty())
+        done.setDetailedText(warnings.join(QLatin1Char('\n')));
+    done.exec();
+}
+
+void LibraryView::restoreLibraryBackup()
+{
+    const QString archive = QFileDialog::getOpenFileName(this, tr("选择书库备份"), {}, tr("PANO 书库备份 (*.panolib)"));
+    if (archive.isEmpty())
+        return;
+    QString error;
+    QJsonObject manifest;
+    bool inspected = false;
+    bool inspectCancelled = false;
+    withTask(tr("读取备份清单"), [&](const LibraryIo &io) {
+        io.run([&] { inspected = PackageArchive::inspect(archive, &manifest, &error); });
+        inspectCancelled = io.isCancelled();
+    });
+    if (inspectCancelled)
+        return;
+    if (!inspected || manifest.value(QStringLiteral("format")) != QLatin1String("pano-library-backup")) {
+        QMessageBox::warning(this, tr("无法读取书库备份"), error.isEmpty() ? tr("请选择有效的书库备份。") : error);
+        return;
+    }
+
+    const QString libraryId = manifest.value(QStringLiteral("library_id")).toString();
+    const QString kind = manifest.value(QStringLiteral("mode")) == QLatin1String("full")
+        ? tr("完整（恢复为自包含 PDF 副本）") : tr("轻量（需要重新定位 PDF）");
+    qint64 bytes = 0;
+    for (const auto &file : manifest.value(QStringLiteral("files")).toArray())
+        bytes += file.toObject().value(QStringLiteral("size_bytes")).toInteger();
+    QJsonObject local;
+    const QString localPath = QDir(appConfigDirectory()).filePath(QStringLiteral("sources.json"));
+    const QFileInfo localInfo(localPath);
+    const bool hasLocalOverrides = localInfo.isFile() && localInfo.size() < 4 * 1024 * 1024
+        && readJsonObject(localPath, &local, nullptr)
+        && local.value(QStringLiteral("libraries")).toObject().contains(libraryId);
+    const bool alreadyKnown = m_manager->libraryId() == libraryId || hasLocalOverrides;
+    const QString summary = tr("%1\n%2 本书籍 · 约 %3 MiB\n备份时间 %4%5")
+        .arg(kind).arg(manifest.value(QStringLiteral("books")).toArray().size())
+        .arg(bytes / (1024.0 * 1024.0), 0, 'f', 2)
+        .arg(manifest.value(QStringLiteral("created_at")).toString(),
+            alreadyKnown ? tr("\n本机已有这个书库身份，长期并存请选择独立副本。") : QString());
+    const QStringList identities{tr("保留原书库身份（迁移或灾难恢复）"), tr("创建独立书库（新身份）")};
+    bool accepted = false;
+    const QString identity = QInputDialog::getItem(this, tr("恢复书库"), summary, identities,
+                                                   alreadyKnown ? 1 : 0, false, &accepted);
+    if (!accepted)
+        return;
+    const QString parent = QFileDialog::getExistingDirectory(this, tr("选择新书库的上级目录"));
+    if (parent.isEmpty())
+        return;
+    const QString name = QInputDialog::getText(this, tr("新书库目录"), tr("请输入尚未使用的目录名"),
+                                               QLineEdit::Normal, tr("PANO 恢复书库"), &accepted).trimmed();
+    if (!accepted)
+        return;
+    if (!PackageArchive::safeMember(name) || name.contains(QLatin1Char('/'))) {
+        QMessageBox::warning(this, tr("目录名无效"), tr("请选择可移植且尚未使用的单级目录名。"));
+        return;
+    }
+    const QString target = QDir(parent).filePath(name);
+    QStringList warnings;
+    bool success = false;
+    bool cancelled = false;
+    withTask(tr("恢复书库"), [&](const LibraryIo &io) {
+        const auto restore = [&](bool allowWarnings) {
+            io.run([&] {
+                success = DataExchange::restoreLibrary(archive, target, identity == identities.last(),
+                    allowWarnings, &warnings, ArchiveControl{io.cancelled, io.progress, {}}, &error, manifest);
+            });
+        };
+        restore(false);
+        if (!success && !io.isCancelled() && !warnings.isEmpty()
+            && error == QStringLiteral("书库备份含诊断警告，请确认后恢复。")) {
+            if (confirmWarnings(this, warnings))
+                restore(true);
+            else
+                cancelled = true;
+        }
+        cancelled |= io.isCancelled();
+    });
+    if (!success) {
+        if (!cancelled)
+            QMessageBox::warning(this, tr("书库恢复失败"), error);
+        return;
+    }
+    QMessageBox done(QMessageBox::Information, tr("新书库已恢复"), target, QMessageBox::Close, this);
+    done.setTextFormat(Qt::PlainText);
+    auto *open = done.addButton(tr("打开恢复书库"), QMessageBox::AcceptRole);
+    if (!warnings.isEmpty())
+        done.setDetailedText(warnings.join(QLatin1Char('\n')));
+    done.exec();
+    if (done.clickedButton() == open)
+        emit restoredLibraryOpenRequested(target);
+}
+
+void LibraryView::migrationGuide()
+{
+    QMessageBox guide(QMessageBox::Information, tr("迁移或创建独立副本"),
+        tr("同机迁移时，关闭书库后可复制原目录并打开新位置。\n"
+           "跨设备可使用完整备份；已经携带原 PDF 时，可用轻量备份并批量重新定位。\n"
+           "恢复时选择新书库身份，即可长期独立使用副本。原书库和外部 PDF 保留。"),
+        QMessageBox::Close, this);
+    QPushButton *backup = nullptr;
+    if (m_manager->isOpen())
+        backup = guide.addButton(tr("创建备份…"), QMessageBox::ActionRole);
+    auto *restore = guide.addButton(tr("从备份恢复…"), QMessageBox::ActionRole);
+    guide.exec();
+    if (guide.clickedButton() == backup && backup)
+        backupLibrary();
+    else if (guide.clickedButton() == restore)
+        restoreLibraryBackup();
 }
 
 } // namespace pano

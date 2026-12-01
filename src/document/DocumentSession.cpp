@@ -583,6 +583,10 @@ void DocumentSession::captureReadingState()
 
 void DocumentSession::saveReadingState()
 {
+    if (m_manager && m_manager->store()->snapshotReadOnly()) {
+        m_readingTimer->start();
+        return;
+    }
     if (!m_manager || !m_manager->isOpen())
         return;
     captureReadingState();

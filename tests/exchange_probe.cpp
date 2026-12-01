@@ -156,5 +156,81 @@ int main(int argc, char **argv)
               QStringLiteral("unbound references ignore stale overrides until explicit SHA-256 binding"));
     }
 
+    // Exercise both archive modes against the same mixed library.
+    QStringList copyIds;
+    QString shelfId;
+    check(manager.importBooks({pdf}, ImportMode::Copy, true, &copyIds, nullptr, &error) && copyIds.size() == 1
+              && manager.createShelf(QStringLiteral("测试书架"), {}, &error, &shelfId)
+              && manager.addBookToShelf(shelfId, id, &error) && manager.setFavorite(id, true, &error)
+              && manager.moveToTrash(copyIds.value(0), &error),
+          QStringLiteral("prepare a copied book in trash and a shelved favorite"));
+    const QString backupName = QStringLiteral("document.json.schema1-") + newStableId() + QStringLiteral(".bak");
+    check(QFile::copy(book.filePath(QStringLiteral("document.json")), book.filePath(backupName))
+              && image.save(book.filePath(QStringLiteral("cover.png"))),
+          QStringLiteral("prepare a saved cover and original protocol backup"));
+    manager.recordHistory(id);
+
+    auto complete = snapshot(manager);
+    complete.draftAssets[id] = {QStringLiteral("assets/draft.png")};
+    const QString libraryBackup = root.filePath(QStringLiteral("书库.panolib"));
+    const QString lightBackup = root.filePath(QStringLiteral("轻量书库.panolib"));
+    check(DataExchange::backupLibrary(complete, ExchangeMode::Full, libraryBackup, false, &warnings, {}, &error)
+              && DataExchange::backupLibrary(complete, ExchangeMode::Light, lightBackup, false, &warnings, {}, &error),
+          QStringLiteral("backup all books in full and light modes: %1").arg(error));
+
+    const QByteArray originalIndex = complete.indexFingerprint;
+    const QString restoredRoot = root.filePath(QStringLiteral("restored"));
+    const QString lightRoot = root.filePath(QStringLiteral("restored-light"));
+    const auto sourceConfig = QDir(appConfigDirectory()).filePath(QStringLiteral("sources.json"));
+    const auto sourcesBefore = sha256File(sourceConfig);
+    check(DataExchange::restoreLibrary(libraryBackup, restoredRoot, true, false, &warnings, {}, &error)
+              && DataExchange::restoreLibrary(lightBackup, lightRoot, false, false, &warnings, {}, &error)
+              && sha256File(sourceConfig) == sourcesBefore && sha256File(QDir(library).filePath(QStringLiteral("library.json"))) == originalIndex,
+          QStringLiteral("both restores publish new directories without writing the original index or local overrides"));
+    const auto originalReading = sha256File(book.filePath(QStringLiteral("annotations.json")));
+    LibraryManager restoredFull;
+    if (check(restoredFull.openLibrary(restoredRoot, &error), QStringLiteral("open the independent recovery: %1").arg(error))) {
+        const auto item = restoredFull.bookInfo(id, false);
+        const auto deleted = restoredFull.bookInfo(copyIds.value(0), false);
+        const QDir restoredBook(QDir(restoredRoot).filePath(item.directory));
+        check(restoredFull.libraryId() != manager.libraryId() && item.favorite && deleted.deleted
+                  && item.mode == ImportMode::Copy && deleted.mode == ImportMode::Copy
+                  && restoredFull.data().shelf(shelfId) && restoredFull.data().shelf(shelfId)->bookIds.contains(id)
+                  && restoredFull.readingState(id).pageIndex == 1 && restoredFull.data().history.contains(id)
+                  && sha256File(restoredBook.filePath(QStringLiteral("annotations.json"))) == originalReading
+                  && sha256File(restoredBook.filePath(backupName)) == sha256File(book.filePath(backupName))
+                  && sha256File(restoredBook.filePath(QStringLiteral("cover.png"))) == sha256File(book.filePath(QStringLiteral("cover.png")))
+                  && sha256File(item.pdfPath) == sha256File(pdf)
+                  && !restoredBook.exists(QStringLiteral("assets/draft.png")),
+              QStringLiteral("full recovery is self-contained and preserves identities, organization and formal files"));
+    }
+    LibraryManager restoredLight;
+    if (check(restoredLight.openLibrary(lightRoot, &error), QStringLiteral("open the migrated logical library"))) {
+        const auto mapped = restoredLight.bookInfo(id, false);
+        const auto copied = restoredLight.bookInfo(copyIds.value(0), false);
+        check(restoredLight.libraryId() == manager.libraryId() && mapped.sourceUnbound
+                  && !mapped.sourceAvailable && copied.mode == ImportMode::Copy && !copied.sourceAvailable
+                  && restoredLight.relocateSource(id, pdf, &error) && restoredLight.bookInfo(id, false).sourceAvailable,
+              QStringLiteral("light recovery keeps identity and restores only a confirmed source binding"));
+    }
+    QJsonObject preview;
+    const QString abortedRoot = root.filePath(QStringLiteral("aborted"));
+    check(PackageArchive::inspect(libraryBackup, &preview, &error)
+              && !DataExchange::restoreLibrary(lightBackup, abortedRoot, true, false, &warnings, {}, &error, preview)
+              && !QFileInfo::exists(abortedRoot)
+              && !DataExchange::restoreLibrary(libraryBackup, abortedRoot, true, false, &warnings,
+                  ArchiveControl{[] { return true; }, {}, {}}, &error)
+              && !QFileInfo::exists(abortedRoot)
+              && !DataExchange::restoreLibrary(libraryBackup, library, true, false, &warnings, {}, &error),
+          QStringLiteral("restore rejects preview replacement, cancellation and existing directories"));
+    manager.store()->setSnapshotReadOnly(true);
+    check(!manager.setFavorite(id, false, &error)
+              && !manager.updateReadingState(id, reading, &error)
+              && !manager.store()->writeReadingData(original.directory, id, {}, {}, {}, &error),
+          QStringLiteral("snapshot guard blocks index, position and annotation writes"));
+    manager.store()->setSnapshotReadOnly(false);
+    check(manager.setFavorite(id, false, &error) && sha256File(book.filePath(QStringLiteral("annotations.json"))) == originalReading,
+          QStringLiteral("snapshot guard releases normal writes without touching formal reading data"));
+
     return failures ? 1 : 0;
 }

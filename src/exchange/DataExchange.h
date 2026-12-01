@@ -35,6 +35,13 @@ struct BookPackage {
 class DataExchange
 {
 public:
+    static bool backupLibrary(const ExchangeSnapshot &snapshot, ExchangeMode mode, const QString &target,
+                              bool allowWarnings, QStringList *warnings,
+                              const ArchiveControl &control, QString *error);
+    static bool restoreLibrary(const QString &archive, const QString &target, bool independent,
+                               bool allowWarnings, QStringList *warnings,
+                               const ArchiveControl &control, QString *error,
+                               const QJsonObject &expectedManifest = {});
     static bool exportBook(const ExchangeSnapshot &snapshot, const QString &bookId, ExchangeMode mode,
                            const QString &target, bool includeHistory, bool allowWarnings,
                            QStringList *warnings, const ArchiveControl &control, QString *error);

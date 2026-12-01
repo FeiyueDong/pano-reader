@@ -151,6 +151,10 @@ void MainWindow::buildUi()
         if (!currentWorkspace())
             setStatus(message);
     });
+    connect(m_libraryView, &LibraryView::restoredLibraryOpenRequested, this, [this](const QString &path) {
+        if (!openLibraryPath(path, false))
+            setStatus(tr("恢复书库已保留在 %1。").arg(path));
+    });
     m_libraryView->setOpenBookHandler([this](const QString &bookId, QString *error) {
         return openBook(bookId, error);
     });

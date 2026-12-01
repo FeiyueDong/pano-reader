@@ -193,6 +193,7 @@ void MainWindow::buildRibbon()
     addSmallActions(help, {m_shortcutsAction, m_diagnosticsAction, m_aboutAction});
 
     buildLibraryRibbon(bar->addCategoryPage(tr("书库")));
+    libraries->addSmallAction(m_libraryActions.value(int(LibraryView::Command::RestoreBackup)));
     buildReadingRibbon(bar->addCategoryPage(tr("阅读")));
     buildMarkupRibbon(bar->addCategoryPage(tr("标注")));
     buildNotesRibbon(bar->addCategoryPage(tr("笔记")));
@@ -234,7 +235,7 @@ void MainWindow::buildLibraryRibbon(SARibbonCategory *library)
     using L = LibraryView::Command;
     const auto command = [this](L id, const char *name, const QString &label, const char *icon) {
         auto *action = ribbonAction(label, QString::fromLatin1(icon), false, [this, id] {
-            if (!currentWorkspace() || id == L::Information)
+            if (!currentWorkspace() || id == L::Information || id == L::RestoreBackup || id == L::Migration)
                 m_libraryView->runCommand(id);
         });
         action->setObjectName(QStringLiteral("libraryAction_") + QString::fromLatin1(name));
@@ -320,6 +321,11 @@ void MainWindow::buildLibraryRibbon(SARibbonCategory *library)
     auto *exchange = library->addPanel(tr("数据交换"));
     exchange->addSmallAction(command(L::ImportPackage, "importPackage", tr("导入书籍包"), "folder-input"));
     exchange->addSmallAction(command(L::ExportPackage, "exportPackage", tr("导出书籍包"), "file-plus"));
+
+    auto *backup = library->addPanel(tr("备份与迁移"));
+    backup->addSmallAction(command(L::BackupLibrary, "backup", tr("备份书库"), "file-plus"));
+    backup->addSmallAction(command(L::RestoreBackup, "restoreBackup", tr("恢复书库"), "folder-open"));
+    backup->addSmallAction(command(L::Migration, "migration", tr("迁移或副本"), "folder-input"));
 
     auto *views = library->addPanel(tr("视图"));
     auto *mode = new QActionGroup(this);
@@ -618,8 +624,9 @@ void MainWindow::updateRibbonState()
     }
     for (auto it = m_libraryActions.cbegin(); it != m_libraryActions.cend(); ++it) {
         const auto command = LibraryView::Command(it.key());
-        it.value()->setEnabled((!view || command == LibraryView::Command::Information)
-            && m_libraryView->canRunCommand(command));
+        const bool global = command == LibraryView::Command::Information
+            || command == LibraryView::Command::RestoreBackup || command == LibraryView::Command::Migration;
+        it.value()->setEnabled((!view || global) && m_libraryView->canRunCommand(command));
     }
     m_libraryActions.value(int(LibraryView::Command::Covers))->setChecked(m_libraryView->coverView());
     m_libraryActions.value(int(LibraryView::Command::List))->setChecked(!m_libraryView->coverView());

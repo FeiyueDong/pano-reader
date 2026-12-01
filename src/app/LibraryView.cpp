@@ -878,11 +878,15 @@ bool LibraryView::coverView() const
 
 bool LibraryView::canRunCommand(Command command) const
 {
-    if (m_busy || !m_manager || !m_manager->isOpen())
+    if (m_busy || !m_manager)
+        return false;
+    if (command == Command::RestoreBackup || command == Command::Migration)
+        return true;
+    if (!m_manager->isOpen())
         return false;
     switch (command) {
     case Command::Information: case Command::NewShelf: case Command::Covers: case Command::List:
-    case Command::Sort: case Command::Filter: case Command::ImportPackage:
+    case Command::Sort: case Command::Filter: case Command::ImportPackage: case Command::BackupLibrary:
         return true;
     case Command::RenameShelf: case Command::MoveShelf: case Command::DeleteShelf:
         return !targetShelfId().isEmpty();
@@ -975,6 +979,9 @@ void LibraryView::runCommand(Command command)
     case Command::Filter: m_tagFilter->setFocus(); m_tagFilter->showPopup(); break;
     case Command::ImportPackage: importBookPackages(); break;
     case Command::ExportPackage: exportBookPackages(); break;
+    case Command::BackupLibrary: backupLibrary(); break;
+    case Command::RestoreBackup: restoreLibraryBackup(); break;
+    case Command::Migration: migrationGuide(); break;
     }
 }
 

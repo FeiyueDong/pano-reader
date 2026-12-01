@@ -525,4 +525,252 @@ bool DataExchange::remapBook(BookPackage *package, const QString &newId, QString
     return true;
 }
 
+namespace {
+
+bool auxiliaryBookReferences(const LibraryData &index, const LibraryData &auxiliary)
+{
+    for (const auto &shelf : auxiliary.shelves) {
+        for (const QString &id : shelf.bookIds) {
+            if (!index.book(id))
+                return false;
+        }
+    }
+    for (auto it = auxiliary.reading.constBegin(); it != auxiliary.reading.constEnd(); ++it) {
+        if (!index.book(it.key()))
+            return false;
+    }
+    for (auto it = auxiliary.history.constBegin(); it != auxiliary.history.constEnd(); ++it) {
+        if (!index.book(it.key()))
+            return false;
+    }
+    return true;
+}
+
+bool inspectAuxiliary(const QDir &root, const LibraryData &index, QStringList *warnings,
+                      QVector<ArchiveInput> *inputs, QString *error)
+{
+    using Loader = bool (*)(const QString &, LibraryData *, QString *);
+    const QList<std::pair<QString, Loader>> loaders{
+        {QStringLiteral("shelves/shelves.json"), LibraryStore::loadShelvesFile},
+        {ReadingFile, LibraryStore::loadReadingFile},
+        {HistoryFile, LibraryStore::loadHistoryFile}
+    };
+    for (const auto &[relative, loader] : loaders) {
+        const QString path = root.filePath(relative);
+        if (!hasEntry(path) && relative != loaders.first().first)
+            continue;
+        if (!safeFile(path) || QFileInfo(path).size() > 64 * 1024 * 1024)
+            return fail(error, QStringLiteral("正式书库文件缺失、超限或无法安全收集：%1").arg(relative));
+        LibraryData auxiliary;
+        QString reason;
+        if (!loader(path, &auxiliary, &reason)
+            || !auxiliaryBookReferences(index, auxiliary)) {
+            warnings->append(QStringLiteral("原样保留有异常的 %1。%2").arg(relative, reason));
+        }
+        if (inputs)
+            inputs->append({relative, path, {}, {}});
+    }
+    return true;
+}
+
+bool loadPackageIndex(const QDir &root, const QString &id, LibraryData *index, QString *error)
+{
+    const QString path = root.filePath(IndexFile);
+    if (!safeFile(path) || QFileInfo(path).size() > 64 * 1024 * 1024 || !stableId(id)
+        || !LibraryStore::loadLibraryFile(path, index, error) || index->id != id)
+        return fail(error, QStringLiteral("归档书库索引的身份、路径或格式无效。"));
+    for (const auto &book : index->books) {
+        if (!stableId(book.id) || !PackageArchive::safeMember(book.directory)
+            || !book.directory.startsWith(QStringLiteral("books/")))
+            return fail(error, QStringLiteral("书库索引含不可移植的路径或无效书籍 ID：%1").arg(book.directory));
+    }
+    return true;
+}
+
+bool stageLibraryContents(const QDir &root, const QJsonObject &manifest,
+                          QStringList *warnings, const ArchiveControl &control, QString *error)
+{
+    const QString id = manifest.value(QStringLiteral("library_id")).toString();
+    const bool full = manifest.value(QStringLiteral("mode")) == QLatin1String("full");
+    LibraryData index;
+    if (!loadPackageIndex(root, id, &index, error)
+        || !inspectAuxiliary(root, index, warnings, nullptr, error))
+        return false;
+
+    QHash<QString, QString> directories;
+    for (const auto &record : index.books)
+        directories.insert(record.directory, record.id);
+    const auto descriptions = manifest.value(QStringLiteral("books"));
+    if (!descriptions.isArray() || descriptions.toArray().size() != index.books.size())
+        return fail(error, QStringLiteral("书籍清单与书库索引数量不一致。"));
+    QSet<QString> seen;
+    for (const auto &value : descriptions.toArray()) {
+        if (control.isCancelled())
+            return fail(error, QStringLiteral("已取消书库恢复。"));
+        const auto entry = value.toObject();
+        const QString directory = entry.value(QStringLiteral("directory")).toString();
+        if (!directories.contains(directory) || seen.contains(directory)
+            || entry.value(QStringLiteral("book_id")) != directories.value(directory))
+            return fail(error, QStringLiteral("书库备份清单中有重复或不匹配的目录及书籍身份。"));
+        seen.insert(directory);
+        BookPackage book;
+        if (!validatePackageBook(root, entry, full, &book, error))
+            return false;
+        *warnings += book.warnings;
+    }
+    for (const auto &entry : manifest.value(QStringLiteral("files")).toArray()) {
+        const QString path = entry.toObject().value(QStringLiteral("path")).toString();
+        if (path == IndexFile || path == QStringLiteral("shelves/shelves.json")
+            || path == ReadingFile || path == HistoryFile)
+            continue;
+        bool recognized = false;
+        for (qsizetype slash = path.lastIndexOf(QLatin1Char('/')); slash > 0;
+             slash = path.lastIndexOf(QLatin1Char('/'), slash - 1)) {
+            if (directories.contains(path.left(slash))) {
+                recognized = expectedBookMember(path.mid(slash + 1), full);
+                break;
+            }
+        }
+        if (!recognized)
+            return fail(error, QStringLiteral("书库包含不属于任何书籍的成员：%1").arg(path));
+    }
+    return true;
+}
+
+bool transactionsClear(const QDir &root)
+{
+    for (const auto &name : {QStringLiteral(".pending-delete"), QStringLiteral(".pending-import")}) {
+        const QFileInfo dir(root.filePath(name));
+        if (dir.isSymLink() || (dir.exists() && (!dir.isDir() || !QDir(dir.absoluteFilePath())
+            .entryList(QDir::AllEntries | QDir::System | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty())))
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
+bool DataExchange::backupLibrary(const ExchangeSnapshot &snapshot, ExchangeMode mode, const QString &target,
+                                  bool allowWarnings, QStringList *warnings,
+                                  const ArchiveControl &control, QString *error)
+{
+    warnings->clear();
+    if (!validateTarget(target, snapshot, error))
+        return false;
+    const QDir source(snapshot.root);
+    if (!transactionsClear(source))
+        return fail(error, QStringLiteral("书库尚有未解决的事务。"));
+    LibraryData index;
+    if (!loadPackageIndex(source, snapshot.libraryId, &index, error))
+        return false;
+    if (index.books.size() != snapshot.books.size())
+        return fail(error, QStringLiteral("书库索引与快照的书籍范围不一致。"));
+
+    QVector<ArchiveInput> inputs{{IndexFile, source.filePath(IndexFile), {},
+        QString::fromLatin1(snapshot.indexFingerprint.toHex())}};
+    if (!inspectAuxiliary(source, index, warnings, &inputs, error))
+        return false;
+    QJsonArray descriptions;
+    for (const BookInfo &book : snapshot.books) {
+        if (control.isCancelled())
+            return fail(error, QStringLiteral("已取消书库备份。"));
+        const auto *record = index.book(book.id);
+        if (!record || record->directory != book.directory)
+            return fail(error, QStringLiteral("书籍索引与快照身份不符：%1").arg(book.id));
+        QJsonObject description;
+        if (!collectBook(snapshot, book, book.directory, mode, true, &inputs, &description, warnings, error))
+            return false;
+        descriptions.append(description);
+    }
+    if (!allowWarnings && !warnings->isEmpty())
+        return fail(error, QStringLiteral("书库备份包含数据警告，需要确认后导出。"));
+    QJsonObject manifest = newManifest(QStringLiteral("pano-library-backup"), mode);
+    manifest.insert(QStringLiteral("library_id"), snapshot.libraryId);
+    manifest.insert(QStringLiteral("books"), descriptions);
+    manifest.insert(QStringLiteral("warnings"), QJsonArray::fromStringList(*warnings));
+
+    ArchiveControl guarded = control;
+    guarded.beforePublish = [&](QString *reason) {
+        if (!transactionsClear(source))
+            return fail(reason, QStringLiteral("书库事务状态已变化，未发布备份。"));
+        QVector<ArchiveInput> current;
+        QStringList ignored;
+        if (!inspectAuxiliary(source, index, &ignored, &current, reason))
+            return false;
+        for (const BookInfo &book : snapshot.books) {
+            if (control.isCancelled())
+                return fail(reason, QStringLiteral("已取消书库备份。"));
+            QJsonObject description;
+            if (!collectBook(snapshot, book, book.directory, mode, true, &current, &description, &ignored, reason))
+                return false;
+        }
+        if (current.size() + 1 != inputs.size())
+            return fail(reason, QStringLiteral("备份期间正式文件集合已变化。"));
+        QHash<QString, QString> byName;
+        for (const ArchiveInput &entry : std::as_const(current))
+            byName.insert(entry.member, entry.filePath);
+        for (qsizetype i = 1; i < inputs.size(); ++i) {
+            if (byName.value(inputs.at(i).member) != inputs.at(i).filePath)
+                return fail(reason, QStringLiteral("备份期间正式文件集合已变化。"));
+        }
+        return !control.beforePublish || control.beforePublish(reason);
+    };
+    return PackageArchive::write(target, manifest, inputs, guarded, error);
+}
+
+bool DataExchange::restoreLibrary(const QString &archive, const QString &destination, bool independent,
+                                   bool allowWarnings, QStringList *warnings,
+                                   const ArchiveControl &control, QString *error, const QJsonObject &expectedManifest)
+{
+    warnings->clear();
+    const QFileInfo target(destination);
+    const QString parent = target.absolutePath();
+    if (target.exists() || target.isSymLink() || !canonicalPath(parent)
+        || !PackageArchive::safeMember(target.fileName()))
+        return fail(error, QStringLiteral("还原目标必须是安全且尚不存在的新目录。"));
+    for (QDir dir(parent);;) {
+        if (dir.exists(IndexFile) && dir.exists(QStringLiteral("books")))
+            return fail(error, QStringLiteral("不能将书库恢复到另一书库的管理目录中。"));
+        if (!dir.cdUp())
+            break;
+    }
+    QTemporaryDir staged(QDir(parent).filePath(QStringLiteral(".pano-restore-XXXXXX")));
+    if (!staged.isValid())
+        return fail(error, QStringLiteral("无法创建还原暂存目录。"));
+    QJsonObject manifest;
+    const QDir newRoot(staged.path());
+    if (!PackageArchive::unpack(archive, staged.path(), &manifest, control, error))
+        return false;
+    if (manifest.value(QStringLiteral("format")) != QLatin1String("pano-library-backup"))
+        return fail(error, QStringLiteral("归档不是书库备份。"));
+    if (!expectedManifest.isEmpty() && manifest != expectedManifest)
+        return fail(error, QStringLiteral("备份在预览确认后发生变化，请重新选择。"));
+    for (const auto &warning : manifest.value(QStringLiteral("warnings")).toArray()) {
+        if (warning.isString())
+            warnings->append(warning.toString());
+    }
+    if (!stageLibraryContents(newRoot, manifest, warnings, control, error))
+        return false;
+    warnings->removeDuplicates();
+    if (!allowWarnings && !warnings->isEmpty())
+        return fail(error, QStringLiteral("书库备份含诊断警告，请确认后恢复。"));
+    if (!newRoot.mkpath(QStringLiteral("books")) || !newRoot.mkpath(QStringLiteral("state")))
+        return fail(error, QStringLiteral("无法完成恢复目录结构。"));
+    if (independent) {
+        const QString index = newRoot.filePath(IndexFile);
+        QJsonObject raw;
+        if (!readBoundedJson(index, &raw, error))
+            return false;
+        raw.insert(QStringLiteral("id"), newStableId());
+        if (!writeJsonObjectAtomic(index, raw, error))
+            return false;
+    }
+    QFileInfo latest(destination);
+    if (control.isCancelled() || latest.exists() || latest.isSymLink()
+        || !canonicalPath(parent) || !QDir().rename(staged.path(), latest.absoluteFilePath()))
+        return fail(error, QStringLiteral("恢复取消或无法发布，目标必须仍不存在。"));
+    staged.setAutoRemove(false);
+    return true;
+}
+
 } // namespace pano
