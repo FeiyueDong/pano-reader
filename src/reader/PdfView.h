@@ -72,7 +72,8 @@ public:
     explicit PdfView(QWidget *parent = nullptr);
     ~PdfView() override;
 
-    bool openFile(const QString &filePath, QString *errorMessage = nullptr);
+    bool openFile(const QString &filePath, QString *errorMessage = nullptr,
+                  const QString &expectedSha256 = QString());
     void closeDocument();
     bool hasDocument() const;
     PdfDocument *document() const { return const_cast<PdfDocument *>(&m_document); }

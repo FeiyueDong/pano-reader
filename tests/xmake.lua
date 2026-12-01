@@ -62,7 +62,7 @@ end
 target("pano-report-probe")
     add_rules("qt.console")
     add_files(path.join(tests, "report_probe.cpp"))
-    add_frameworks("QtCore", "QtGui")
+    add_frameworks("QtCore", "QtGui", "QtWidgets", "QtXml")
     add_deps("pano-note")
     add_includedirs(project_src)
     add_includedirs(path.join(os.projectdir(), "third_party", "miniz"))

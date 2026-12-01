@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFile>
 #include <QObject>
 #include <QPdfDocument>
 #include <QSizeF>
@@ -16,7 +17,8 @@ class PdfDocument : public QObject
 public:
     explicit PdfDocument(QObject *parent = nullptr);
 
-    bool load(const QString &filePath, QString *errorMessage = nullptr);
+    bool load(const QString &filePath, QString *errorMessage = nullptr,
+              const QString &expectedSha256 = QString());
     void close();
 
     bool isLoaded() const;
@@ -36,6 +38,7 @@ signals:
     void documentChanged();
 
 private:
+    QFile m_source;
     QPdfDocument m_pdf;
     QString m_filePath;
     QString m_sha256;

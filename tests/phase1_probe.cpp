@@ -11,9 +11,9 @@
 #include "annotation/AnnotationCommands.h"
 #include "app/MainWindow.h"
 #include "document/DocumentSession.h"
-#include "reader/PdfView.h"
 #include "library/LibraryManager.h"
 #include "reader/PdfView.h"
+#include "settings/SettingsManager.h"
 
 namespace {
 
@@ -198,6 +198,27 @@ int main(int argc, char **argv)
     check(state.valid && state.pageIndex == 1, "reading page persisted");
     check(state.valid && std::abs(state.zoom - 1.5) < 0.001, "reading zoom persisted");
     check(state.valid && state.rotation == 90, "reading rotation persisted");
+
+    QStringList secondBook;
+    check(verify.importBooks({samplePdf()}, pano::ImportMode::Copy, true, &secondBook, nullptr, &error)
+              && secondBook.size() == 1, "prepare second reading tab");
+    verify.closeLibrary();
+    {
+        pano::MainWindow tabs;
+        check(tabs.openLibraryPath(libraryPath) && tabs.openBook(bookId)
+                  && tabs.openBook(secondBook.value(0)) && tabs.openBook(bookId),
+              "open two tabs and activate the first");
+        check(tabs.close(), "close the workspace normally");
+    }
+    {
+        pano::MainWindow reopened;
+        check(reopened.openLibraryPath(libraryPath), "open the library after closing normally");
+        reopened.restoreLastSession();
+        const auto *settings = reopened.findChild<pano::SettingsManager *>();
+        check(reopened.findChildren<pano::DocumentSession *>().size() == 2
+                  && settings && settings->settings().lastBookId == bookId,
+              "restore both reading tabs and the active tab");
+    }
 
     std::printf("phase1 probe %s (%d failures)\n", failures == 0 ? "passed" : "failed", failures);
     return failures == 0 ? 0 : 1;

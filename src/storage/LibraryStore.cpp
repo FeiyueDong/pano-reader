@@ -51,9 +51,15 @@ bool LibraryStore::create(const QString &rootPath, LibraryData *data, QString *e
     close();
     if (!data)
         return false;
-    const QString absoluteRoot = QFileInfo(rootPath).absoluteFilePath();
-    if (!ensureDirectory(absoluteRoot, errorMessage))
+    const QString requestedRoot = QFileInfo(rootPath).absoluteFilePath();
+    if (!ensureDirectory(requestedRoot, errorMessage))
         return false;
+    const QString absoluteRoot = QFileInfo(requestedRoot).canonicalFilePath();
+    if (absoluteRoot.isEmpty()) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("无法解析书库目录：%1").arg(rootPath);
+        return false;
+    }
 
     if (!acquireLock(absoluteRoot, errorMessage))
         return false;

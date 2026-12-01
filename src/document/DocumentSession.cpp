@@ -130,6 +130,11 @@ PdfView *DocumentSession::view() const
     return m_workspace ? m_workspace->view() : nullptr;
 }
 
+QString DocumentSession::libraryDirectory() const
+{
+    return m_manager ? m_manager->rootPath() : QString();
+}
+
 QString DocumentSession::bookDirectory() const
 {
     return m_manager && m_manager->store() ? m_manager->store()->absoluteBookDirectory(m_book.directory)
@@ -148,7 +153,7 @@ bool DocumentSession::load(QString *errorMessage)
             *errorMessage = QStringLiteral("书库尚未打开。");
         return false;
     }
-    m_book = m_manager->bookInfo(m_book.id);
+    m_book = m_manager->bookInfo(m_book.id, false);
     if (m_book.id.isEmpty()) {
         if (errorMessage)
             *errorMessage = QStringLiteral("书籍记录不存在。");
@@ -162,25 +167,16 @@ bool DocumentSession::load(QString *errorMessage)
         return false;
     }
     const bool timing = qEnvironmentVariableIsSet("PANO_OPEN_TIMING");
-    QElapsedTimer sourceTimer;
-    if (timing)
-        sourceTimer.start();
-    if (!m_manager->verifySource(m_book.id, errorMessage))
-        return false;
-    if (timing)
-        qInfo().noquote() << QStringLiteral("[PANO_TIMING] source verified sha256 ms=%1")
-                                 .arg(sourceTimer.elapsed());
-
     QElapsedTimer timer;
     if (timing)
         timer.start();
     m_loading = true;
-    if (!view()->openFile(m_book.pdfPath, errorMessage)) {
+    if (!view()->openFile(m_book.pdfPath, errorMessage, m_book.sha256)) {
         m_loading = false;
         return false;
     }
     if (timing)
-        qInfo().noquote() << QStringLiteral("[PANO_TIMING] pdf opened ms=%1 pages=%2")
+        qInfo().noquote() << QStringLiteral("[PANO_TIMING] pdf verified and opened ms=%1 pages=%2")
                                  .arg(timer.elapsed()).arg(view()->pageCount());
 
     QJsonArray annotations;

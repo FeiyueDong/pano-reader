@@ -1,6 +1,5 @@
 #include "library/LibraryManager.h"
 
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -10,7 +9,9 @@
 #include <QJsonObject>
 #include <QPdfDocument>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSet>
+#include <QUuid>
 #include <QDebug>
 
 #include <algorithm>
@@ -47,6 +48,33 @@ bool validShelfName(const QString &name)
     return !trimmed.isEmpty() && trimmed.size() <= 80 && !trimmed.contains(QLatin1Char('/'));
 }
 
+// A quarantine or book directory must stay under its expected parent, even
+// when an intermediate path is a link or the final directory is absent.
+bool validDirectoryPath(const QString &path)
+{
+    const QFileInfo info(path);
+    const QString parent = info.absolutePath();
+    const QString canonicalParent = QFileInfo(parent).canonicalFilePath();
+#ifdef Q_OS_WIN
+    constexpr auto pathCase = Qt::CaseInsensitive;
+#else
+    constexpr auto pathCase = Qt::CaseSensitive;
+#endif
+    return !info.isSymLink() && canonicalParent.compare(parent, pathCase) == 0
+           && (!info.exists() || (info.isDir()
+                                  && info.canonicalFilePath().compare(info.absoluteFilePath(), pathCase) == 0));
+}
+
+QString managedBookPath(const QString &root, const QString &relative)
+{
+    const QString normalized = QDir::cleanPath(relative);
+    if (!isSafeLibraryRelativePath(relative) || normalized != relative
+        || !normalized.startsWith(QStringLiteral("books/")))
+        return {};
+    const QString path = QDir(root).filePath(normalized);
+    return validDirectoryPath(path) ? path : QString();
+}
+
 } // namespace
 
 LibraryManager::LibraryManager(QObject *parent)
@@ -63,6 +91,7 @@ bool LibraryManager::createLibrary(const QString &rootPath, QString *errorMessag
     if (!m_store->create(rootPath, &data, errorMessage))
         return false;
     m_data = data;
+    m_recoveryDiagnostics.clear();
     emit libraryChanged();
     emit libraryOpened();
     return true;
@@ -74,6 +103,7 @@ bool LibraryManager::openLibrary(const QString &rootPath, QString *errorMessage)
     if (!m_store->open(rootPath, &data, errorMessage))
         return false;
     m_data = data;
+    m_recoveryDiagnostics.clear();
     recoverPendingDeletes();
     emit libraryChanged();
     emit libraryOpened();
@@ -84,6 +114,7 @@ void LibraryManager::closeLibrary()
 {
     m_store->close();
     m_data = LibraryData();
+    m_recoveryDiagnostics.clear();
     emit libraryChanged();
     emit libraryClosed();
 }
@@ -105,74 +136,77 @@ QString LibraryManager::libraryId() const
 
 QStringList LibraryManager::diagnostics() const
 {
-    return m_store->diagnostics();
+    return m_store->diagnostics() + m_recoveryDiagnostics;
 }
 
-QVector<BookInfo> LibraryManager::books(bool includeDeleted) const
+QVector<BookInfo> LibraryManager::books(bool includeDeleted, bool includeReadingCounts) const
 {
     QVector<BookInfo> result;
     result.reserve(m_data.books.size());
     for (const BookRecord &record : m_data.books) {
-        if (!includeDeleted && !record.deletedAt.isEmpty())
-            continue;
-        BookInfo info;
-        info.id = record.id;
-        info.directory = record.directory;
-        info.favorite = record.favorite;
-        info.deleted = !record.deletedAt.isEmpty();
-        info.deletedAt = record.deletedAt;
-
-        BookDocument document;
-        QString error;
-        const QString bookDirectory = m_store->absoluteBookDirectory(record.directory);
-        if (!m_store->readDocument(record.directory, &document, &error)) {
-            info.title = record.directory.section(QLatin1Char('/'), -1);
-            info.sourceError = error;
-            result.append(info);
-            continue;
-        }
-        info.title = document.title;
-        info.author = document.author;
-        info.importedAt = document.importedAt;
-        info.mode = document.mode;
-        info.sourcePath = document.sourcePath;
-        info.sha256 = document.sha256;
-        info.sizeBytes = document.sizeBytes;
-        const QString cover = QDir(bookDirectory).filePath(QStringLiteral("cover.png"));
-        if (QFileInfo::exists(cover))
-            info.coverPath = cover;
-
-        QString sourceError;
-        const QString source = absoluteSourcePath(record, document, &sourceError);
-        info.sourceAvailable = !source.isEmpty() && QFileInfo(source).isFile();
-        info.pdfPath = info.sourceAvailable ? source : QString();
-        if (!info.sourceAvailable)
-            info.sourceError = sourceError.isEmpty() ? QStringLiteral("源 PDF 不存在或不可读。") : sourceError;
-
-        QJsonArray annotations;
-        QJsonArray notes;
-        QJsonArray noteTree;
-        QString readingError;
-        if (m_store->readReadingData(record.directory, record.id, &annotations, &notes, &noteTree,
-                                      &readingError)) {
-            info.annotationCount = annotations.size();
-            info.noteCount = notes.size();
-        } else {
-            info.readingDataError = readingError.isEmpty()
-                ? QStringLiteral("标注与笔记数据无法读取。") : readingError;
-        }
-        result.append(info);
+        if (includeDeleted || record.deletedAt.isEmpty())
+            result.append(readBookInfo(record, includeReadingCounts));
     }
     return result;
 }
 
-BookInfo LibraryManager::bookInfo(const QString &bookId) const
+BookInfo LibraryManager::bookInfo(const QString &bookId, bool includeReadingCounts) const
 {
-    for (const BookInfo &info : books(true)) {
-        if (info.id == bookId)
-            return info;
+    const BookRecord *record = m_data.book(bookId);
+    return record ? readBookInfo(*record, includeReadingCounts) : BookInfo();
+}
+
+BookInfo LibraryManager::readBookInfo(const BookRecord &record, bool includeReadingCounts) const
+{
+    BookInfo info;
+    info.id = record.id;
+    info.directory = record.directory;
+    info.favorite = record.favorite;
+    info.deleted = !record.deletedAt.isEmpty();
+    info.deletedAt = record.deletedAt;
+
+    BookDocument document;
+    QString error;
+    const QString bookDirectory = m_store->absoluteBookDirectory(record.directory);
+    if (!m_store->readDocument(record.directory, &document, &error)) {
+        info.title = record.directory.section(QLatin1Char('/'), -1);
+        info.sourceError = error;
+        return info;
     }
-    return BookInfo();
+    info.title = document.title;
+    info.author = document.author;
+    info.importedAt = document.importedAt;
+    info.mode = document.mode;
+    info.sourcePath = document.sourcePath;
+    info.sha256 = document.sha256;
+    info.sizeBytes = document.sizeBytes;
+    const QString cover = QDir(bookDirectory).filePath(QStringLiteral("cover.png"));
+    if (QFileInfo::exists(cover))
+        info.coverPath = cover;
+
+    QString sourceError;
+    const QString source = absoluteSourcePath(record, document, &sourceError);
+    info.sourceAvailable = !source.isEmpty() && QFileInfo(source).isFile();
+    info.pdfPath = info.sourceAvailable ? source : QString();
+    if (!info.sourceAvailable)
+        info.sourceError = sourceError.isEmpty() ? QStringLiteral("源 PDF 不存在或不可读。") : sourceError;
+
+    if (!includeReadingCounts)
+        return info;
+
+    QJsonArray annotations;
+    QJsonArray notes;
+    QJsonArray noteTree;
+    QString readingError;
+    if (m_store->readReadingData(record.directory, record.id, &annotations, &notes, &noteTree,
+                                  &readingError)) {
+        info.annotationCount = annotations.size();
+        info.noteCount = notes.size();
+    } else {
+        info.readingDataError = readingError.isEmpty()
+            ? QStringLiteral("标注与笔记数据无法读取。") : readingError;
+    }
+    return info;
 }
 
 bool LibraryManager::hasBook(const QString &bookId) const
@@ -217,6 +251,20 @@ bool LibraryManager::importBooks(const QStringList &paths, ImportMode mode, bool
     if (duplicates)
         duplicates->clear();
 
+    const QString booksRoot = QDir(rootPath()).filePath(QStringLiteral("books"));
+    const QFileInfo booksInfo(booksRoot);
+    if (!booksInfo.isDir() || booksInfo.isSymLink()
+        || !isPathInside(booksRoot, rootPath())) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("书库的 books 目录不可用。");
+        return false;
+    }
+
+    bool importedAny = false;
+    const auto notify = qScopeGuard([&] {
+        if (importedAny)
+            emit libraryChanged();
+    });
     QSet<QString> batchHashes;
     for (const QString &path : paths) {
         const QFileInfo fileInfo(path);
@@ -260,8 +308,11 @@ bool LibraryManager::importBooks(const QStringList &paths, ImportMode mode, bool
         const QString id = newStableId();
         const QString directory = targetDirectory(title);
         const QString absoluteDirectory = QDir(rootPath()).filePath(directory);
-        if (!ensureDirectory(absoluteDirectory, errorMessage))
+        if (!QDir(rootPath()).mkdir(directory)) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("无法创建新书目录：%1").arg(absoluteDirectory);
             return false;
+        }
 
         BookDocument document;
         document.id = id;
@@ -294,29 +345,31 @@ bool LibraryManager::importBooks(const QStringList &paths, ImportMode mode, bool
                 success = false;
         }
 
-        if (!success) {
-            QDir(absoluteDirectory).removeRecursively();
-            return false;
-        }
-
         BookRecord record;
         record.id = id;
         record.directory = directory;
-        m_data.books.append(record);
+        LibraryData candidate = m_data;
+        candidate.books.append(record);
+        if (!success || !commitLibrary(candidate, errorMessage)) {
+            if (!QFileInfo(absoluteDirectory).isSymLink()
+                && !QDir(absoluteDirectory).removeRecursively() && errorMessage) {
+                *errorMessage += QStringLiteral("。未能清理新书目录：%1").arg(absoluteDirectory);
+            }
+            return false;
+        }
         if (importedIds)
             importedIds->append(id);
-        if (!persistLibrary(errorMessage))
-            return false;
+        importedAny = true;
         emit bookChanged(id);
     }
 
-    emit libraryChanged();
     return true;
 }
 
 bool LibraryManager::setFavorite(const QString &bookId, bool favorite, QString *errorMessage)
 {
-    BookRecord *record = m_data.book(bookId);
+    LibraryData candidate = m_data;
+    BookRecord *record = candidate.book(bookId);
     if (!record) {
         if (errorMessage)
             *errorMessage = QStringLiteral("书籍不存在。");
@@ -325,7 +378,7 @@ bool LibraryManager::setFavorite(const QString &bookId, bool favorite, QString *
     if (record->favorite == favorite)
         return true;
     record->favorite = favorite;
-    if (!persistLibrary(errorMessage))
+    if (!commitLibrary(candidate, errorMessage))
         return false;
     emit bookChanged(bookId);
     emit libraryChanged();
@@ -334,7 +387,8 @@ bool LibraryManager::setFavorite(const QString &bookId, bool favorite, QString *
 
 bool LibraryManager::moveToTrash(const QString &bookId, QString *errorMessage)
 {
-    BookRecord *record = m_data.book(bookId);
+    LibraryData candidate = m_data;
+    BookRecord *record = candidate.book(bookId);
     if (!record) {
         if (errorMessage)
             *errorMessage = QStringLiteral("书籍不存在。");
@@ -343,7 +397,7 @@ bool LibraryManager::moveToTrash(const QString &bookId, QString *errorMessage)
     if (!record->deletedAt.isEmpty())
         return true;
     record->deletedAt = utcNowIso();
-    if (!persistLibrary(errorMessage))
+    if (!commitLibrary(candidate, errorMessage))
         return false;
     emit bookChanged(bookId);
     emit libraryChanged();
@@ -352,14 +406,15 @@ bool LibraryManager::moveToTrash(const QString &bookId, QString *errorMessage)
 
 bool LibraryManager::restoreBook(const QString &bookId, QString *errorMessage)
 {
-    BookRecord *record = m_data.book(bookId);
+    LibraryData candidate = m_data;
+    BookRecord *record = candidate.book(bookId);
     if (!record) {
         if (errorMessage)
             *errorMessage = QStringLiteral("书籍不存在。");
         return false;
     }
     record->deletedAt.clear();
-    if (!persistLibrary(errorMessage))
+    if (!commitLibrary(candidate, errorMessage))
         return false;
     emit bookChanged(bookId);
     emit libraryChanged();
@@ -381,27 +436,39 @@ bool LibraryManager::deletePermanently(const QString &bookId, QString *errorMess
         return false;
     }
 
-    const QString directory = m_store->absoluteBookDirectory(record.directory);
-    const bool hasDirectory = !directory.isEmpty() && QFileInfo(directory).isDir();
-    if (hasDirectory && !m_store->isManagedBookDirectory(directory)) {
+    const QString directory = managedBookPath(rootPath(), record.directory);
+    if (directory.isEmpty()) {
         if (errorMessage)
             *errorMessage = QStringLiteral("拒绝删除书库受控目录之外的路径。");
         return false;
     }
-
-    const LibraryData before = m_data;
-    QString quarantinePath;
-    QString operationId;
-    QString markerPath;
+    const bool hasDirectory = QFileInfo(directory).isDir();
     if (hasDirectory) {
-        const QString pendingRoot = QDir(m_store->rootPath()).filePath(QStringLiteral(".pending-delete"));
-        if (!ensureDirectory(pendingRoot, errorMessage)) {
+        BookDocument document;
+        if (!m_store->readDocument(record.directory, &document, errorMessage))
+            return false;
+        if (document.id != bookId) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("书籍目录的文档 ID 与当前索引不一致，已拒绝删除。");
             return false;
         }
-        operationId = newStableId();
+    }
+    QString quarantinePath;
+    QString markerPath;
+    QJsonObject marker;
+    if (hasDirectory) {
+        const QString pendingRoot = QDir(rootPath()).filePath(QStringLiteral(".pending-delete"));
+        if (!validDirectoryPath(pendingRoot)) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("书库的永久删除隔离目录不可用。");
+            return false;
+        }
+        if (!ensureDirectory(pendingRoot, errorMessage))
+            return false;
+
+        const QString operationId = newStableId();
         quarantinePath = QDir(pendingRoot).filePath(operationId);
         markerPath = QDir(pendingRoot).filePath(operationId + QStringLiteral(".operation.json"));
-        QJsonObject marker;
         marker.insert(QStringLiteral("format"), QStringLiteral("pano-delete-operation"));
         marker.insert(QStringLiteral("schema_version"), 1);
         marker.insert(QStringLiteral("operation_id"), operationId);
@@ -410,9 +477,8 @@ bool LibraryManager::deletePermanently(const QString &bookId, QString *errorMess
         marker.insert(QStringLiteral("quarantine"), quarantinePath);
         marker.insert(QStringLiteral("stage"), QStringLiteral("prepared"));
         marker.insert(QStringLiteral("created_at"), utcNowIso());
-        if (!writeJsonObjectAtomic(markerPath, marker, errorMessage)) {
+        if (!writeJsonObjectAtomic(markerPath, marker, errorMessage))
             return false;
-        }
         if (!QDir().rename(directory, quarantinePath)) {
             QFile::remove(markerPath);
             if (errorMessage) {
@@ -423,54 +489,54 @@ bool LibraryManager::deletePermanently(const QString &bookId, QString *errorMess
         }
     }
 
-    m_data.books.removeAt(index);
-    for (ShelfRecord &shelf : m_data.shelves)
+    LibraryData candidate = m_data;
+    candidate.books.removeAt(index);
+    for (ShelfRecord &shelf : candidate.shelves)
         shelf.bookIds.removeAll(bookId);
-    m_data.reading.remove(bookId);
-    m_data.history.remove(bookId);
+    candidate.reading.remove(bookId);
+    candidate.history.remove(bookId);
 
     QString writeError;
-    const bool persisted = persistLibrary(&writeError) && persistShelves(&writeError)
-                           && m_store->saveReadingState(m_data, &writeError)
-                           && m_store->saveHistory(m_data, &writeError);
-    if (!persisted) {
-        m_data = before;
+    const bool indexWritten = m_store->saveLibrary(candidate, &writeError);
+    const bool shelvesWritten = indexWritten && m_store->saveShelves(candidate, &writeError);
+    const bool readingWritten = shelvesWritten && m_store->saveReadingState(candidate, &writeError);
+    if (!readingWritten || !m_store->saveHistory(candidate, &writeError)) {
+        QStringList recoveryErrors;
+        auto rollback = [&](bool written, auto save) {
+            QString error;
+            if (written && !(m_store->*save)(m_data, &error))
+                recoveryErrors.append(error);
+        };
+        rollback(readingWritten, &LibraryStore::saveReadingState);
+        rollback(shelvesWritten, &LibraryStore::saveShelves);
+        rollback(indexWritten, &LibraryStore::saveLibrary);
+
         QString recoveryError;
-        if (!quarantinePath.isEmpty() && QFileInfo(quarantinePath).isDir()
-            && !QFileInfo(directory).exists()) {
-            if (!QDir().rename(quarantinePath, directory))
-                recoveryError = QStringLiteral("无法恢复隔离目录：%1").arg(directory);
+        if (!quarantinePath.isEmpty()) {
+            if (!restoreQuarantinedBook(quarantinePath, directory, &recoveryError))
+                recoveryErrors.append(recoveryError);
+            if (recoveryErrors.isEmpty())
+                QFile::remove(markerPath);
         }
-        QString ignore;
-        persistLibrary(&ignore);
-        persistShelves(&ignore);
-        m_store->saveReadingState(m_data, &ignore);
-        m_store->saveHistory(m_data, &ignore);
         if (errorMessage) {
-            *errorMessage = QStringLiteral("永久删除失败，已取消本次操作：%1").arg(writeError);
-            if (!recoveryError.isEmpty())
-                *errorMessage += QStringLiteral("；%1").arg(recoveryError);
+            *errorMessage = QStringLiteral("永久删除失败：%1").arg(writeError);
+            if (!recoveryErrors.isEmpty())
+                *errorMessage += QStringLiteral("；部分恢复失败：%1").arg(recoveryErrors.join(QStringLiteral("；")));
         }
         return false;
     }
 
+    m_data = std::move(candidate);
     if (!markerPath.isEmpty()) {
-        QJsonObject marker;
-        marker.insert(QStringLiteral("format"), QStringLiteral("pano-delete-operation"));
-        marker.insert(QStringLiteral("schema_version"), 1);
-        marker.insert(QStringLiteral("operation_id"), operationId);
-        marker.insert(QStringLiteral("book_id"), bookId);
-        marker.insert(QStringLiteral("directory"), record.directory);
-        marker.insert(QStringLiteral("quarantine"), quarantinePath);
         marker.insert(QStringLiteral("stage"), QStringLiteral("committed"));
-        marker.insert(QStringLiteral("created_at"), utcNowIso());
         QString markerError;
-        writeJsonObjectAtomic(markerPath, marker, &markerError);
-        if (QFileInfo(quarantinePath).isDir() && !QDir(quarantinePath).removeRecursively()) {
-            emit errorOccurred(QStringLiteral("删除已完成，但隔离目录清理失败，可稍后重试：%1")
-                                   .arg(quarantinePath));
-        } else {
-            QFile::remove(markerPath);
+        if (!writeJsonObjectAtomic(markerPath, marker, &markerError)) {
+            reportRecoveryIssue(QStringLiteral("删除已提交，但提交标记写入失败，隔离内容已保留：%1")
+                                    .arg(markerError));
+        } else if (!validDirectoryPath(quarantinePath) || !QDir(quarantinePath).removeRecursively()) {
+            reportRecoveryIssue(QStringLiteral("删除已提交，但隔离目录清理失败：%1").arg(quarantinePath));
+        } else if (!QFile::remove(markerPath)) {
+            reportRecoveryIssue(QStringLiteral("无法清理永久删除标记：%1").arg(markerPath));
         }
     }
 
@@ -482,14 +548,14 @@ bool LibraryManager::restoreQuarantinedBook(const QString &quarantinePath,
                                             const QString &originalPath,
                                             QString *errorMessage)
 {
-    if (!QFileInfo(quarantinePath).isDir()) {
+    if (!validDirectoryPath(quarantinePath) || !QFileInfo(quarantinePath).isDir()) {
         if (errorMessage)
-            *errorMessage = QStringLiteral("隔离目录不存在：%1").arg(quarantinePath);
+            *errorMessage = QStringLiteral("隔离目录不可用：%1").arg(quarantinePath);
         return false;
     }
-    if (QFileInfo::exists(originalPath)) {
+    if (!validDirectoryPath(originalPath) || QFileInfo::exists(originalPath)) {
         if (errorMessage)
-            *errorMessage = QStringLiteral("原书籍目录已存在，无法恢复：%1").arg(originalPath);
+            *errorMessage = QStringLiteral("原书籍目录不可用于恢复：%1").arg(originalPath);
         return false;
     }
     if (!QDir().rename(quarantinePath, originalPath)) {
@@ -500,43 +566,83 @@ bool LibraryManager::restoreQuarantinedBook(const QString &quarantinePath,
     return true;
 }
 
+void LibraryManager::reportRecoveryIssue(const QString &message)
+{
+    m_recoveryDiagnostics.append(message);
+    emit errorOccurred(message);
+}
+
 void LibraryManager::recoverPendingDeletes()
 {
-    const QString pendingRoot = QDir(m_store->rootPath()).filePath(QStringLiteral(".pending-delete"));
-    QDir root(pendingRoot);
-    if (!root.exists())
+    const QString pendingRoot = QDir(rootPath()).filePath(QStringLiteral(".pending-delete"));
+    if (!validDirectoryPath(pendingRoot)) {
+        reportRecoveryIssue(QStringLiteral("永久删除隔离目录不可用，已跳过恢复：%1").arg(pendingRoot));
         return;
-    const QFileInfoList markers = root.entryInfoList({QStringLiteral("*.operation.json")},
+    }
+
+    const QDir root(pendingRoot);
+    const QString suffix = QStringLiteral(".operation.json");
+    const QFileInfoList markers = root.entryInfoList({QStringLiteral("*") + suffix},
                                                      QDir::Files, QDir::Name);
     for (const QFileInfo &markerFile : markers) {
+        const QString markerPath = markerFile.absoluteFilePath();
         QJsonObject marker;
         QString error;
-        if (!readJsonObject(markerFile.absoluteFilePath(), &marker, &error))
+        if (markerFile.isSymLink() || !readJsonObject(markerPath, &marker, &error)) {
+            reportRecoveryIssue(QStringLiteral("无法读取永久删除标记：%1").arg(markerPath));
             continue;
+        }
+        const QString operationId = marker.value(QStringLiteral("operation_id")).toString();
         const QString stage = marker.value(QStringLiteral("stage")).toString();
         const QString bookId = marker.value(QStringLiteral("book_id")).toString();
         const QString relative = marker.value(QStringLiteral("directory")).toString();
-        const QString quarantine = marker.value(QStringLiteral("quarantine")).toString();
-        const QString original = m_store->absoluteBookDirectory(relative);
+        const QUuid uuid(operationId);
+        const QString original = managedBookPath(rootPath(), relative);
+        if (marker.value(QStringLiteral("format")).toString() != QStringLiteral("pano-delete-operation")
+            || marker.value(QStringLiteral("schema_version")).toInt(-1) != 1
+            || uuid.isNull() || uuid.toString(QUuid::WithoutBraces) != operationId
+            || markerFile.fileName() != operationId + suffix
+            || bookId.isEmpty() || original.isEmpty()
+            || (stage != QStringLiteral("committed") && stage != QStringLiteral("prepared"))) {
+            reportRecoveryIssue(QStringLiteral("永久删除标记无效，已保留供检查：%1").arg(markerPath));
+            continue;
+        }
+
+        // Derive the quarantine from the current library and operation ID.
+        // The path stored by older versions may refer to a different library location.
+        const QString quarantine = root.filePath(operationId);
+        if (!validDirectoryPath(quarantine)) {
+            reportRecoveryIssue(QStringLiteral("永久删除隔离目录不可用，已保留标记：%1").arg(markerPath));
+            continue;
+        }
+        const BookRecord *record = m_data.book(bookId);
         if (stage == QStringLiteral("committed")) {
-            if (!quarantine.isEmpty())
-                QDir(quarantine).removeRecursively();
-            QFile::remove(markerFile.absoluteFilePath());
-            continue;
-        }
-        if (stage != QStringLiteral("prepared") || original.isEmpty())
-            continue;
-        if (m_data.book(bookId) && !QFileInfo::exists(original)) {
-            if (!restoreQuarantinedBook(quarantine, original, &error)) {
-                emit errorOccurred(QStringLiteral("恢复未完成的永久删除失败：%1").arg(error));
-            } else {
-                QFile::remove(markerFile.absoluteFilePath());
+            if (record) {
+                reportRecoveryIssue(QStringLiteral("永久删除标记与当前索引冲突，已保留：%1").arg(markerPath));
+                continue;
             }
-        } else if (!m_data.book(bookId)) {
-            emit errorOccurred(
-                QStringLiteral("发现已移入隔离区但索引已移除的书籍记录，已保留数据等待人工检查：%1")
-                    .arg(quarantine));
+            if (QFileInfo::exists(quarantine) && !QDir(quarantine).removeRecursively()) {
+                reportRecoveryIssue(QStringLiteral("无法清理永久删除隔离目录：%1").arg(quarantine));
+                continue;
+            }
+        } else if (!record || record->directory != relative || record->deletedAt.isEmpty()) {
+            reportRecoveryIssue(QStringLiteral("未提交的永久删除与当前索引不一致，已保留：%1").arg(markerPath));
+            continue;
+        } else {
+            BookDocument document;
+            const QString relativeQuarantine = QStringLiteral(".pending-delete/") + operationId;
+            if (!m_store->readDocument(relativeQuarantine, &document, &error)
+                || document.id != bookId) {
+                reportRecoveryIssue(QStringLiteral("隔离书籍的文档信息缺失或 ID 不匹配：%1").arg(quarantine));
+                continue;
+            }
+            if (!restoreQuarantinedBook(quarantine, original, &error)) {
+                reportRecoveryIssue(error);
+                continue;
+            }
         }
+        if (!QFile::remove(markerPath))
+            reportRecoveryIssue(QStringLiteral("无法清理永久删除标记：%1").arg(markerPath));
     }
 }
 
@@ -582,7 +688,7 @@ bool LibraryManager::setSourcePath(const QString &bookId, const QString &absolut
 
 bool LibraryManager::verifySource(const QString &bookId, QString *errorMessage)
 {
-    const BookInfo info = bookInfo(bookId);
+    const BookInfo info = bookInfo(bookId, false);
     if (!info.sourceAvailable) {
         if (errorMessage)
             *errorMessage = info.sourceError.isEmpty() ? QStringLiteral("源文件不可用。") : info.sourceError;
@@ -616,8 +722,9 @@ bool LibraryManager::createShelf(const QString &name, const QString &parentId,
     shelf.id = newStableId();
     shelf.name = name.trimmed();
     shelf.parentId = parentId;
-    m_data.shelves.append(shelf);
-    if (!persistShelves(errorMessage))
+    LibraryData candidate = m_data;
+    candidate.shelves.append(shelf);
+    if (!commitShelves(candidate, errorMessage))
         return false;
     if (shelfId)
         *shelfId = shelf.id;
@@ -627,7 +734,8 @@ bool LibraryManager::createShelf(const QString &name, const QString &parentId,
 
 bool LibraryManager::renameShelf(const QString &shelfId, const QString &name, QString *errorMessage)
 {
-    ShelfRecord *shelf = m_data.shelf(shelfId);
+    LibraryData candidate = m_data;
+    ShelfRecord *shelf = candidate.shelf(shelfId);
     if (!shelf) {
         if (errorMessage)
             *errorMessage = QStringLiteral("书架不存在。");
@@ -639,7 +747,7 @@ bool LibraryManager::renameShelf(const QString &shelfId, const QString &name, QS
         return false;
     }
     shelf->name = name.trimmed();
-    if (!persistShelves(errorMessage))
+    if (!commitShelves(candidate, errorMessage))
         return false;
     emit libraryChanged();
     return true;
@@ -648,7 +756,8 @@ bool LibraryManager::renameShelf(const QString &shelfId, const QString &name, QS
 bool LibraryManager::moveShelf(const QString &shelfId, const QString &newParentId,
                                 QString *errorMessage)
 {
-    ShelfRecord *shelf = m_data.shelf(shelfId);
+    LibraryData candidate = m_data;
+    ShelfRecord *shelf = candidate.shelf(shelfId);
     if (!shelf) {
         if (errorMessage)
             *errorMessage = QStringLiteral("书架不存在。");
@@ -668,12 +777,9 @@ bool LibraryManager::moveShelf(const QString &shelfId, const QString &newParentI
             return false;
         }
     }
-    const QString oldParent = shelf->parentId;
     shelf->parentId = newParentId;
-    if (!persistShelves(errorMessage)) {
-        shelf->parentId = oldParent;
+    if (!commitShelves(candidate, errorMessage))
         return false;
-    }
     emit libraryChanged();
     return true;
 }
@@ -686,13 +792,14 @@ bool LibraryManager::deleteShelf(const QString &shelfId, QString *errorMessage)
             *errorMessage = QStringLiteral("书架不存在。");
         return false;
     }
-    const QString parent = m_data.shelves.at(index).parentId;
-    m_data.shelves.removeAt(index);
-    for (ShelfRecord &shelf : m_data.shelves) {
+    LibraryData candidate = m_data;
+    const QString parent = candidate.shelves.at(index).parentId;
+    candidate.shelves.removeAt(index);
+    for (ShelfRecord &shelf : candidate.shelves) {
         if (shelf.parentId == shelfId)
             shelf.parentId = parent;
     }
-    if (!persistShelves(errorMessage))
+    if (!commitShelves(candidate, errorMessage))
         return false;
     emit libraryChanged();
     return true;
@@ -701,7 +808,8 @@ bool LibraryManager::deleteShelf(const QString &shelfId, QString *errorMessage)
 bool LibraryManager::addBookToShelf(const QString &shelfId, const QString &bookId,
                                     QString *errorMessage)
 {
-    ShelfRecord *shelf = m_data.shelf(shelfId);
+    LibraryData candidate = m_data;
+    ShelfRecord *shelf = candidate.shelf(shelfId);
     if (!shelf) {
         if (errorMessage)
             *errorMessage = QStringLiteral("书架不存在。");
@@ -714,7 +822,7 @@ bool LibraryManager::addBookToShelf(const QString &shelfId, const QString &bookI
     }
     if (!shelf->bookIds.contains(bookId))
         shelf->bookIds.append(bookId);
-    if (!persistShelves(errorMessage))
+    if (!commitShelves(candidate, errorMessage))
         return false;
     emit libraryChanged();
     return true;
@@ -723,14 +831,15 @@ bool LibraryManager::addBookToShelf(const QString &shelfId, const QString &bookI
 bool LibraryManager::removeBookFromShelf(const QString &shelfId, const QString &bookId,
                                          QString *errorMessage)
 {
-    ShelfRecord *shelf = m_data.shelf(shelfId);
+    LibraryData candidate = m_data;
+    ShelfRecord *shelf = candidate.shelf(shelfId);
     if (!shelf) {
         if (errorMessage)
             *errorMessage = QStringLiteral("书架不存在。");
         return false;
     }
     shelf->bookIds.removeAll(bookId);
-    if (!persistShelves(errorMessage))
+    if (!commitShelves(candidate, errorMessage))
         return false;
     emit libraryChanged();
     return true;
@@ -744,8 +853,12 @@ bool LibraryManager::updateReadingState(const QString &bookId, const ReadingStat
     ReadingState updated = state;
     updated.valid = true;
     updated.updatedAt = utcNowIso();
-    m_data.reading.insert(bookId, updated);
-    return m_store->saveReadingState(m_data, errorMessage);
+    LibraryData candidate = m_data;
+    candidate.reading.insert(bookId, updated);
+    if (!m_store->saveReadingState(candidate, errorMessage))
+        return false;
+    m_data.reading = std::move(candidate.reading);
+    return true;
 }
 
 ReadingState LibraryManager::readingState(const QString &bookId) const
@@ -807,7 +920,6 @@ QString LibraryManager::targetDirectory(const QString &title) const
 bool LibraryManager::copySource(const QString &sourcePath, const QString &targetPath,
                                 QString *errorMessage) const
 {
-    QFile::remove(targetPath);
     if (!QFile::copy(sourcePath, targetPath)) {
         if (errorMessage)
             *errorMessage = QStringLiteral("复制 PDF 失败：%1 -> %2").arg(sourcePath, targetPath);
@@ -860,16 +972,20 @@ bool LibraryManager::shelfIsDescendant(const QString &shelfId, const QString &po
     return false;
 }
 
-bool LibraryManager::persistLibrary(QString *errorMessage)
+bool LibraryManager::commitLibrary(const LibraryData &candidate, QString *errorMessage)
 {
-    if (!m_store->saveLibrary(m_data, errorMessage))
+    if (!m_store->saveLibrary(candidate, errorMessage))
         return false;
+    m_data.books = candidate.books;
     return true;
 }
 
-bool LibraryManager::persistShelves(QString *errorMessage)
+bool LibraryManager::commitShelves(const LibraryData &candidate, QString *errorMessage)
 {
-    return m_store->saveShelves(m_data, errorMessage);
+    if (!m_store->saveShelves(candidate, errorMessage))
+        return false;
+    m_data.shelves = candidate.shelves;
+    return true;
 }
 
 } // namespace pano

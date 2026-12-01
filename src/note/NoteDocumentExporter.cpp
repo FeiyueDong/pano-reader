@@ -1,5 +1,7 @@
 #include "note/NoteDocumentExporter.h"
 
+#include "note/MarkdownRenderer.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -9,6 +11,7 @@
 #include <QSaveFile>
 #include <QUrl>
 #include <QSet>
+#include <QTemporaryDir>
 #include <QUuid>
 
 #include <algorithm>
@@ -23,14 +26,6 @@ namespace {
 constexpr qint64 kMaxAssetBytes = 32LL * 1024 * 1024;
 constexpr qint64 kMaxTotalAssetBytes = 512LL * 1024 * 1024;
 constexpr int kMaxAssetCount = 4000;
-
-QString normalizedRelative(const QString &value)
-{
-    QString path = value;
-    path.replace(QLatin1Char('\\'), QLatin1Char('/'));
-    const QString decoded = QUrl::fromPercentEncoding(path.toUtf8());
-    return QDir::cleanPath(decoded);
-}
 
 bool isSafeRelative(const QString &path)
 {
@@ -57,88 +52,12 @@ QString canonicalForExisting(const QString &path)
     return canonical.isEmpty() ? QDir::cleanPath(info.absoluteFilePath()) : canonical;
 }
 
-bool safeBookAsset(const QString &bookDirectory, const QString &reference, QString *absolute,
-                   QString *relative, QString *error)
+bool isExternalImage(const QString &source)
 {
-    const QString normalized = normalizedRelative(reference);
-    if (!isSafeRelative(normalized) || !normalized.startsWith(QStringLiteral("assets/"))) {
-        if (error)
-            *error = QStringLiteral("资源必须位于书籍 assets/ 内：%1").arg(reference);
-        return false;
-    }
-    const QString root = QDir(bookDirectory).filePath(QStringLiteral("assets"));
-    const QString candidate = QDir(bookDirectory).filePath(normalized);
-    const QString canonicalRoot = canonicalForExisting(root);
-    const QString canonicalCandidate = canonicalForExisting(candidate);
-    if (!isInside(canonicalRoot, canonicalCandidate)) {
-        if (error)
-            *error = QStringLiteral("资源路径越界：%1").arg(reference);
-        return false;
-    }
-    const QFileInfo info(candidate);
-    if (info.isSymLink() || !info.isFile()) {
-        if (error)
-            *error = QStringLiteral("资源缺失或不是普通文件：%1").arg(reference);
-        return false;
-    }
-    if (info.size() > kMaxAssetBytes) {
-        if (error)
-            *error = QStringLiteral("资源超过 32 MiB：%1").arg(reference);
-        return false;
-    }
-    if (absolute)
-        *absolute = info.absoluteFilePath();
-    if (relative)
-        *relative = normalized.mid(QStringLiteral("assets/").size());
-    return true;
-}
-
-// Scans image destinations without treating code fences, code spans or math
-// blocks as real references.
-QStringList imageReferences(const QString &markdown)
-{
-    QStringList refs;
-    const QStringList lines = markdown.split(QLatin1Char('\n'));
-    QString fence;
-    static const QRegularExpression inlineImage(
-        QStringLiteral(R"(!\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\))"));
-    static const QRegularExpression referenceImage(
-        QStringLiteral(R"(!\[[^\]]*\]\[([^\]]*)\])"));
-    static const QRegularExpression definition(
-        QStringLiteral(R"(^\s{0,3}\[([^\]]+)\]:\s*(\S+))"));
-    static const QRegularExpression fenceRe(QStringLiteral(R"(^\s{0,3}(```+|~~~+))"));
-    QHash<QString, QString> definitions;
-    for (const QString &line : lines) {
-        const auto match = definition.match(line);
-        if (match.hasMatch())
-            definitions.insert(match.captured(1).trimmed().toLower(), match.captured(2).trimmed());
-    }
-    for (const QString &line : lines) {
-        const auto fenceMatch = fenceRe.match(line);
-        if (fenceMatch.hasMatch()) {
-            const QString marker = fenceMatch.captured(1).left(3);
-            if (fence.isEmpty())
-                fence = marker;
-            else if (fence == marker)
-                fence.clear();
-            continue;
-        }
-        if (!fence.isEmpty())
-            continue;
-        QString text = line;
-        text.remove(QRegularExpression(QStringLiteral(R"(`[^`]*`)")));
-        auto it = inlineImage.globalMatch(text);
-        while (it.hasNext())
-            refs.append(it.next().captured(1));
-        auto ref = referenceImage.globalMatch(text);
-        while (ref.hasNext()) {
-            const QString id = ref.next().captured(1).trimmed().toLower();
-            if (definitions.contains(id))
-                refs.append(definitions.value(id));
-        }
-    }
-    refs.removeDuplicates();
-    return refs;
+    return source.isEmpty() || source.startsWith(QStringLiteral("http:"), Qt::CaseInsensitive)
+           || source.startsWith(QStringLiteral("https:"), Qt::CaseInsensitive)
+           || source.startsWith(QStringLiteral("data:"), Qt::CaseInsensitive)
+           || source.startsWith(QLatin1Char('#'));
 }
 
 bool writeFile(const QString &path, const QByteArray &bytes, QString *error)
@@ -151,56 +70,6 @@ bool writeFile(const QString &path, const QByteArray &bytes, QString *error)
     if (file.write(bytes) != bytes.size() || !file.commit()) {
         if (error) *error = QStringLiteral("写入失败：%1").arg(path);
         return false;
-    }
-    return true;
-}
-
-bool copyPayload(const QString &bookDirectory, const QString &markdown,
-                 const QString &targetDirectory, QString *error)
-{
-    const QDir target(targetDirectory);
-    if (!QDir().mkpath(target.filePath(QStringLiteral("assets")))) {
-        if (error) *error = QStringLiteral("无法创建报告资源目录。");
-        return false;
-    }
-    qint64 total = 0;
-    int count = 0;
-    const QStringList refs = imageReferences(markdown);
-    for (const QString &ref : refs) {
-        if (ref.startsWith(QStringLiteral("http:")) || ref.startsWith(QStringLiteral("https:"))
-            || ref.startsWith(QStringLiteral("data:")) || ref.startsWith(QLatin1Char('#')))
-            continue;
-        QString source;
-        QString relative;
-        QString assetError;
-        if (!safeBookAsset(bookDirectory, ref, &source, &relative, &assetError)) {
-            if (error)
-                *error = assetError;
-            return false;
-        }
-        if (++count > kMaxAssetCount) {
-            if (error) *error = QStringLiteral("报告资源数量超过限制。");
-            return false;
-        }
-        const qint64 size = QFileInfo(source).size();
-        total += size;
-        if (total > kMaxTotalAssetBytes) {
-            if (error) *error = QStringLiteral("报告资源总大小超过限制。");
-            return false;
-        }
-        const QString destination = target.filePath(QStringLiteral("assets/") + relative);
-        if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
-            if (error) *error = QStringLiteral("无法创建资源子目录：%1").arg(relative);
-            return false;
-        }
-        if (QFileInfo::exists(destination)) {
-            if (error) *error = QStringLiteral("报告资源重名：%1").arg(relative);
-            return false;
-        }
-        if (!QFile::copy(source, destination)) {
-            if (error) *error = QStringLiteral("无法复制资源：%1").arg(ref);
-            return false;
-        }
     }
     return true;
 }
@@ -337,7 +206,196 @@ QString NoteDocumentExporter::reportDirectory(const QString &bookDirectory)
 
 QStringList NoteDocumentExporter::referencedAssets(const QString &markdown)
 {
-    return imageReferences(markdown);
+    QStringList sources;
+    MarkdownRenderer::imageSources(markdown, &sources);
+    sources.removeDuplicates();
+    return sources;
+}
+
+bool NoteDocumentExporter::copyReferencedAssets(const QString &bookDirectory,
+                                                 const QStringList &documents,
+                                                 const QString &targetDirectory, QString *error)
+{
+    const QDir target(targetDirectory);
+    QSet<QString> copied;
+    qint64 total = 0;
+    for (const QString &markdown : documents) {
+        QStringList sources;
+        if (!MarkdownRenderer::imageSources(markdown, &sources)) {
+            if (error) *error = QStringLiteral("无法解析 Markdown 图片引用。");
+            return false;
+        }
+        sources.removeDuplicates();
+        for (const QString &ref : sources) {
+            if (isExternalImage(ref))
+                continue;
+            QString source;
+            QString relative;
+            QString reason;
+            if (!MarkdownRenderer::resolveAsset(bookDirectory, ref, &source, &relative, &reason)) {
+                if (error) *error = QStringLiteral("图片不可用：%1（%2）").arg(ref, reason);
+                return false;
+            }
+#ifdef Q_OS_WIN
+            const QString key = relative.toCaseFolded();
+#else
+            const QString &key = relative;
+#endif
+            if (copied.contains(key))
+                continue;
+            total += QFileInfo(source).size();
+            if (copied.size() >= kMaxAssetCount || total > kMaxTotalAssetBytes) {
+                if (error) *error = QStringLiteral("导出资源数量或总大小超过限制。");
+                return false;
+            }
+            const QString destination = target.filePath(relative);
+            if (!QDir().mkpath(QFileInfo(destination).absolutePath())
+                || !QFile::copy(source, destination)) {
+                if (error) *error = QStringLiteral("无法复制资源：%1").arg(ref);
+                return false;
+            }
+            copied.insert(key);
+        }
+    }
+    return true;
+}
+
+bool NoteDocumentExporter::rewriteImagePaths(const QString &markdown, const QString &prefix,
+                                              QString *result, QString *error)
+{
+    QStringList original;
+    if (!MarkdownRenderer::imageSources(markdown, &original)) {
+        if (error) *error = QStringLiteral("无法解析 Markdown 图片引用。");
+        return false;
+    }
+    QStringList expected = original;
+    bool hasLocalImages = false;
+    const QString encodedPrefix = QString::fromLatin1(QUrl::toPercentEncoding(prefix, "/"));
+    for (QString &ref : expected) {
+        if (!isExternalImage(ref)) {
+            hasLocalImages = true;
+            ref.prepend(encodedPrefix);
+        }
+    }
+
+    *result = markdown;
+    if (!hasLocalImages || prefix.isEmpty())
+        return true;
+
+    // Mark possible destination starts and let MD4C identify which are image
+    // destinations. This also handles destinations in reference definitions
+    // without interpreting code spans, titles or escaped syntax here.
+    static const QRegularExpression destination(QStringLiteral(R"(\](?:\(|:)[ \t\r\n]*<?)"));
+    QVector<qsizetype> offsets;
+    auto positions = destination.globalMatch(markdown);
+    while (positions.hasNext())
+        offsets.append(positions.next().capturedEnd());
+
+    const QString tag = QStringLiteral("pano-asset-") + QUuid::createUuid().toString(QUuid::Id128);
+    QString marked = markdown;
+    for (qsizetype index = offsets.size(); index > 0; --index)
+        marked.insert(offsets.at(index - 1), tag + QString::number(index - 1) + QLatin1Char('/'));
+
+    QStringList markedSources;
+    QSet<qsizetype> selected;
+    const QSet<QString> originalSources(original.cbegin(), original.cend());
+    const QRegularExpression marker(QRegularExpression::escape(tag) + QStringLiteral(R"((\d+)/)"));
+    if (MarkdownRenderer::imageSources(marked, &markedSources)) {
+        for (QString &ref : markedSources) {
+            const auto match = marker.match(ref);
+            const bool startsWithMarker = match.hasMatch() && match.capturedStart() == 0;
+            ref.remove(marker);
+            if (startsWithMarker && originalSources.contains(ref) && !isExternalImage(ref))
+                selected.insert(match.captured(1).toLongLong());
+        }
+    }
+
+    for (qsizetype index = offsets.size(); index > 0; --index) {
+        if (selected.contains(index - 1))
+            result->insert(offsets.at(index - 1), encodedPrefix);
+    }
+    QStringList rewritten;
+    if (!MarkdownRenderer::imageSources(*result, &rewritten) || rewritten != expected) {
+        if (error) *error = QStringLiteral("无法安全重写 Markdown 图片路径。");
+        return false;
+    }
+    return true;
+}
+
+bool NoteDocumentExporter::writeNoteMarkdown(const QString &bookDirectory, const QString &title,
+                                              const QString &markdown, const QString &path,
+                                              QString *error)
+{
+    const QFileInfo target(path);
+    const QFileInfo parent(target.absolutePath());
+    const QString canonicalParent = parent.canonicalFilePath();
+    const QString canonicalBook = QFileInfo(bookDirectory).canonicalFilePath();
+#ifdef Q_OS_WIN
+    constexpr auto pathCase = Qt::CaseInsensitive;
+#else
+    constexpr auto pathCase = Qt::CaseSensitive;
+#endif
+    if (target.exists() || target.isSymLink() || !parent.isDir()
+        || canonicalParent.compare(parent.absoluteFilePath(), pathCase) != 0
+        || canonicalBook.isEmpty() || isInside(canonicalBook, target.absoluteFilePath())) {
+        if (error) *error = QStringLiteral("导出目标已存在或不允许写入该路径。");
+        return false;
+    }
+    const QString sidecarName = target.completeBaseName() + QStringLiteral(".assets");
+    const QDir targetParent(canonicalParent);
+    const QString sidecarPath = targetParent.filePath(sidecarName);
+    if (sidecarPath.compare(target.absoluteFilePath(), pathCase) == 0) {
+        if (error) *error = QStringLiteral("笔记文件名与附件目录冲突。");
+        return false;
+    }
+
+    QTemporaryDir staged(targetParent.filePath(QStringLiteral(".pano-note-XXXXXX")));
+    if (!staged.isValid()) {
+        if (error) *error = QStringLiteral("无法创建笔记导出临时目录。");
+        return false;
+    }
+    QString body;
+    if (!rewriteImagePaths(markdown, sidecarName + QLatin1Char('/'), &body, error)
+        || !copyReferencedAssets(bookDirectory, {markdown}, staged.path(), error)) {
+        return false;
+    }
+    if (!body.endsWith(QLatin1Char('\n')))
+        body.append(QLatin1Char('\n'));
+    QString heading;
+    for (const QChar character : title.simplified()) {
+        if (QStringLiteral("\\[]!*_`<>&#").contains(character))
+            heading.append(QLatin1Char('\\'));
+        heading.append(character);
+    }
+    const QString stagedMarkdown = staged.filePath(QStringLiteral("note.md"));
+    if (!writeFile(stagedMarkdown,
+                   (QStringLiteral("# ") + heading + QStringLiteral("\n\n") + body).toUtf8(), error)) {
+        return false;
+    }
+
+    const QString stagedAssets = staged.filePath(QStringLiteral("assets"));
+    const bool hasAssets = QFileInfo(stagedAssets).isDir();
+    if (hasAssets && !targetParent.mkdir(sidecarName)) {
+        if (error) *error = QStringLiteral("导出附件目录已存在或不可写：%1").arg(sidecarPath);
+        return false;
+    }
+    const QString publishedAssets = QDir(sidecarPath).filePath(QStringLiteral("assets"));
+    if (hasAssets && !QDir().rename(stagedAssets, publishedAssets)) {
+        targetParent.rmdir(sidecarName);
+        if (error) *error = QStringLiteral("无法发布笔记附件。");
+        return false;
+    }
+    if (!QFile::rename(stagedMarkdown, target.absoluteFilePath())) {
+        const bool rolledBack = !hasAssets
+                                || (QDir().rename(publishedAssets, stagedAssets)
+                                    && targetParent.rmdir(sidecarName));
+        if (error) {
+            *error = rolledBack ? QStringLiteral("无法发布 Markdown 文件，目标可能已存在。")
+                                : QStringLiteral("Markdown 发布失败，附件目录仍保留：%1").arg(sidecarPath);
+        }
+        return false;
+    }
+    return true;
 }
 
 bool NoteDocumentExporter::publishReport(const QString &bookDirectory, const QString &markdown,
@@ -365,7 +423,7 @@ bool NoteDocumentExporter::publishReport(const QString &bookDirectory, const QSt
         QStringLiteral(".pano-report-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
     if (!QDir().mkpath(prepared)
         || !writeFile(QDir(prepared).filePath(QStringLiteral("report.md")), markdown.toUtf8(), error)
-        || !copyPayload(bookDirectory, markdown, prepared, error)
+        || !copyReferencedAssets(bookDirectory, {markdown}, prepared, error)
         || !writeReportMarker(prepared, QStringLiteral("book"), error)) {
         QDir(prepared).removeRecursively();
         return false;
@@ -389,7 +447,7 @@ bool NoteDocumentExporter::createTemporaryReport(const QString &bookDirectory,
         QStringLiteral(".review-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
     if (!QDir().mkpath(target)
         || !writeFile(QDir(target).filePath(QStringLiteral("report.md")), markdown.toUtf8(), error)
-        || !copyPayload(bookDirectory, markdown, target, error)
+        || !copyReferencedAssets(bookDirectory, {markdown}, target, error)
         || !writeReportMarker(target, QStringLiteral("review"), error)) {
         QDir(target).removeRecursively();
         return false;

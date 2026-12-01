@@ -8,7 +8,9 @@
 #include <QTextStream>
 
 #include "library/LibraryManager.h"
+#include "common/JsonUtils.h"
 #include "common/LibraryTypes.h"
+#include "pdf/PdfDocument.h"
 #include "storage/LibraryStore.h"
 
 using namespace pano;
@@ -61,6 +63,11 @@ int main(int argc, char **argv)
     check(QFileInfo(book.coverPath).size() > 1024, QStringLiteral("cover has content"));
     check(book.sha256.size() == 64, QStringLiteral("sha256 recorded"));
     check(manager.verifySource(bookId, &error), QStringLiteral("source verifies: %1").arg(error));
+    PdfDocument pdf;
+    QString hashError;
+    check(!pdf.load(book.pdfPath, &hashError, QString(64, QLatin1Char('0')))
+              && !pdf.isLoaded() && hashError.contains(QStringLiteral("SHA-256")),
+          QStringLiteral("PDF open rejects the wrong source identity"));
 
     check(manager.findBookBySha256(book.sha256) == bookId, QStringLiteral("find by sha256"));
     duplicates.clear();
@@ -113,7 +120,14 @@ int main(int argc, char **argv)
     check(tamper.open(QIODevice::WriteOnly | QIODevice::Truncate), QStringLiteral("open library.json for tamper"));
     tamper.write(QJsonDocument(changed).toJson(QJsonDocument::Indented));
     tamper.close();
-    check(!manager.setFavorite(bookId, false, &error), QStringLiteral("external change rejected"));
+    check(!manager.setFavorite(bookId, false, &error) && manager.bookInfo(bookId).favorite,
+          QStringLiteral("external change rejected and in-memory favorite retained"));
+    const QDir books(QDir(libraryRoot).filePath(QStringLiteral("books")));
+    const auto existingDirectories = books.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    check(!manager.importBooks({sample}, ImportMode::Copy, true, &imported, nullptr, &error)
+              && imported.isEmpty() && manager.data().books.size() == 1
+              && books.entryList(QDir::Dirs | QDir::NoDotAndDotDot) == existingDirectories,
+          QStringLiteral("rejected import publishes no record, ID or new directory"));
     check(readAll(libraryFile) == QJsonDocument(changed).toJson(QJsonDocument::Indented),
           QStringLiteral("external file left untouched after rejected write"));
     QFile restoreFile(libraryFile);
@@ -161,6 +175,26 @@ int main(int argc, char **argv)
     check(manager.moveToTrash(bookId, &deleteError), QStringLiteral("trash before permanent delete: %1").arg(deleteError));
     check(manager.data().book(bookId) && !manager.data().book(bookId)->deletedAt.isEmpty(),
           QStringLiteral("book marked trashed in memory"));
+    // Recover a prepared deletion from a library that has changed location.
+    const QString operationId = newStableId();
+    const QDir library(libraryRoot);
+    const QString quarantine = library.filePath(QStringLiteral(".pending-delete/") + operationId);
+    const QString marker = quarantine + QStringLiteral(".operation.json");
+    const QString original = library.filePath(book.directory);
+    const QJsonObject prepared{
+        {"format", "pano-delete-operation"}, {"schema_version", 1},
+        {"operation_id", operationId}, {"book_id", bookId}, {"directory", book.directory},
+        {"quarantine", QDir(root).filePath(QStringLiteral("former-library/.pending-delete/") + operationId)},
+        {"stage", "prepared"}
+    };
+    check(QDir().mkpath(QFileInfo(quarantine).absolutePath())
+              && writeJsonObjectAtomic(marker, prepared, &error)
+              && QDir().rename(original, quarantine),
+          QStringLiteral("stage a prepared deletion in the current library"));
+    manager.closeLibrary();
+    check(manager.openLibrary(libraryRoot, &error) && QFileInfo(original).isDir()
+              && !QFileInfo::exists(quarantine) && !QFileInfo::exists(marker),
+          QStringLiteral("prepared deletion recovered using the current library"));
     check(manager.deletePermanently(bookId, &deleteError),
           QStringLiteral("permanent delete: %1").arg(deleteError));
     check(manager.bookInfo(bookId).id.isEmpty(), QStringLiteral("permanent delete removes record"));

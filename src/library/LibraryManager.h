@@ -30,8 +30,8 @@ public:
     QString libraryId() const;
     QStringList diagnostics() const;
 
-    QVector<BookInfo> books(bool includeDeleted = false) const;
-    BookInfo bookInfo(const QString &bookId) const;
+    QVector<BookInfo> books(bool includeDeleted = false, bool includeReadingCounts = true) const;
+    BookInfo bookInfo(const QString &bookId, bool includeReadingCounts = true) const;
     bool hasBook(const QString &bookId) const;
     QString findBookBySha256(const QString &sha256) const;
     QString sha256ForFile(const QString &path, QString *errorMessage) const;
@@ -68,20 +68,23 @@ signals:
     void errorOccurred(const QString &message);
 
 private:
+    BookInfo readBookInfo(const BookRecord &record, bool includeReadingCounts) const;
     QString absoluteSourcePath(const BookRecord &record, const BookDocument &document,
                                QString *errorMessage = nullptr) const;
     QString targetDirectory(const QString &title) const;
     bool copySource(const QString &sourcePath, const QString &targetPath, QString *errorMessage) const;
     bool writeCover(const QString &pdfPath, const QString &targetPath, QString *errorMessage) const;
     bool shelfIsDescendant(const QString &shelfId, const QString &possibleChild) const;
-    bool persistLibrary(QString *errorMessage);
-    bool persistShelves(QString *errorMessage);
+    bool commitLibrary(const LibraryData &candidate, QString *errorMessage);
+    bool commitShelves(const LibraryData &candidate, QString *errorMessage);
     void recoverPendingDeletes();
+    void reportRecoveryIssue(const QString &message);
     bool restoreQuarantinedBook(const QString &quarantinePath, const QString &originalPath,
                                 QString *errorMessage);
 
     LibraryStore *m_store = nullptr;
     LibraryData m_data;
+    QStringList m_recoveryDiagnostics;
 };
 
 } // namespace pano

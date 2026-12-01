@@ -32,7 +32,8 @@ PdfDocument::PdfDocument(QObject *parent)
 {
 }
 
-bool PdfDocument::load(const QString &filePath, QString *errorMessage)
+bool PdfDocument::load(const QString &filePath, QString *errorMessage,
+                       const QString &expectedSha256)
 {
     close();
 
@@ -44,42 +45,36 @@ bool PdfDocument::load(const QString &filePath, QString *errorMessage)
         return false;
     }
 
-    QFile file(info.absoluteFilePath());
-    if (!file.open(QIODevice::ReadOnly)) {
-        m_lastError = tr("无法读取文件：%1").arg(file.errorString());
+    const auto fail = [this, errorMessage](const QString &message) {
+        close();
+        m_lastError = message;
         if (errorMessage)
-            *errorMessage = m_lastError;
+            *errorMessage = message;
         return false;
-    }
+    };
+
+    m_source.setFileName(info.absoluteFilePath());
+    if (!m_source.open(QIODevice::ReadOnly))
+        return fail(tr("无法读取文件：%1").arg(m_source.errorString()));
 
     QCryptographicHash hash(QCryptographicHash::Sha256);
-    if (!hash.addData(&file)) {
-        m_lastError = tr("读取文件用于校验时失败。");
-        if (errorMessage)
-            *errorMessage = m_lastError;
-        return false;
-    }
-    m_sha256 = QString::fromLatin1(hash.result().toHex());
-    m_fileSize = file.size();
-    file.close();
+    if (!hash.addData(&m_source) || !m_source.seek(0))
+        return fail(tr("读取文件用于校验时失败。"));
 
-    const QPdfDocument::Error error = m_pdf.load(info.absoluteFilePath());
-    if (error != QPdfDocument::Error::None) {
-        m_pdf.close();
-        m_lastError = pdfErrorText(error);
-        if (errorMessage)
-            *errorMessage = m_lastError;
-        return false;
-    }
+    const QString sha256 = QString::fromLatin1(hash.result().toHex());
+    if (!expectedSha256.isEmpty() && sha256.compare(expectedSha256, Qt::CaseInsensitive) != 0)
+        return fail(tr("源文件内容已变化（SHA-256 不匹配）。为避免错误绑定，本次不打开。"));
 
-    if (m_pdf.pageCount() <= 0) {
-        m_pdf.close();
-        m_lastError = tr("PDF 中没有可显示的页面。");
-        if (errorMessage)
-            *errorMessage = m_lastError;
-        return false;
-    }
+    // Load the file handle used for validation, so a replacement at the same
+    // path cannot be opened between validation and parsing.
+    m_pdf.load(&m_source);
+    if (m_pdf.error() != QPdfDocument::Error::None)
+        return fail(pdfErrorText(m_pdf.error()));
+    if (m_pdf.pageCount() <= 0)
+        return fail(tr("PDF 中没有可显示的页面。"));
 
+    m_sha256 = sha256;
+    m_fileSize = m_source.size();
     m_filePath = info.absoluteFilePath();
     m_lastError.clear();
     emit documentChanged();
@@ -90,6 +85,7 @@ void PdfDocument::close()
 {
     if (m_pdf.status() != QPdfDocument::Status::Null)
         m_pdf.close();
+    m_source.close();
     const bool had = !m_filePath.isEmpty();
     m_filePath.clear();
     m_sha256.clear();

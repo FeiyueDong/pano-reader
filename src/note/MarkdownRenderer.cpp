@@ -25,49 +25,21 @@ void appendHtml(const MD_CHAR *text, MD_SIZE size, void *data)
 }
 
 
-bool resolveBookImage(const QString &baseDirectory, const QString &source,
-                      QString *absolutePath, QString *reason)
+QString markdownHtml(const QString &markdown, bool *ok)
 {
-    if (!absolutePath || !reason)
-        return false;
-    const QString base = QFileInfo(baseDirectory).canonicalFilePath();
-    if (base.isEmpty()) {
-        *reason = QStringLiteral("书籍目录不存在");
-        return false;
-    }
-    QString decoded = QUrl::fromPercentEncoding(source.toUtf8());
-    decoded.replace(QLatin1Char('\\'), QLatin1Char('/'));
-    if (decoded.isEmpty() || decoded.startsWith(QLatin1Char('/'))
-        || QRegularExpression(QStringLiteral("^[A-Za-z]:")).match(decoded).hasMatch()) {
-        *reason = QStringLiteral("不允许绝对路径");
-        return false;
-    }
-    const QString relative = QDir::cleanPath(decoded);
-    if (relative == QStringLiteral("..") || relative.startsWith(QStringLiteral("../"))
-        || QDir::isAbsolutePath(relative)) {
-        *reason = QStringLiteral("路径越出书籍目录");
-        return false;
-    }
-    const QString candidate = QDir(base).absoluteFilePath(relative);
-    const QFileInfo info(candidate);
-    const QString canonical = info.canonicalFilePath();
-    const QString prefix = base.endsWith(QLatin1Char('/')) ? base : base + QLatin1Char('/');
-    if (canonical.isEmpty() || !canonical.startsWith(prefix)) {
-        *reason = info.exists() ? QStringLiteral("符号链接越出书籍目录")
-                                : QStringLiteral("图片缺失");
-        return false;
-    }
-    if (!info.isFile()) {
-        *reason = QStringLiteral("不是普通文件");
-        return false;
-    }
-    if (info.size() > 32 * 1024 * 1024) {
-        *reason = QStringLiteral("文件超过 32 MiB");
-        return false;
-    }
-    *absolutePath = canonical;
-    return true;
+    const QByteArray utf8 = markdown.toUtf8();
+    QByteArray html;
+    const unsigned flags = MD_DIALECT_GITHUB | MD_FLAG_LATEXMATHSPANS | MD_FLAG_NOHTML;
+    *ok = md_html(utf8.constData(), static_cast<MD_SIZE>(utf8.size()), appendHtml, &html, flags, 0) == 0;
+    return QString::fromUtf8(html);
 }
+
+const QRegularExpression &imageTag()
+{
+    static const QRegularExpression tag(QStringLiteral(R"md(<img\s+src="([^"]*)"[^>]*>)md"));
+    return tag;
+}
+
 QString decodeHtmlEntities(const QString &value)
 {
     QString out;
@@ -90,8 +62,8 @@ QString decodeHtmlEntities(const QString &value)
         else if (entity == QStringLiteral("apos")) out.append(QLatin1Char('\''));
         else if (entity.startsWith(QLatin1Char('#'))) {
             bool ok = false;
-            const int code = entity.mid(1).toInt(
-                &ok, entity.startsWith(QStringLiteral("#x")) ? 16 : 10);
+            const bool hex = entity.startsWith(QStringLiteral("#x"), Qt::CaseInsensitive);
+            const int code = entity.mid(hex ? 2 : 1).toInt(&ok, hex ? 16 : 10);
             if (ok && code > 0 && code <= 0x10ffff) {
                 const char32_t ch = static_cast<char32_t>(code);
                 out.append(QString::fromUcs4(&ch, 1));
@@ -166,6 +138,63 @@ MathImage renderMath(const QString &latex, qreal fontPt, const QColor &color)
 
 } // namespace
 
+bool MarkdownRenderer::imageSources(const QString &markdown, QStringList *sources)
+{
+    bool ok = false;
+    const QString html = markdownHtml(markdown, &ok);
+    sources->clear();
+    if (!ok)
+        return false;
+
+    auto matches = imageTag().globalMatch(html);
+    while (matches.hasNext())
+        sources->append(decodeHtmlEntities(matches.next().captured(1)));
+    return true;
+}
+
+bool MarkdownRenderer::resolveAsset(const QString &baseDirectory, const QString &source,
+                                    QString *absolutePath, QString *relativePath, QString *reason)
+{
+    const QString decoded = QUrl::fromPercentEncoding(source.toUtf8());
+    const QString relative = QDir::cleanPath(decoded);
+    if (!relative.startsWith(QStringLiteral("assets/")) || decoded.startsWith(QLatin1Char('/'))
+        || QDir::isAbsolutePath(decoded) || decoded.contains(QLatin1Char(':'))
+        || decoded.contains(QLatin1Char('\\')) || decoded.contains(QChar(u'\0'))
+        || decoded.split(QLatin1Char('/')).contains(QStringLiteral(".."))) {
+        *reason = QStringLiteral("资源必须位于书籍 assets/ 内");
+        return false;
+    }
+
+    const QString base = QFileInfo(baseDirectory).canonicalFilePath();
+    if (base.isEmpty()) {
+        *reason = QStringLiteral("书籍目录不存在");
+        return false;
+    }
+    const QString candidate = QDir(base).filePath(relative);
+    const QFileInfo info(candidate);
+    if (!info.isFile() || info.isSymLink()) {
+        *reason = QStringLiteral("图片缺失、不是普通文件或为符号链接");
+        return false;
+    }
+#ifdef Q_OS_WIN
+    constexpr auto pathCase = Qt::CaseInsensitive;
+#else
+    constexpr auto pathCase = Qt::CaseSensitive;
+#endif
+    if (info.canonicalFilePath().compare(candidate, pathCase) != 0) {
+        *reason = QStringLiteral("图片路径包含符号链接");
+        return false;
+    }
+    if (info.size() > 32LL * 1024 * 1024) {
+        *reason = QStringLiteral("文件超过 32 MiB");
+        return false;
+    }
+    *absolutePath = candidate;
+    if (relativePath)
+        *relativePath = relative;
+    return true;
+}
+
 MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
                                               const QString &baseDirectory,
                                               qreal fontPt,
@@ -213,16 +242,13 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
         protectedMarkdown.replace(match.capturedStart(), match.capturedLength(),
                                   QStringLiteral("PANOANCHORTOKEN%1").arg(i));
     }
-    QByteArray htmlBytes;
-    const QByteArray utf8 = protectedMarkdown.toUtf8();
-    const unsigned parserFlags = MD_DIALECT_GITHUB | MD_FLAG_LATEXMATHSPANS | MD_FLAG_NOHTML;
-    if (md_html(utf8.constData(), static_cast<MD_SIZE>(utf8.size()), appendHtml, &htmlBytes,
-                parserFlags, 0) != 0) {
+    bool ok = false;
+    QString html = markdownHtml(protectedMarkdown, &ok);
+    if (!ok) {
         result.warnings.append(QStringLiteral("MD4C 解析失败"));
         result.html = QStringLiteral("<p>Markdown 解析失败。</p>");
         return result;
     }
-    QString html = QString::fromUtf8(htmlBytes);
     for (int i = 0; i < generatedAnchors.size(); ++i) {
         const QString token = QStringLiteral("PANOANCHORTOKEN%1").arg(i);
         html.replace(QStringLiteral("<p>%1</p>").arg(token),
@@ -302,16 +328,15 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
     html.replace(QStringLiteral("</del>"), QStringLiteral("</span>"));
 
     {
-        static const QRegularExpression imageRe(
-            QStringLiteral("<img\\s+([^>]*?)src=\"([^\"]+)\"([^>]*)>"));
         QString replaced;
         int last = 0;
         int imageIndex = 0;
-        auto it = imageRe.globalMatch(html);
+        auto it = imageTag().globalMatch(html);
         while (it.hasNext()) {
             const auto match = it.next();
             replaced += html.mid(last, match.capturedStart() - last);
-            const QString src = match.captured(2);
+            const QString attribute = match.captured(1);
+            const QString src = decodeHtmlEntities(attribute);
             if (src.startsWith(QStringLiteral("pano-math:///"))) {
                 replaced += match.captured(0);
             } else if (src.contains(QStringLiteral("://")) || src.startsWith(QLatin1Char('/'))) {
@@ -322,7 +347,7 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
             } else {
                 QString path;
                 QString reason;
-                if (!resolveBookImage(baseDirectory, src, &path, &reason)) {
+                if (!resolveAsset(baseDirectory, src, &path, nullptr, &reason)) {
                     ++result.missingImages;
                     result.warnings.append(QStringLiteral("图片不可用：%1（%2）").arg(src, reason));
                     replaced += QStringLiteral("<span class=\"asset-missing\">[图片不可用：%1]</span>")
@@ -341,8 +366,8 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
                         const QUrl url(QStringLiteral("pano-image:///") + QString::number(imageIndex++));
                         result.resources.insert(url, image);
                         QString tag = match.captured(0);
-                        tag.replace(QStringLiteral("src=\"%1\"").arg(src),
-                                    QStringLiteral("src=\"%1\"").arg(url.toString()));
+                        tag.replace(match.capturedStart(1) - match.capturedStart(),
+                                    match.capturedLength(1), url.toString());
                         const int imageLimit = qMax(120, static_cast<int>(qMin<qreal>(720.0, contentWidth)));
                         if (image.width() > imageLimit) {
                             tag.insert(tag.size() - 1,

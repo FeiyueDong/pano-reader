@@ -38,6 +38,10 @@ public:
                                        const QColor &textColor = QColor(QStringLiteral("#20242b")));
     static MarkdownRenderResult render(const QString &markdown, const QString &baseDirectory,
                                        const MarkdownRenderOptions &options);
+
+    static bool imageSources(const QString &markdown, QStringList *sources);
+    static bool resolveAsset(const QString &baseDirectory, const QString &source,
+                             QString *absolutePath, QString *relativePath, QString *reason);
 };
 
 } // namespace pano

@@ -83,6 +83,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     connect(m_manager, &LibraryManager::libraryChanged, this, &MainWindow::updateLibraryTab);
     connect(m_manager, &LibraryManager::libraryChanged, this, &MainWindow::updateWindowTitle);
+    connect(m_manager, &LibraryManager::errorOccurred, this, &MainWindow::setStatus);
     connect(m_settings, &SettingsManager::settingsChanged, this, &MainWindow::applyThemeFromSettings);
 
     setAcceptDrops(true);
@@ -503,6 +504,8 @@ bool MainWindow::openLibraryPath(const QString &path, bool createIfMissing)
 {
     const QString absolutePath = QFileInfo(path).absoluteFilePath();
     const QString previousPath = m_manager->isOpen() ? m_manager->rootPath() : QString();
+    const bool reopening = !createIfMissing && !previousPath.isEmpty()
+                           && QFileInfo(absolutePath).canonicalFilePath() == previousPath;
     if (createIfMissing) {
         const QFileInfo info(absolutePath);
         if (info.exists() && (!info.isDir()
@@ -510,17 +513,16 @@ bool MainWindow::openLibraryPath(const QString &path, bool createIfMissing)
             showError(tr("新建书库失败"), tr("所选目录必须是空目录或不存在的目录。"));
             return false;
         }
-    } else if (absolutePath != previousPath) {
+    } else if (!reopening) {
         // Validate and lock the target before touching the current sessions.
         // A bad path or a locked library must not close the open library.
         LibraryStore probeStore;
-        LibraryManager probe(&probeStore);
+        LibraryData probeData;
         QString probeError;
-        if (!probe.openLibrary(absolutePath, &probeError)) {
+        if (!probeStore.open(absolutePath, &probeData, &probeError)) {
             showError(tr("打开书库失败"), probeError);
             return false;
         }
-        probe.closeLibrary();
     }
 
     if (!closeAllSessions(true))
@@ -529,22 +531,30 @@ bool MainWindow::openLibraryPath(const QString &path, bool createIfMissing)
     const bool ok = createIfMissing ? m_manager->createLibrary(absolutePath, &error)
                                     : m_manager->openLibrary(absolutePath, &error);
     if (!ok) {
-        if (!previousPath.isEmpty() && previousPath != absolutePath) {
+        if (!previousPath.isEmpty() && !reopening) {
             QString ignored;
-            m_manager->openLibrary(previousPath, &ignored);
-            m_libraryView->refresh();
-            updateLibraryTab();
+            if (m_manager->openLibrary(previousPath, &ignored))
+                restoreLastSession();
         }
         showError(createIfMissing ? tr("新建书库失败") : tr("打开书库失败"), error);
         return false;
     }
+    if (!previousPath.isEmpty() && !reopening) {
+        m_settings->setLastBookId(QString());
+        m_settings->setLastOpenBooks(QStringList());
+    }
     m_settings->setLastLibraryPath(m_manager->rootPath());
+    if (reopening)
+        restoreLastSession();
     QString saveError;
     m_settings->save(&saveError);
-    m_libraryView->refresh();
-    updateLibraryTab();
-    updateWindowTitle();
-    setStatus(tr("书库已打开：%1").arg(m_manager->rootPath()));
+    updateActions();
+    const QStringList diagnostics = m_manager->diagnostics();
+    if (diagnostics.isEmpty()) {
+        setStatus(tr("书库已打开：%1").arg(m_manager->rootPath()));
+    } else {
+        setStatus(tr("书库已打开，有 %1 项诊断信息可查看。").arg(diagnostics.size()));
+    }
     return true;
 }
 
@@ -592,7 +602,8 @@ bool MainWindow::openBook(const QString &bookId)
         }
     }
 
-    const BookInfo book = m_manager->bookInfo(bookId);
+    BookInfo book;
+    book.id = bookId;
     auto *session = new DocumentSession(m_manager, book, m_settings, this);
     QString error;
     if (!session->load(&error)) {
@@ -711,9 +722,6 @@ void MainWindow::detachSession(DocumentSession *session)
     if (m_shortcutView && m_shortcutView == session->view())
         setShortcutScope(nullptr);
     delete session;
-    updateOpenTabs();
-    updateActions();
-    updateWindowTitle();
 }
 
 void MainWindow::updateOpenTabs()
@@ -726,6 +734,8 @@ void MainWindow::updateOpenTabs()
             books.append(session->bookId());
     }
     m_settings->setLastOpenBooks(books);
+    if (!books.contains(m_settings->settings().lastBookId))
+        m_settings->setLastBookId(books.isEmpty() ? QString() : books.last());
     QString error;
     m_settings->save(&error);
 }
@@ -748,8 +758,10 @@ void MainWindow::onTabChanged(int index)
 {
     if (index <= 0)
         setShortcutScope(nullptr);
-    else if (auto *workspace = qobject_cast<ReaderWorkspace *>(m_tabs->widget(index)))
+    else if (auto *workspace = qobject_cast<ReaderWorkspace *>(m_tabs->widget(index))) {
         setShortcutScope(workspace->view());
+        m_settings->setLastBookId(workspace->session()->bookId());
+    }
 
     // R01: switching tabs must not submit or close an editor draft. Only
     // formal reading data is flushed here.
@@ -860,8 +872,16 @@ bool MainWindow::closeAllSessions(bool prompt)
         if (!saveSession(session, prompt))
             return false;
     }
-    while (!m_sessions.isEmpty())
-        detachSession(m_sessions.first());
+    if (sessions.isEmpty())
+        return true;
+
+    updateOpenTabs();
+    {
+        const QSignalBlocker blocker(m_tabs);
+        while (!m_sessions.isEmpty())
+            detachSession(m_sessions.first());
+    }
+    onTabChanged(m_tabs->currentIndex());
     return true;
 }
 
@@ -1106,7 +1126,7 @@ void MainWindow::showDiagnostics()
     if (m_manager->isOpen()) {
         lines << tr("书库：%1").arg(m_manager->rootPath());
         lines << tr("书库 ID：%1").arg(m_manager->libraryId());
-        lines << tr("书籍：%1 本").arg(m_manager->books(true).size());
+        lines << tr("书籍：%1 本").arg(m_manager->data().books.size());
         for (const QString &line : m_manager->diagnostics())
             lines << QStringLiteral("  · %1").arg(line);
     } else {
@@ -1121,17 +1141,20 @@ void MainWindow::restoreLastSession()
     if (!m_manager->isOpen())
         return;
     const AppSettings &settings = m_settings->settings();
+    const QString activeBook = settings.lastBookId;
     QStringList books;
     if (settings.restoreOpenTabs)
         books = settings.lastOpenBooks;
-    if (books.isEmpty() && !settings.lastBookId.isEmpty())
-        books.append(settings.lastBookId);
+    if (books.isEmpty() && !activeBook.isEmpty())
+        books.append(activeBook);
     for (const QString &bookId : books) {
         if (m_manager->hasBook(bookId))
             openBook(bookId);
     }
-    if (!settings.lastBookId.isEmpty() && m_manager->hasBook(settings.lastBookId))
-        openBook(settings.lastBookId);
+    if (books.size() > 1 && books.contains(activeBook) && m_manager->hasBook(activeBook)) {
+        openBook(activeBook);
+        updateOpenTabs();
+    }
 }
 
 void MainWindow::toggleFullscreen()

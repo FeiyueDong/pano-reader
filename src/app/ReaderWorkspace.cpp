@@ -30,6 +30,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QTextStream>
+#include <QTemporaryDir>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
@@ -65,6 +66,7 @@
 #include <QWidgetAction>
 
 #include "annotation/AnnotationRenderer.h"
+#include "common/JsonUtils.h"
 #include "common/TimeUtils.h"
 #include "app/IconManager.h"
 #include "app/NoteEditDialog.h"
@@ -74,6 +76,7 @@
 #include "document/BookmarkStore.h"
 #include "document/DocumentSession.h"
 #include "note/MarkdownPreview.h"
+#include "note/NoteDocumentExporter.h"
 #include "pdf/PageRenderer.h"
 #include "reader/PageLayout.h"
 #include "reader/PdfView.h"
@@ -2741,55 +2744,18 @@ QString safeExportName(QString name)
     return name.left(80);
 }
 
-bool copyDirectoryContents(const QString &source, const QString &target, QString *error)
+bool externalExportPath(const QString &libraryRoot, const QFileInfo &target)
 {
-    QDir sourceDir(source);
-    if (!sourceDir.exists())
-        return true;
-    if (!QDir().mkpath(target)) {
-        if (error) *error = QStringLiteral("无法创建导出目录：%1").arg(target);
-        return false;
-    }
-    const QFileInfoList entries = sourceDir.entryInfoList(
-        QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden);
-    for (const QFileInfo &entry : entries) {
-        if (entry.isSymLink()) {
-            if (error) *error = QStringLiteral("导出时拒绝符号链接：%1").arg(entry.fileName());
-            return false;
-        }
-        const QString destination = QDir(target).filePath(entry.fileName());
-        if (QFileInfo::exists(destination)) {
-            if (error) *error = QStringLiteral("导出目标已存在：%1").arg(entry.fileName());
-            return false;
-        }
-        if (entry.isDir()) {
-            if (!copyDirectoryContents(entry.absoluteFilePath(), destination, error))
-                return false;
-        } else if (!QFile::copy(entry.absoluteFilePath(), destination)) {
-            if (error) *error = QStringLiteral("无法复制附件：%1").arg(entry.fileName());
-            return false;
-        }
-    }
-    return true;
-}
-
-bool canonicalInside(const QString &root, const QString &candidate)
-{
-    const QFileInfo rootInfo(root);
-    const QFileInfo candidateInfo(candidate);
-    const QString canonicalRoot = rootInfo.canonicalFilePath();
-    const QString canonicalCandidate = candidateInfo.canonicalFilePath();
-    if (canonicalRoot.isEmpty() || canonicalCandidate.isEmpty())
-        return false;
-    return canonicalCandidate == canonicalRoot
-           || canonicalCandidate.startsWith(canonicalRoot + QLatin1Char('/'));
-}
-
-QString rewriteAssetLinks(QString markdown, const QString &prefix)
-{
-    markdown.replace(QRegularExpression(QStringLiteral(R"(\]\(assets/)")),
-                     QStringLiteral("](%1assets/").arg(prefix));
-    return markdown;
+    const QFileInfo parent(target.absolutePath());
+#ifdef Q_OS_WIN
+    constexpr auto pathCase = Qt::CaseInsensitive;
+#else
+    constexpr auto pathCase = Qt::CaseSensitive;
+#endif
+    return !libraryRoot.isEmpty() && !target.isSymLink() && parent.isDir()
+           && parent.canonicalFilePath().compare(parent.absoluteFilePath(), pathCase) == 0
+           && !isPathInside(parent.absoluteFilePath(), libraryRoot)
+           && (!target.exists() || !isPathInside(target.absoluteFilePath(), libraryRoot));
 }
 
 } // namespace
@@ -2805,45 +2771,12 @@ void ReaderWorkspace::exportNoteMarkdown(const QString &noteId, const QString &p
         if (error) *error = QStringLiteral("笔记不存在。");
         return;
     }
-    if (QFileInfo::exists(path)) {
-        if (error) *error = QStringLiteral("导出目标已存在，请选择其他文件名。");
+    if (!externalExportPath(m_session->libraryDirectory(), QFileInfo(path))) {
+        if (error) *error = QStringLiteral("请在书库之外选择导出位置，路径不能包含符号链接。");
         return;
     }
-    const QFileInfo targetInfo(path);
-    const QString targetAbsolute = QDir::cleanPath(targetInfo.absoluteFilePath());
-    const QString bookRoot = QDir::cleanPath(QDir(m_session->bookDirectory()).absolutePath());
-    if (targetAbsolute == bookRoot || targetAbsolute.startsWith(bookRoot + QLatin1Char('/'))
-        || canonicalInside(bookRoot, targetAbsolute)
-        || QFileInfo(targetInfo.absolutePath()).isSymLink()) {
-        if (error) *error = QStringLiteral("不能把导出文件写入原书籍目录或符号链接路径。");
-        return;
-    }
-    const QString assetDirName = targetInfo.completeBaseName() + QStringLiteral(".assets");
-    const QString assetDir = QDir(targetInfo.absolutePath()).filePath(assetDirName);
-    if (QFileInfo::exists(assetDir)) {
-        if (error) *error = QStringLiteral("导出附件目录已存在：%1").arg(assetDirName);
-        return;
-    }
-    QString copyError;
-    if (!copyDirectoryContents(QDir(m_session->bookDirectory()).filePath(QStringLiteral("assets")),
-                               assetDir, &copyError)) {
-        if (error) *error = copyError;
-        return;
-    }
-    QString markdown = note->markdown;
-    markdown = rewriteAssetLinks(markdown, assetDirName + QStringLiteral("/"));
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        if (error) *error = QStringLiteral("无法写入：%1").arg(path);
-        return;
-    }
-    QTextStream stream(&file);
-    stream.setEncoding(QStringConverter::Utf8);
-    stream << "# " << note->displayTitle() << "\n\n" << markdown;
-    if (!markdown.endsWith(QLatin1Char('\n')))
-        stream << '\n';
-    if (!file.commit() && error)
-        *error = QStringLiteral("写入失败：%1").arg(path);
+    NoteDocumentExporter::writeNoteMarkdown(m_session->bookDirectory(), note->displayTitle(),
+                                             note->markdown, path, error);
 }
 
 void ReaderWorkspace::exportBookMarkdown(const QString &directory, QString *error)
@@ -2852,40 +2785,35 @@ void ReaderWorkspace::exportBookMarkdown(const QString &directory, QString *erro
         if (error) *error = QStringLiteral("会话不可用。");
         return;
     }
-    const QFileInfo targetInfo(directory);
-    const QString targetAbsolute = QDir::cleanPath(targetInfo.absoluteFilePath());
-    const QString bookRoot = QDir::cleanPath(QDir(m_session->bookDirectory()).absolutePath());
-    if (targetAbsolute == bookRoot || targetAbsolute.startsWith(bookRoot + QLatin1Char('/'))
-        || canonicalInside(bookRoot, targetAbsolute) || targetInfo.isSymLink()) {
-        if (error) *error = QStringLiteral("不能把导出目录放在原书籍目录或符号链接路径内。");
+    const QFileInfo target(directory);
+    const QString targetPath = target.absoluteFilePath();
+    if (!externalExportPath(m_session->libraryDirectory(), target)) {
+        if (error) *error = QStringLiteral("请在书库之外选择导出位置，路径不能包含符号链接。");
         return;
     }
-    QDir root(directory);
-    if (root.exists()) {
-        if (!targetInfo.isDir()) {
-            if (error) *error = QStringLiteral("导出目标不是目录。");
-            return;
-        }
-        if (!root.entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden).isEmpty()) {
-            if (error) *error = QStringLiteral("导出目录必须为空，不能覆盖已有内容。");
-            return;
-        }
-    } else if (!QDir().mkpath(directory)) {
-        if (error) *error = QStringLiteral("无法创建导出目录。");
+    const bool hadTarget = target.exists();
+    constexpr auto entries = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System;
+    if (hadTarget && (!target.isDir() || !QDir(targetPath).isEmpty(entries))) {
+        if (error) *error = QStringLiteral("导出目录必须为空，不能覆盖已有内容。");
         return;
     }
-    if (QFileInfo::exists(root.filePath(QStringLiteral("assets")))) {
-        if (error) *error = QStringLiteral("导出目录中已存在 assets，请选择空目录。");
+
+    QTemporaryDir staged(QDir(target.absolutePath()).filePath(QStringLiteral(".pano-notes-XXXXXX")));
+    const QDir root(staged.filePath(QStringLiteral("notes")));
+    if (!staged.isValid() || !QDir().mkpath(root.path())) {
+        if (error) *error = QStringLiteral("无法创建导出临时目录。");
         return;
     }
-    QString copyError;
-    if (!copyDirectoryContents(QDir(m_session->bookDirectory()).filePath(QStringLiteral("assets")),
-                               root.filePath(QStringLiteral("assets")), &copyError)) {
-        if (error) *error = copyError;
+    QStringList documents;
+    for (const Note &note : m_session->notes()->notes())
+        documents.append(note.markdown);
+    if (!NoteDocumentExporter::copyReferencedAssets(m_session->bookDirectory(), documents,
+                                                   root.path(), error)) {
         return;
     }
+
     int sequence = 0;
-    std::function<void(const QString &, const QDir &, const QString &)> writeGroup =
+    std::function<bool(const QString &, const QDir &, const QString &)> writeGroup =
         [&](const QString &parentId, const QDir &dir, const QString &assetPrefix) {
             QStringList childIds = m_session->noteTree().childIds(parentId);
             const int sortMode = m_noteSortCombo ? m_noteSortCombo->currentIndex() : 0;
@@ -2924,9 +2852,12 @@ void ReaderWorkspace::exportBookMarkdown(const QString &directory, QString *erro
                         targetName = QStringLiteral("%1-%2").arg(name).arg(suffix++);
                     if (!dir.mkpath(targetName)) {
                         if (error) *error = QStringLiteral("无法创建分组目录：%1").arg(targetName);
-                        return;
+                        return false;
                     }
-                    writeGroup(node->id, QDir(dir.filePath(targetName)), assetPrefix + QStringLiteral("../"));
+                    if (!writeGroup(node->id, QDir(dir.filePath(targetName)),
+                                    assetPrefix + QStringLiteral("../"))) {
+                        return false;
+                    }
                 } else {
                     const Note *note = m_session->note(node->noteId);
                     if (!note)
@@ -2935,25 +2866,62 @@ void ReaderWorkspace::exportBookMarkdown(const QString &directory, QString *erro
                     const QString name = QStringLiteral("%1-%2.md")
                                              .arg(sequence, 2, 10, QLatin1Char('0'))
                                              .arg(safeExportName(note->displayTitle()));
+                    QString body;
+                    if (!NoteDocumentExporter::rewriteImagePaths(note->markdown, assetPrefix, &body, error))
+                        return false;
                     QSaveFile file(dir.filePath(name));
                     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
                         if (error) *error = QStringLiteral("无法写入：%1").arg(name);
-                        return;
+                        return false;
                     }
                     QTextStream stream(&file);
                     stream.setEncoding(QStringConverter::Utf8);
                     stream << "# " << note->displayTitle() << "\n\n"
-                           << rewriteAssetLinks(note->markdown, assetPrefix);
+                           << body;
                     if (!note->markdown.endsWith(QLatin1Char('\n')))
                         stream << '\n';
                     if (!file.commit()) {
                         if (error) *error = QStringLiteral("写入失败：%1").arg(name);
-                        return;
+                        return false;
                     }
                 }
             }
+            return true;
         };
-    writeGroup(QString(), root, QString());
+    if (!writeGroup(QString(), root, QString()))
+        return;
+
+    const QFileInfo currentTarget(targetPath);
+    if (!externalExportPath(m_session->libraryDirectory(), currentTarget)
+        || currentTarget.exists() != hadTarget
+        || (hadTarget && (!currentTarget.isDir() || !QDir(targetPath).isEmpty(entries)))) {
+        if (error) *error = QStringLiteral("导出目录已变更，无法发布。");
+        return;
+    }
+    if (!hadTarget) {
+        if (!QDir().rename(root.path(), targetPath) && error)
+            *error = QStringLiteral("无法发布笔记导出目录。");
+        return;
+    }
+
+    // Preserve the permissions and ownership of a user-selected empty directory.
+    const QDir destination(targetPath);
+    QStringList published;
+    for (const QString &name : root.entryList(entries)) {
+        if (!QDir().rename(root.filePath(name), destination.filePath(name))) {
+            bool rolledBack = true;
+            for (const QString &previous : std::as_const(published)) {
+                if (!QDir().rename(destination.filePath(previous), root.filePath(previous)))
+                    rolledBack = false;
+            }
+            if (error) {
+                *error = rolledBack ? QStringLiteral("无法发布笔记导出目录。")
+                                    : QStringLiteral("导出失败，部分输出仍保留在目标目录。");
+            }
+            return;
+        }
+        published.append(name);
+    }
 }
 
 void ReaderWorkspace::exportBookJson(const QString &path, QString *error)
@@ -2962,16 +2930,9 @@ void ReaderWorkspace::exportBookJson(const QString &path, QString *error)
         if (error) *error = QStringLiteral("会话不可用。");
         return;
     }
-    if (QFileInfo::exists(path)) {
-        if (error) *error = QStringLiteral("导出目标已存在，请选择其他文件名。");
-        return;
-    }
-    const QFileInfo targetInfo(path);
-    const QString targetAbsolute = QDir::cleanPath(targetInfo.absoluteFilePath());
-    const QString bookRoot = QDir::cleanPath(QDir(m_session->bookDirectory()).absolutePath());
-    if (targetAbsolute == bookRoot || targetAbsolute.startsWith(bookRoot + QLatin1Char('/'))
-        || canonicalInside(bookRoot, targetAbsolute) || QFileInfo(targetInfo.absolutePath()).isSymLink()) {
-        if (error) *error = QStringLiteral("不能把导出文件写入原书籍目录或符号链接路径。");
+    const QFileInfo target(path);
+    if (target.exists() || !externalExportPath(m_session->libraryDirectory(), target)) {
+        if (error) *error = QStringLiteral("导出目标已存在或不允许写入该路径。");
         return;
     }
     QJsonArray notes;

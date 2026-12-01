@@ -152,12 +152,13 @@ PdfView::~PdfView()
     m_renderer.blockSignals(true);
 }
 
-bool PdfView::openFile(const QString &filePath, QString *errorMessage)
+bool PdfView::openFile(const QString &filePath, QString *errorMessage,
+                       const QString &expectedSha256)
 {
     closeDocument();
 
     QString error;
-    if (!m_document.load(filePath, &error)) {
+    if (!m_document.load(filePath, &error, expectedSha256)) {
         if (errorMessage)
             *errorMessage = error;
         emit statusMessage(error);

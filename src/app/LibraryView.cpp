@@ -113,7 +113,6 @@ LibraryView::LibraryView(LibraryManager *manager, SettingsManager *settings, QWi
     buildUi();
     if (m_manager) {
         connect(m_manager, &LibraryManager::libraryChanged, this, &LibraryView::refresh);
-        connect(m_manager, &LibraryManager::libraryChanged, this, &LibraryView::refreshBooks);
     }
     refresh();
 }
@@ -571,7 +570,7 @@ void LibraryView::refreshBooks()
     const QString query = m_search ? m_search->text().trimmed() : QString();
 
     QVector<ShelfRecord> folders;
-    QVector<BookInfo> books = m_manager->books(true);
+    QVector<BookInfo> books = m_manager->books(true, false);
     QVector<BookInfo> filtered;
     filtered.reserve(books.size());
 

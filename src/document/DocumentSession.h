@@ -103,6 +103,7 @@ public:
                                 const QVector<Note> &notes, const NoteTree &tree);
     void notifyReadingDataChanged();
     QString assetsDirectory() const;
+    QString libraryDirectory() const;
     QString bookDirectory() const;
 
     bool writeAsset(const QString &prefix, const QString &extension, const QByteArray &bytes,

@@ -91,10 +91,15 @@ int main()
     image.write("PNG");
     image.close();
 
+    QFile unrelated(QDir(bookDir).filePath(QStringLiteral("assets/unrelated.png")));
+    check(unrelated.open(QIODevice::WriteOnly) && unrelated.write("other note") > 0,
+          "create unrelated attachment");
+    unrelated.close();
+    const QString markdown = QStringLiteral("![图]\n\n[图]: <assets/img.png>\n\n"
+                                           "    ![example](assets/unrelated.png)\n");
     QString reportDir;
-    check(NoteDocumentExporter::publishReport(bookDir,
-                                              QStringLiteral("![图](assets/img.png)\n\n正文\n"),
-                                              &reportDir, &error), "publish report with asset");
+    check(NoteDocumentExporter::publishReport(bookDir, markdown, &reportDir, &error),
+          "publish report with a shortcut image reference");
     check(QFile::exists(QDir(reportDir).filePath(QStringLiteral("report.md"))), "report.md written");
     check(QFile::exists(QDir(reportDir).filePath(QStringLiteral("assets/img.png"))), "asset copied");
     check(QFile::exists(QDir(reportDir).filePath(QStringLiteral(".pano-report"))),
@@ -107,6 +112,20 @@ int main()
           "zip target inside book rejected");
     QTemporaryDir zipTemp;
     check(zipTemp.isValid(), "temporary zip directory");
+    const QDir output(zipTemp.path());
+    const QString singleNote = output.filePath(QStringLiteral("One note.md"));
+    check(NoteDocumentExporter::writeNoteMarkdown(bookDir, QStringLiteral("笔记"),
+                                                   markdown, singleNote, &error),
+          "export single note with a shortcut image reference");
+    QFile exportedNote(singleNote);
+    check(exportedNote.open(QIODevice::ReadOnly)
+              && exportedNote.readAll().contains("[图]: <One%20note.assets/assets/img.png>")
+              && QFile::exists(output.filePath(QStringLiteral("One note.assets/assets/img.png")))
+              && !QFile::exists(output.filePath(QStringLiteral("One note.assets/assets/unrelated.png"))),
+          "rewrite image destination and copy only the referenced asset");
+    check(!NoteDocumentExporter::writeNoteMarkdown(bookDir, QStringLiteral("笔记"),
+                                                    markdown, singleNote, &error),
+          "existing Markdown export is not overwritten");
     const QString zipPath = QDir(zipTemp.path()).filePath(QStringLiteral("report.zip"));
     check(NoteDocumentExporter::writeZip(reportDir, zipPath, QStringLiteral("测试书"), &error),
           "write zip");

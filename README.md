@@ -80,7 +80,7 @@ Phase 0 的 PDF Demo 和 Phase 3.0 Markdown Demo 归档在 [`demo/`](demo/)，�
   删除线、行内/显示公式、矩阵与分段函数；图片和区域截图保存在书库 `assets/`。编辑器
   支持格式工具栏、预览查找、字号持久化、保存继续/确定/取消，草稿在保存成功前不写入
   书库。笔记树支持按标题/正文过滤，并可将当前笔记导出为 Markdown、按树层级导出全部
-  笔记或导出 JSON；导出时会复制相对图片资源。
+  笔记或导出 JSON；Markdown 导出仅复制相应笔记实际引用的本地图片。
 - 阅读笔记：右栏提供“阅读笔记 / 笔记总览”，按书、分组或单篇笔记生成连续 Markdown；
   整书报告发布到 `export/report/report.md`，分组/单篇使用临时报告；支持目录、查找、
   字号、刷新、过期提示，以及携带真实资源的 ZIP 导出。文本/区域摘录可直接新建或追加
@@ -232,7 +232,7 @@ Markdown Demo 依赖准备与详细说明见 [`demo/markdown/README.md`](demo/ma
     source.pdf       # 仅拷贝模式
     cover.png
     assets/
-  bookshelf/shelves.json
+  shelves/shelves.json
   state/reading.json
   state/history.json
   .pending-delete/    # 永久删除隔离与恢复标记
@@ -316,8 +316,8 @@ PANO_CONFIG_DIR=/tmp/pano-config QT_QPA_PLATFORM=offscreen \
 - 搜索只针对 PDF 文本层；扫描 PDF 无可搜索文本。文字选择限制在单页；不支持 OCR 或
   PDF 导出；双栏论文跨栏选区仍建议人工复核。
 - P01 大 PDF 打开性能只做了文档加载/首屏测量（864 页扫描件：load 5 ms、几何 97 ms、
-  首屏 45 ms，本机 Qt PDF）；应用打开路径仍同步计算全文件 SHA-256，约 1 秒，异步化
-  留待后续阶段。
+  首屏 45 ms，本机 Qt PDF）。应用打开时在同一只读文件上计算一次 SHA-256 并加载 PDF。
+  这一步仍同步执行，大文件异步校验留待后续阶段。
 - 全屏只保留阅读画布和右上角退出按钮，F11/Esc 可用；工具栏/菜单在部分主题下仍有细节
   样式可打磨。
 - 多文档切换、缩略图快速切换、真实拖拽手势和大书库回归仍需人工验收。

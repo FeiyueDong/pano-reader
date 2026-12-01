@@ -21,6 +21,12 @@ public:
     static bool writeZip(const QString &reportDirectory, const QString &zipPath,
                          const QString &rootName, QString *error);
     static QStringList referencedAssets(const QString &markdown);
+    static bool copyReferencedAssets(const QString &bookDirectory, const QStringList &documents,
+                                     const QString &targetDirectory, QString *error);
+    static bool rewriteImagePaths(const QString &markdown, const QString &prefix,
+                                  QString *result, QString *error);
+    static bool writeNoteMarkdown(const QString &bookDirectory, const QString &title,
+                                  const QString &markdown, const QString &path, QString *error);
 };
 
 } // namespace pano
