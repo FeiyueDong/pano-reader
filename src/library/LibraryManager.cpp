@@ -149,6 +149,15 @@ QStringList LibraryManager::diagnostics(bool includeBookDocuments) const
     QStringList messages = m_store->diagnostics() + m_recoveryDiagnostics;
     if (!includeBookDocuments)
         return messages;
+    const QDir root(rootPath());
+    const auto pending = QDir(root.filePath(QStringLiteral(".pending-import")))
+        .entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot);
+    for (const QString &record : pending)
+        messages.append(tr("书籍导入有待检查的事务记录：.pending-import/%1").arg(record));
+    const auto stages = root.entryList({QStringLiteral(".pano-import-*")},
+                                        QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
+    for (const QString &stage : stages)
+        messages.append(tr("导入暂存目录待检查：%1").arg(stage));
     for (const BookRecord &record : m_data.books) {
         BookDocument document;
         QString error;
@@ -228,6 +237,8 @@ BookInfo LibraryManager::readBookInfo(const BookRecord &record, bool includeRead
     info.importedAt = document.importedAt;
     info.mode = document.mode;
     info.sourcePath = document.sourcePath;
+    info.sourcePathHint = document.sourcePathHint;
+    info.sourceUnbound = document.mode == ImportMode::Reference && document.sourcePath.isEmpty();
     info.sha256 = document.sha256;
     info.sizeBytes = document.sizeBytes;
     const QString cover = QDir(bookDirectory).filePath(QStringLiteral("cover.png"));
@@ -921,6 +932,8 @@ QString LibraryManager::absoluteSourcePath(const BookRecord &record, const BookD
                                            QString *errorMessage) const
 {
     if (document.mode == ImportMode::Reference) {
+        if (document.sourcePath.isEmpty())
+            return {};
         const QString override = m_store->sourceOverride(record.id);
         const QString path = override.isEmpty() ? document.sourcePath : override;
         if (!isPortableAbsolutePath(path)) {

@@ -154,6 +154,19 @@ void MainWindow::buildUi()
     m_libraryView->setOpenBookHandler([this](const QString &bookId, QString *error) {
         return openBook(bookId, error);
     });
+    m_libraryView->setSnapshotHandler([this](const QStringList &ids,
+                                             QHash<QString, QSet<QString>> *drafts, QString *error) {
+        for (DocumentSession *session : std::as_const(m_sessions)) {
+            if (!ids.isEmpty() && !ids.contains(session->bookId()))
+                continue;
+            if (!session->saveNow(error))
+                return false;
+            const QSet<QString> assets = session->workspace()->draftAssets();
+            if (!assets.isEmpty())
+                drafts->insert(session->bookId(), assets);
+        }
+        return true;
+    });
     m_libraryView->setBeforeBookChangeHandler([this](const QString &bookId) {
         return closeSessionForBook(bookId);
     });

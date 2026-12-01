@@ -114,8 +114,13 @@
 - `id` 与 `library.json` 中的书籍 ID 一致。
 - `source.mode` 为 `copy` 或 `reference`。
 - `copy` 的 `source.path` 是书籍目录内的相对路径（通常是 `source.pdf`）。
-- `reference` 的 `source.path` 是绝对值路径，作为可移植的默认值；本机重定位优先使用
+- `reference` 的 `source.path` 是绝对路径，作为可移植的默认值；本机重定位优先使用
   `sources.json` 中的覆盖路径。
+- 轻量归档恢复的映射书籍使用 schema 3，`source.path` 可为 `null`。可选的绝对
+  `source.path_hint` 仅用于定位提示，待定位书籍不读本机覆盖。正式绑定需核验 SHA-256，
+  清除该书可能残留的覆盖并写入实际路径。拷贝书籍可保留内部相对路径并等待补回文件。
+  普通新导入继续使用 schema 2，schema 3 不降级。归档协议见
+  [数据交换格式](data-exchange-formats.md)。
 - `sha256` 为小写十六进制 SHA-256；导入、打开和更换源文件时必须校验。哈希不一致时
   必须拒绝并提示，不能静默绑定。
 - `size_bytes` 为源 PDF 字节数。

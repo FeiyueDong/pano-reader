@@ -5,6 +5,7 @@
 #include <QCompleter>
 #include <QDialogButtonBox>
 #include <QEventLoop>
+#include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QInputDialog>
@@ -71,6 +72,7 @@ public:
         m_target->setWordWrap(true);
         layout->addWidget(m_target);
         m_progress = new QProgressBar(this);
+        m_count = count;
         m_progress->setRange(0, count);
         layout->addWidget(m_progress);
         m_cancel = new QPushButton(tr("取消"), this);
@@ -90,6 +92,22 @@ public:
             delete worker;
         };
         io.cancelled = [this] { return m_cancelled.load(); };
+        m_elapsed.start();
+        io.progress = [this](const QString &name, qint64 current, qint64 total) {
+            const qint64 now = m_elapsed.elapsed();
+            const qint64 last = m_lastUpdate.load(std::memory_order_relaxed);
+            if (now - last < 90 && current != total)
+                return;
+            m_lastUpdate.store(now, std::memory_order_relaxed);
+            QMetaObject::invokeMethod(this, [this, name, current, total] {
+                if (m_cancelled.load())
+                    return;
+                m_target->setText(tr("%1\n%2 / %3 MiB").arg(name)
+                    .arg(current / (1024 * 1024)).arg(total / (1024 * 1024)));
+                m_progress->setRange(0, 1000);
+                m_progress->setValue(total > 0 ? int(std::clamp<qint64>(current * 1000 / total, 0, 1000)) : 0);
+            }, Qt::QueuedConnection);
+        };
         m_view.m_busy = true;
         emit m_view.commandStateChanged();
         show();
@@ -105,6 +123,7 @@ public:
     void next(int index, const QString &label)
     {
         m_target->setText(label);
+        m_progress->setRange(0, m_count);
         m_progress->setValue(index);
         QEventLoop loop;
         QTimer::singleShot(0, &loop, &QEventLoop::quit);
@@ -129,10 +148,21 @@ private:
     LibraryView &m_view;
     QString m_library;
     std::atomic_bool m_cancelled = false;
+    std::atomic<qint64> m_lastUpdate{-100};
+    QElapsedTimer m_elapsed;
+    int m_count = 0;
     QLabel *m_target = nullptr;
     QProgressBar *m_progress = nullptr;
     QPushButton *m_cancel = nullptr;
 };
+
+void LibraryView::withTask(const QString &title, const std::function<void(const LibraryIo &)> &operation)
+{
+    if (m_busy)
+        return;
+    Task task(*this, title, 0);
+    operation(task.io);
+}
 
 QVector<BatchResult> LibraryView::runBatch(const QString &action, const QStringList &targets,
     const std::function<BatchResult(const QString &, const LibraryIo &)> &operation)

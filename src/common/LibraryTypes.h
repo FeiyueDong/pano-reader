@@ -98,7 +98,8 @@ struct BookDocument : BookMetadata {
     QVector<DataIssue> issues;
     QString importedAt;
     ImportMode mode = ImportMode::Copy;
-    QString sourcePath; // copy: book-relative; reference: absolute
+    QString sourcePath; // copy: book-relative; reference: absolute or empty when unbound
+    QString sourcePathHint;
     QString sha256;
     qint64 sizeBytes = 0;
 };
@@ -116,6 +117,8 @@ struct BookInfo : BookMetadata {
     QString importedAt;
     ImportMode mode = ImportMode::Copy;
     QString sourcePath;
+    QString sourcePathHint;
+    bool sourceUnbound = false;
     QString sha256;
     qint64 sizeBytes = 0;
     QString coverPath;   // absolute, empty when unavailable

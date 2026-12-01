@@ -38,6 +38,7 @@ public:
     bool openExistingNote(const QString &noteId);
     QString currentNoteId() const { return m_note.id; }
     bool hasUnsavedChanges() const { return m_dirty; }
+    const QSet<QString> &draftAssets() const { return m_draftAssets; }
     bool commitIfDirty(QString *errorMessage);
     bool prepareToClose(QString *errorMessage);
     void insertMarkdown(const QString &text);

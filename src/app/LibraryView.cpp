@@ -882,7 +882,7 @@ bool LibraryView::canRunCommand(Command command) const
         return false;
     switch (command) {
     case Command::Information: case Command::NewShelf: case Command::Covers: case Command::List:
-    case Command::Sort: case Command::Filter:
+    case Command::Sort: case Command::Filter: case Command::ImportPackage:
         return true;
     case Command::RenameShelf: case Command::MoveShelf: case Command::DeleteShelf:
         return !targetShelfId().isEmpty();
@@ -917,7 +917,7 @@ bool LibraryView::canRunCommand(Command command) const
     const bool trash = currentNavigation().kind == Navigation::Trash;
     if (command == Command::Restore || command == Command::Delete)
         return trash;
-    if (command == Command::Verify)
+    if (command == Command::Verify || command == Command::ExportPackage)
         return valid > 0;
     if (trash)
         return false;
@@ -973,6 +973,8 @@ void LibraryView::runCommand(Command command)
     case Command::List: onViewModeToggled(false); break;
     case Command::Sort: m_sort->showPopup(); break;
     case Command::Filter: m_tagFilter->setFocus(); m_tagFilter->showPopup(); break;
+    case Command::ImportPackage: importBookPackages(); break;
+    case Command::ExportPackage: exportBookPackages(); break;
     }
 }
 
@@ -1421,6 +1423,8 @@ void LibraryView::showBookContextMenu(const QPoint &position)
         menu.addSeparator();
         add(&menu, tr("移入回收站"), C::Trash);
     }
+    menu.addSeparator();
+    add(&menu, tr("导出书籍包…"), C::ExportPackage);
     menu.exec(m_books->viewport()->mapToGlobal(position));
 }
 

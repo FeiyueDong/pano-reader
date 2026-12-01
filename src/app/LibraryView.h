@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QWidget>
+#include <QSet>
 
 #include <functional>
 
@@ -22,6 +23,8 @@ namespace pano {
 class LibraryManager;
 struct LibraryIo;
 struct BatchResult;
+struct ExchangeSnapshot;
+enum class ExchangeMode;
 class SettingsManager;
 
 // Library tab: navigation tree, book list with search/sort, and the selected
@@ -43,7 +46,7 @@ public:
     enum class Command {
         Information, NewShelf, RenameShelf, MoveShelf, DeleteShelf, Favorite, Unfavorite, Trash,
         Restore, Delete, Open, Edit, CustomCover, RestoreCover, AddTags, RemoveTags, ReadingState,
-        AddToShelf, RemoveFromShelf, Verify, Relocate, Convert, Covers, List, Sort, Filter
+        AddToShelf, RemoveFromShelf, Verify, Relocate, Convert, Covers, List, Sort, Filter, ImportPackage, ExportPackage
     };
     bool isBusy() const { return m_busy; }
     bool canRunCommand(Command command) const;
@@ -58,6 +61,9 @@ public:
     {
         m_openBook = std::move(handler);
     }
+
+    using SnapshotHandler = std::function<bool(const QStringList &, QHash<QString, QSet<QString>> *, QString *)>;
+    void setSnapshotHandler(SnapshotHandler handler) { m_prepareSnapshot = std::move(handler); }
 
 signals:
     void bookOpenRequested(const QString &bookId);
@@ -124,6 +130,11 @@ private:
         const std::function<BatchResult(const QString &, const LibraryIo &)> &operation);
     void showBatchResults(const QString &action, const QVector<BatchResult> &results);
     QHash<QString, QString> previewSourceMatches(const QVector<BookInfo> &books);
+    void exportBookPackages();
+    void importBookPackages();
+    bool chooseExchangeMode(const QString &title, ExchangeMode *mode);
+    bool makeSnapshot(const QStringList &ids, ExchangeSnapshot *snapshot, QString *error);
+    void withTask(const QString &title, const std::function<void(const LibraryIo &)> &operation);
     class Task;
     void setStatus(const QString &message);
     BookInfo selectedBook() const;
@@ -167,6 +178,7 @@ private:
     bool m_coverMode = true;
     std::function<bool(const QString &)> m_beforeBookChange;
     std::function<bool(const QString &, QString *)> m_openBook;
+    SnapshotHandler m_prepareSnapshot;
 };
 
 } // namespace pano

@@ -2713,6 +2713,11 @@ void ReaderWorkspace::locateSelectedNote()
     m_view->revealAnnotation(note->annotationId);
 }
 
+QSet<QString> ReaderWorkspace::draftAssets() const
+{
+    return m_noteDialog ? m_noteDialog->draftAssets() : QSet<QString>();
+}
+
 bool ReaderWorkspace::canRunNoteCommand(NoteCommand command) const
 {
     if (!m_session->canEditReadingData())

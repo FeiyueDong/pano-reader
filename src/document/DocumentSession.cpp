@@ -405,6 +405,11 @@ bool DocumentSession::saveNow(QString *errorMessage)
 {
     if (!m_loaded || !m_manager || !m_manager->isOpen())
         return true;
+    if (m_manager->store()->snapshotReadOnly()) {
+        if (errorMessage)
+            *errorMessage = tr("数据快照期间暂停保存。");
+        return false;
+    }
     // R01: saving formal reading data must never submit, close or reload a note
     // editor draft. The editor owns that lifecycle (NoteEditDialog Ctrl+S).
     if (m_workspace)
@@ -509,6 +514,10 @@ void DocumentSession::scheduleAutosave()
 
 void DocumentSession::autosave()
 {
+    if (m_manager && m_manager->store()->snapshotReadOnly()) {
+        scheduleAutosave();
+        return;
+    }
     if (!m_dirty || !canEditReadingData())
         return;
     QString error;
@@ -539,6 +548,8 @@ void DocumentSession::scheduleReadingSave()
 
 bool DocumentSession::saveBookmarks(QString *errorMessage)
 {
+    if (m_manager && m_manager->store()->snapshotReadOnly())
+        return false;
     return m_bookmarkStore.save(errorMessage);
 }
 

@@ -14,10 +14,12 @@ class QPdfDocument;
 namespace pano {
 
 class LibraryStore;
+struct BookPackage;
 
 struct LibraryIo {
     std::function<void(const std::function<void()> &)> dispatch;
     std::function<bool()> cancelled;
+    std::function<void(const QString &, qint64, qint64)> progress;
 
     void run(const std::function<void()> &work) const
     {
@@ -76,6 +78,8 @@ public:
     bool importBooks(const QStringList &paths, ImportMode mode, bool allowDuplicate,
                      QStringList *importedIds, QStringList *duplicates,
                      QString *errorMessage);
+    bool publishBookPackage(const BookPackage &book, QString *notice, QString *error);
+    bool checkExchangeReady(QString *error) const;
     QSet<QString> importedHashes() const;
     BatchResult importBook(const QString &path, ImportMode mode, bool allowDuplicate,
                            QSet<QString> &knownHashes, const LibraryIo &io = {});

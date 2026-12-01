@@ -40,11 +40,19 @@ public:
     bool saveReadingState(const LibraryData &data, QString *errorMessage);
     bool saveHistory(const LibraryData &data, QString *errorMessage);
 
+    static bool inspectDocument(const QString &filePath, QJsonObject *raw, BookDocument *document,
+                                QString *error);
+    static bool loadLibraryFile(const QString &path, LibraryData *data, QString *errorMessage);
+    static bool loadShelvesFile(const QString &path, LibraryData *data, QString *errorMessage);
+    static bool loadReadingFile(const QString &path, LibraryData *data, QString *errorMessage);
+    static bool loadHistoryFile(const QString &path, LibraryData *data, QString *errorMessage);
     bool readDocument(const QString &bookDirectory, BookDocument *document,
                       QString *errorMessage) const;
     bool writeDocument(const QString &bookDirectory, const BookDocument &document,
                        QString *errorMessage, bool allowUpgrade = false);
     bool checkLibraryWrite(QString *errorMessage) const;
+    bool snapshotReadOnly() const { return m_snapshotReadOnly; }
+    void setSnapshotReadOnly(bool locked) { m_snapshotReadOnly = locked; }
 
     bool readReadingData(const QString &bookDirectory, const QString &bookId,
                          QJsonArray *annotations, QJsonArray *notes, QJsonArray *noteTree,
@@ -64,10 +72,6 @@ public:
 private:
     bool acquireLock(const QString &rootPath, QString *errorMessage);
     void releaseLock();
-    bool loadLibraryFile(const QString &path, LibraryData *data, QString *errorMessage);
-    bool loadShelvesFile(const QString &path, LibraryData *data, QString *errorMessage);
-    bool loadReadingFile(const QString &path, LibraryData *data, QString *errorMessage);
-    bool loadHistoryFile(const QString &path, LibraryData *data, QString *errorMessage);
     bool loadSources(QString *errorMessage);
     bool updateSourceOverride(const QString &bookId, const QString &path, QString *errorMessage);
 
@@ -77,6 +81,7 @@ private:
     bool checkExternalChange(const QString &path, QString *errorMessage) const;
 
     bool m_open = false;
+    bool m_snapshotReadOnly = false;
     QString m_rootPath;
     QString m_libraryId;
     QLockFile *m_lock = nullptr;

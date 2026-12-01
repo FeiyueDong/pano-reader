@@ -317,6 +317,10 @@ void MainWindow::buildLibraryRibbon(SARibbonCategory *library)
     sources->addSmallAction(command(L::Relocate, "relocate", tr("重新定位"), "search"));
     sources->addSmallAction(command(L::Convert, "convert", tr("转换存储模式"), "settings"));
 
+    auto *exchange = library->addPanel(tr("数据交换"));
+    exchange->addSmallAction(command(L::ImportPackage, "importPackage", tr("导入书籍包"), "folder-input"));
+    exchange->addSmallAction(command(L::ExportPackage, "exportPackage", tr("导出书籍包"), "file-plus"));
+
     auto *views = library->addPanel(tr("视图"));
     auto *mode = new QActionGroup(this);
     for (QAction *action : {command(L::Covers, "covers", tr("封面"), "layout-grid"),

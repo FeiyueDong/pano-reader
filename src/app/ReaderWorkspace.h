@@ -80,6 +80,7 @@ public:
         NewNote, NewGroup, Edit, Rename, Move, Up, Down, Delete, Link, Unlink, Locate,
         Review, Markdown, BookMarkdown, Json
     };
+    QSet<QString> draftAssets() const;
     bool canRunNoteCommand(NoteCommand command) const;
     void runNoteCommand(NoteCommand command);
     void setFullscreenMode(bool fullscreen);

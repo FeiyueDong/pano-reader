@@ -4,8 +4,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QJsonArray>
+#include <QTemporaryDir>
 
 #include "common/JsonUtils.h"
+#include "exchange/DataExchange.h"
 #include "pdf/PdfDocument.h"
 #include "storage/LibraryStore.h"
 
@@ -187,6 +190,124 @@ BatchResult LibraryManager::importBook(const QString &path, ImportMode mode, boo
     result.detail.clear();
     emit libraryChanged();
     return result;
+}
+
+} // namespace pano
+
+namespace pano {
+
+bool LibraryManager::checkExchangeReady(QString *error) const
+{
+    if (!m_store->checkLibraryWrite(error))
+        return false;
+    for (const QString &name : {QStringLiteral(".pending-delete"), QStringLiteral(".pending-import")}) {
+        const QString path = QDir(rootPath()).filePath(name);
+        const QFileInfo info(path);
+        if (info.isSymLink() || (info.exists() && (!info.isDir()
+            || !QDir(path).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty()))) {
+            if (error)
+                *error = QStringLiteral("有待检查的书库事务，请查看诊断：%1").arg(path);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool LibraryManager::publishBookPackage(const BookPackage &book, QString *notice, QString *error)
+{
+    const auto fail = [error](const QString &reason) {
+        if (error)
+            *error = reason;
+        return false;
+    };
+    if (!checkExchangeReady(error))
+        return false;
+    const QFileInfo stage(book.directory);
+    if (!book.staging || stage.absolutePath() != book.staging->path() || stage.isSymLink()
+        || stage.canonicalFilePath() != stage.absoluteFilePath() || !isPathInside(stage.absolutePath(), rootPath())
+        || QFileInfo(stage.absolutePath()).absolutePath() != rootPath())
+        return fail(QStringLiteral("导入暂存目录不安全。"));
+    QJsonObject raw;
+    BookDocument verified;
+    if (!LibraryStore::inspectDocument(QDir(book.directory).filePath(QStringLiteral("document.json")),
+                                        &raw, &verified, error))
+        return false;
+    if (verified.id != book.document.id || hasBook(verified.id))
+        return fail(QStringLiteral("书籍 ID 已存在或导入预检已失效。"));
+
+    const QString directory = targetDirectory(verified.title);
+    const QString target = QDir(rootPath()).filePath(directory);
+    if (!PackageArchive::safeMember(directory))
+        return fail(QStringLiteral("生成的书籍目录不满足跨平台路径要求，请先修改书名。"));
+    const QString books = QDir(rootPath()).filePath(QStringLiteral("books"));
+    if (QFileInfo(books).canonicalFilePath() != books || QFileInfo(books).isSymLink())
+        return fail(QStringLiteral("目标书籍目录不安全。"));
+
+    const QDir root(rootPath());
+    if (!root.mkpath(QStringLiteral(".pending-import")))
+        return fail(QStringLiteral("无法创建导入事务记录目录。"));
+    const QString marker = root.filePath(QStringLiteral(".pending-import/%1.json").arg(verified.id));
+    QJsonObject recorded{{QStringLiteral("format"), QStringLiteral("pano-book-import-operation")},
+                         {QStringLiteral("schema_version"), 1}, {QStringLiteral("book_id"), verified.id},
+                         {QStringLiteral("directory"), directory}, {QStringLiteral("created_at"), utcNowIso()}};
+    if (book.reading.valid) {
+        recorded.insert(QStringLiteral("reading"), QJsonObject{
+            {QStringLiteral("page_index"), book.reading.pageIndex},
+            {QStringLiteral("page_point"), QJsonArray{book.reading.pagePoint.x(), book.reading.pagePoint.y()}},
+            {QStringLiteral("zoom"), book.reading.zoom}, {QStringLiteral("zoom_mode"), zoomModeToString(book.reading.zoomMode)},
+            {QStringLiteral("rotation"), book.reading.rotation}, {QStringLiteral("layout_mode"), book.reading.layoutMode},
+            {QStringLiteral("first_page_alone"), book.reading.firstPageAlone},
+            {QStringLiteral("updated_at"), book.reading.updatedAt}});
+    }
+    if (book.history.isValid())
+        recorded.insert(QStringLiteral("history"), utcIso(book.history));
+    if (QFileInfo::exists(marker) || QFileInfo(marker).isSymLink()
+        || !writeJsonObjectAtomic(marker, recorded, error))
+        return false;
+
+    if (QFileInfo::exists(target) || QFileInfo(target).isSymLink() || !QDir().rename(book.directory, target)) {
+        QFile::remove(marker);
+        return fail(QStringLiteral("无法无覆盖发布书籍目录：%1").arg(target));
+    }
+    LibraryData candidate = m_data;
+    BookRecord record;
+    record.id = verified.id;
+    record.directory = directory;
+    candidate.books.append(record);
+    if (!commitLibrary(candidate, error)) {
+        if (QDir().rename(target, book.directory)) {
+            QFile::remove(marker);
+        } else if (error) {
+            *error += QStringLiteral("。未能撤回新目录，请保留事务记录并检查：%1").arg(target);
+        }
+        return false;
+    }
+
+    QStringList issues;
+    QString auxError;
+    if (book.reading.valid) {
+        candidate = m_data;
+        candidate.reading.insert(record.id, book.reading);
+        if (m_store->saveReadingState(candidate, &auxError))
+            m_data.reading = std::move(candidate.reading);
+        else
+            issues.append(auxError);
+    }
+    if (book.history.isValid()) {
+        candidate = m_data;
+        candidate.history.insert(record.id, book.history);
+        if (m_store->saveHistory(candidate, &auxError))
+            m_data.history = std::move(candidate.history);
+        else
+            issues.append(auxError);
+    }
+    if (issues.isEmpty() && !QFile::remove(marker))
+        issues.append(QStringLiteral("未能清理导入记录"));
+    if (!issues.isEmpty() && notice)
+        *notice = QStringLiteral("书籍已导入，部分辅助状态待恢复。事务记录：%1。%2")
+            .arg(marker, issues.join(QStringLiteral("；")));
+    emit libraryChanged();
+    return true;
 }
 
 } // namespace pano

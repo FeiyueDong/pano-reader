@@ -149,13 +149,13 @@ void LibraryManager::refreshSourceStatus(BookInfo *book) const
     BookRecord record;
     record.id = book->id;
     record.directory = book->directory;
-    const QString override = document.mode == ImportMode::Reference
+    const QString override = document.mode == ImportMode::Reference && !book->sourceUnbound
         ? m_store->sourceOverride(book->id) : QString();
     QString error;
     const QString path = absoluteSourcePath(record, document, &error);
     book->sourceOverride = !override.isEmpty();
     book->resolvedSourcePath = path.isEmpty()
-        ? (book->sourceOverride ? override : document.sourcePath) : path;
+        ? (book->sourceOverride ? override : book->sourceUnbound ? book->sourcePathHint : document.sourcePath) : path;
     book->pdfPath.clear();
     book->sourceAvailable = false;
     book->sourceVerified = false;
@@ -168,7 +168,8 @@ void LibraryManager::refreshSourceStatus(BookInfo *book) const
     const QFileInfo file(path);
     if (!file.exists()) {
         book->sourceStatus = SourceStatus::Missing;
-        book->sourceError = QStringLiteral("源 PDF 不存在或当前系统无法解析路径。");
+        book->sourceError = book->sourceUnbound ? QStringLiteral("此书尚未绑定 PDF，请重新定位。")
+            : QStringLiteral("源 PDF 不存在或当前系统无法解析路径。");
         return;
     }
     if (!file.isFile() || !file.isReadable()) {
@@ -317,7 +318,13 @@ bool LibraryManager::relocateSource(const QString &bookId, const QString &path, 
         return fail(error, QStringLiteral("校验后书籍清单已变化，请重新预览。"));
     if (!m_store->checkLibraryWrite(error))
         return false;
-    if (document.mode == ImportMode::Reference) {
+    if (document.mode == ImportMode::Reference && document.sourcePath.isEmpty()) {
+        if (!m_store->clearSourceOverride(bookId, error))
+            return false;
+        document.sourcePath = candidate;
+        if (!m_store->writeDocument(record->directory, document, error))
+            return false;
+    } else if (document.mode == ImportMode::Reference) {
         if (!m_store->setSourceOverride(bookId, candidate, error))
             return false;
     } else {

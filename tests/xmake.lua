@@ -67,3 +67,13 @@ target("pano-report-probe")
     add_includedirs(project_src)
     add_includedirs(path.join(os.projectdir(), "third_party", "miniz"))
     if qt_prefix then add_rpathdirs(path.join(qt_prefix, "lib")) end
+
+target("pano-exchange-probe")
+    add_rules("qt.console")
+    add_files(path.join(tests, "exchange_probe.cpp"))
+    add_frameworks("QtCore", "QtGui", "QtPdf")
+    add_deps("pano-library")
+    add_includedirs(project_src)
+    add_defines('PANO_SAMPLE_PDF="' .. sample .. '"')
+    set_encodings("utf-8")
+    if qt_prefix then add_rpathdirs(path.join(qt_prefix, "lib")) end
