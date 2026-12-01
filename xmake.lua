@@ -30,6 +30,12 @@ option("build_markdown_demo")
     set_description("Build the Phase 3.0 Markdown + math demo")
 option_end()
 
+option("build_ribbon_demo")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Build the Phase 4.0.3.1 SARibbon integration demo")
+option_end()
+
 if is_plat("windows") then
     add_cxflags("/utf-8")
 end
@@ -54,4 +60,7 @@ if has_config("build_demo") then
 end
 if has_config("build_markdown_demo") then
     includes("demo/markdown/xmake.lua")
+end
+if has_config("build_ribbon_demo") then
+    includes("demo/ribbon/xmake.lua")
 end

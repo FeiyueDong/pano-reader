@@ -45,3 +45,13 @@ Qt 6（Widgets、Gui、Core、Pdf、Svg）按 Qt 自身许可证使用；本项�
 - 用途：在正式笔记模块内直接写入 ZIP，不依赖外部 `zip` 命令或系统压缩库。
 - 本地 `miniz_export.h` 仅定义空 `MINIZ_EXPORT`，用于静态链接；上游源码和许可证原文
   保存在同一目录。
+
+## SARibbon
+
+- 版本为 [v2.9.8](https://github.com/czyt1988/SARibbon/releases/tag/v2.9.8)。仅供可选的
+  `pano-ribbon-demo` 静态链接，构建配置见 [Ribbon Demo](../demo/ribbon/README.md)。
+- MIT 许可及 2020 czyt1988 版权声明原文见 [LICENSE-SARibbon](../demo/ribbon/LICENSE-SARibbon)。
+  核对该标签的静态库构建清单及资源清单，随库编入的内容包括 SARibbon 控件、同仓库的
+  SAColorWidgets 源码和内置主题及箭头、标题栏图形。上述目录与资源清单中未发现额外许可声明。
+  示例程序及其素材、QWindowKit 和子模块未随 Demo 集成。
+- Demo 的 PANO 命令图标继续使用仓库内现有资源及 Lucide 归属。

@@ -9,7 +9,7 @@
 ```bash
 # 默认：正式程序及内部静态库，不包含测试、诊断或 Demo
 xmake f -c -m debug --qt=/home/yue/Qt/6.12.0/gcc_64 \
-  --build_tests=n --build_tools=n --build_demo=n --build_markdown_demo=n
+  --build_tests=n --build_tools=n --build_demo=n --build_markdown_demo=n --build_ribbon_demo=n
 xmake -j4
 
 # 功能探针 / 性能诊断
@@ -18,9 +18,13 @@ xmake -j4
 xmake f -m debug --build_tools=y
 ```
 
-Demo 默认关闭，由两个独立根选项按需包含：
-`--build_demo=y`（Phase 0 PDF Demo，targets `pano-demo-*`）和
-`--build_markdown_demo=y`（Phase 3.0 Markdown Demo，target `pano-markdown-demo`）。
+Demo 默认关闭，由三个独立根选项按需包含：
+
+- `--build_demo=y` 启用 Phase 0 PDF Demo，目标以 `pano-demo-` 开头。
+- `--build_markdown_demo=y` 启用 Phase 3.0 Markdown Demo，目标为 `pano-markdown-demo`。
+- `--build_ribbon_demo=y` 启用 Phase 4.0.3.1 Ribbon Demo，目标为 `pano-ribbon-demo`。
+  在 [`demo/ribbon/README.md`](demo/ribbon/README.md) 中按当前 Qt SDK 与工具链准备静态依赖。
+
 局部 `demo/*/xmake.lua` 不是独立构建入口；修改 xmake 组织前后先用
 `xmake f -c` 清理配置，必要时删除 `build/.deps`、`build/.gens`、`build/.objs`、
 `build/.build_cache`，避免旧 target 缓存残留。
@@ -33,9 +37,10 @@ Demo 默认关闭，由两个独立根选项按需包含：
 - 视觉检查使用真实运行或离屏探针生成的截图；不要把“编译通过”当作视觉验收。
 - 探针是稀疏检查，不替代人工 GUI 测试。添加探针时优先覆盖数据安全、格式契约、
   坐标变换和持久化闭环，避免为每个控件写脆弱的 UI 测试。
-- 修改 `demo/` 时注意它是归档代码，由根工程按选项包含；根正式 target 不链接
-  Demo 源码。Phase 3.2 起 MD4C/JKQT 是正式笔记模块的正常依赖；关闭 Markdown Demo
-  只排除 Demo 自身目标，不排除正式渲染模块。
+- `demo/` 内的目标由根工程按选项包含，正式目标不链接 Demo 源码。Phase 3.2 起 MD4C/JKQT 是正式笔记模块的正常依赖；关闭 Markdown Demo
+  只排除 Demo 自身目标，不排除正式渲染模块。Ribbon Demo 的 SARibbon 依赖仅在该选项开启时探测。
+- Ribbon Demo 使用内存中的模拟工作区和独立应用命名空间。验证以 Demo 实际交互和构建隔离为主，
+  单独修改该 Demo 时无需运行正式功能探针。
 
 ## 数据安全（最高优先级）
 

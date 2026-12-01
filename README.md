@@ -122,11 +122,11 @@ Phase 0 的 PDF Demo 和 Phase 3.0 Markdown Demo 归档在 [`demo/`](demo/)，�
 
 ```bash
 xmake f -c -m debug --qt=/path/to/Qt/6.x.y/gcc_64 \
-  --build_tests=n --build_tools=n --build_demo=n --build_markdown_demo=n
+  --build_tests=n --build_tools=n --build_demo=n --build_markdown_demo=n --build_ribbon_demo=n
 xmake -j4
 ```
 
-默认只构建 `pano-reader` 及其内部静态库；测试探针、性能诊断和两个 Demo 都需要显式开启。
+默认只构建 `pano-reader` 及其内部静态库；测试探针、性能诊断和三个 Demo 都需要显式开启。
 正式程序现在需要 MD4C 和 JKQTMathText。默认在 `build/deps/jkqt/usr` 查找 JKQT、
 在 `build/deps/md4c/usr` 查找 MD4C；也可用 `JKQT_ROOT` / `MD4C_ROOT` 指向别的前缀。
 Linux 上首次准备可运行：
@@ -172,7 +172,7 @@ Windows 上的配置与构建（PowerShell，先执行过上面的 MD4C 与 JKQT
 
 ```powershell
 xmake f -c -p windows -a x64 -m release --qt=C:\Qt\6.x.y\msvc2022_64 `
-  --build_tests=n --build_tools=n --build_demo=n --build_markdown_demo=n
+  --build_tests=n --build_tools=n --build_demo=n --build_markdown_demo=n --build_ribbon_demo=n
 xmake -j4
 ```
 
@@ -180,7 +180,7 @@ xmake -j4
 
 ### 可选测试、诊断与 Demo
 
-四个独立选项默认均为 `n`；只有显式启用时才包含对应局部 xmake targets。切换选项后
+五个独立选项默认均为 `n`；只有显式启用时才包含对应局部 xmake targets。切换选项后
 建议先执行 `xmake f -c`，避免旧配置和目标缓存残留。
 
 ```bash
@@ -205,8 +205,9 @@ xmake build -j4 pano-markdown-demo
 ```
 
 Markdown Demo 依赖准备与详细说明见 [`demo/markdown/README.md`](demo/markdown/README.md)。
-关闭 Demo 时重新配置两个选项为 `n` 即可；正式目标名称（`pano-reader`、内部 `pano-*` 库）保持不变；
-探针名称仅在 `--build_tests=y` 时出现。
+Ribbon 技术验证 Demo 由 `--build_ribbon_demo=y` 单独启用，构建目标为 `pano-ribbon-demo`。
+固定依赖的准备方法见 [`demo/ribbon/README.md`](demo/ribbon/README.md)。
+三个 Demo 选项可以独立关闭。探针名称仅在 `--build_tests=y` 时出现。
 
 ## 运行
 
@@ -305,7 +306,7 @@ PANO_CONFIG_DIR=/tmp/pano-config QT_QPA_PLATFORM=offscreen \
 | `src/settings/` | 本机配置、主题、设置窗口 |
 | `docs/specification/` | 数据格式规范 |
 | `docs/development/` | 阶段需求、结果记录、截图 |
-| `demo/` | Phase 0 归档工程，独立构建 |
+| `demo/` | Phase 0、Markdown 和 Ribbon Demo，由根工程按选项包含 |
 | `tests/` | 九项确定性功能探针（`--build_tests=y`） |
 | `tools/` | 打开/渲染性能诊断（`--build_tools=y`）与示例 PDF 构建脚本 |
 | `src/buildcfg/` | 按模块拆分的 xmake 目标定义 |
