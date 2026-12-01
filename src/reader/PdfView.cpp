@@ -231,8 +231,40 @@ bool PdfView::hasDocument() const
     return m_document.isLoaded();
 }
 
+bool PdfView::isEditingTool(Tool tool)
+{
+    return tool != Tool::Select && tool != Tool::Hand
+        && tool != Tool::TextSelect && tool != Tool::RegionSelect;
+}
+
+void PdfView::setAnnotationsReadOnly(bool readOnly)
+{
+    if (readOnly && isEditingTool(m_tool))
+        setTool(Tool::Select);
+    m_annotationsReadOnly = readOnly;
+    m_annotations.setReadOnly(readOnly);
+}
+
+bool PdfView::requestAnnotationEdit(QString *error)
+{
+    QString reason;
+    if (m_editGuard ? m_editGuard(&reason) : !m_annotationsReadOnly)
+        return true;
+    if (reason.isEmpty())
+        reason = tr("标注和笔记当前受保护。");
+    if (error)
+        *error = reason;
+    else
+        emit statusMessage(reason);
+    return false;
+}
+
 void PdfView::setTool(Tool tool)
 {
+    if (m_annotationsReadOnly && isEditingTool(tool)) {
+        emit statusMessage(tr("标注和笔记当前受保护。"));
+        return;
+    }
     if (m_regionCapture)
         cancelTransientInteraction();
     if (m_tool == tool)
@@ -815,6 +847,8 @@ void PdfView::deleteAnnotation(const QString &annotationId, bool confirmed)
         return;
     }
 
+    if (!requestAnnotationEdit())
+        return;
     const Annotation copy = *annotation;
     m_undoStack.push(new RemoveAnnotationsCommand(&m_annotations, {copy}));
     if (m_selectedId == annotationId) {
@@ -850,7 +884,7 @@ void PdfView::applyStyleToAnnotation(const QString &annotationId, const Annotati
     if (after.style.strokeColor.alpha() == 0)
         after.style.strokeColor.setAlpha(255);
     after.modifiedAt = nowIsoUtc();
-    if (after.style.equals(annotation->style))
+    if (after.style.equals(annotation->style) || !requestAnnotationEdit())
         return;
     m_undoStack.push(new ModifyAnnotationCommand(&m_annotations, *annotation, after, nullptr, true));
     emit statusMessage(tr("已修改批注样式"));
@@ -2236,8 +2270,7 @@ QString PdfView::addTextAnnotation(const QPdfSelection &selection, int pageIndex
     annotation.textStart = selection.startIndex();
     annotation.textEnd = selection.endIndex();
     annotation.text = selection.text();
-    addAnnotation(annotation, true);
-    return annotation.id;
+    return addAnnotation(annotation, true) ? annotation.id : QString();
 }
 
 QString PdfView::createTextAnnotationFromSelection(AnnotationType type,
@@ -2267,7 +2300,8 @@ QString PdfView::createRegionAnnotation(bool highlighter, const AnnotationStyle 
     annotation.rect = m_regionSelection.normalized();
     if (annotation.rect.width() < 2 || annotation.rect.height() < 2)
         return QString();
-    addAnnotation(annotation, true);
+    if (!addAnnotation(annotation, true))
+        return {};
     clearTemporarySelections();
     return annotation.id;
 }
@@ -2458,10 +2492,8 @@ bool PdfView::submitContentAnnotation(Annotation annotation, QString *error)
     Annotation validated;
     if (!Annotation::fromJson(annotation.toJson(), &validated, error))
         return false;
-    if (insert) {
-        addAnnotation(annotation, true);
-        return true;
-    }
+    if (insert)
+        return addAnnotation(annotation, true, error);
     const auto *original = m_annotations.find(annotation.id);
     if (!original || original->type != annotation.type || original->pageIndex != annotation.pageIndex) {
         if (error)
@@ -2471,6 +2503,8 @@ bool PdfView::submitContentAnnotation(Annotation annotation, QString *error)
     if (original->content == annotation.content && original->rect == annotation.rect
         && original->style.equals(annotation.style))
         return true;
+    if (!requestAnnotationEdit(error))
+        return false;
     annotation.createdAt = original->createdAt;
     annotation.modifiedAt = nowIsoUtc();
     m_undoStack.push(new ModifyAnnotationCommand(&m_annotations, *original, annotation));
@@ -2571,7 +2605,9 @@ bool PdfView::pasteAnnotation(const QPointF &viewPos)
         annotation.pageIndex = page;
         annotation.id.clear();
         annotation.createdAt = nowIsoUtc();
-        if (annotation.type == AnnotationType::Image) {
+        if (!requestAnnotationEdit())
+        return false;
+    if (annotation.type == AnnotationType::Image) {
             QSize sourceSize;
             const QString imported = m_importImage ? m_importImage(imageBytes, &sourceSize, &error) : QString();
             if (imported.isEmpty()) {
@@ -2612,6 +2648,8 @@ bool PdfView::duplicateSelected()
         emit statusMessage(tr("当前没有可复制的图形标注"));
         return false;
     }
+    if (!requestAnnotationEdit())
+        return false;
     Annotation copy = *annotation;
     copy.id = newAnnotationId();
     copy.createdAt = nowIsoUtc();
@@ -3131,7 +3169,7 @@ void PdfView::updateAnnotationDrag(const QPointF &viewPos)
 void PdfView::finishAnnotationDrag()
 {
     const bool changed = m_dragMoved && !m_editId.isEmpty();
-    if (changed) {
+    if (changed && requestAnnotationEdit()) {
         m_draft.modifiedAt = nowIsoUtc();
         m_undoStack.push(new ModifyAnnotationCommand(&m_annotations, m_editOriginal, m_draft));
         emit statusMessage(tr("已修改批注位置或大小"));
@@ -3167,8 +3205,10 @@ void PdfView::createTextAnnotation(const QPdfSelection &selection, int pageIndex
     addTextAnnotation(selection, pageIndex, type, m_defaultStyle);
 }
 
-void PdfView::addAnnotation(const Annotation &annotation, bool selectAfter)
+bool PdfView::addAnnotation(const Annotation &annotation, bool selectAfter, QString *error)
 {
+    if (!requestAnnotationEdit(error))
+        return false;
     Annotation copy = annotation;
     if (copy.id.isEmpty())
         copy.id = newAnnotationId();
@@ -3179,6 +3219,7 @@ void PdfView::addAnnotation(const Annotation &annotation, bool selectAfter)
     if (selectAfter)
         selectAnnotation(copy.id);
     emit statusMessage(tr("已添加%1").arg(annotationTypeDisplayName(copy.type)));
+    return true;
 }
 
 void PdfView::setSearchHighlights(const QHash<int, QVector<QRectF>> &highlights,
@@ -3388,6 +3429,10 @@ void PdfView::commitErase()
         m_eraseLastView = QPointF();
         m_dragMode = DragMode::None;
         viewport()->update();
+        return;
+    }
+    if (!requestAnnotationEdit()) {
+        cancelErase();
         return;
     }
     m_undoStack.push(new RemoveAnnotationsCommand(&m_annotations, m_eraseRemoved));

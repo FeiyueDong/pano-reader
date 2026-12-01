@@ -14,6 +14,7 @@
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLineEdit>
+#include <QLabel>
 #include <QMimeDatabase>
 #include <QPushButton>
 #include <QUrl>
@@ -24,6 +25,27 @@
 
 namespace pano {
 namespace {
+
+QString localLinkError(const QString &path)
+{
+    const QFileInfo file(path);
+    const QString suffix = file.suffix().toLower();
+    static const QHash<QString, QString> types{
+        {QStringLiteral("pdf"), QStringLiteral("application/pdf")},
+        {QStringLiteral("txt"), QStringLiteral("text/plain")},
+        {QStringLiteral("png"), QStringLiteral("image/png")},
+        {QStringLiteral("jpg"), QStringLiteral("image/jpeg")},
+        {QStringLiteral("jpeg"), QStringLiteral("image/jpeg")},
+        {QStringLiteral("webp"), QStringLiteral("image/webp")},
+        {QStringLiteral("bmp"), QStringLiteral("image/bmp")}
+    };
+    if (!file.isAbsolute() || !file.isFile() || file.isSymLink() || file.isExecutable()
+        || !types.contains(suffix))
+        return QObject::tr("请选择可用的 PDF、TXT、PNG、JPEG、WebP 或 BMP 普通文件。");
+    const auto mime = QMimeDatabase().mimeTypeForFile(path, QMimeDatabase::MatchContent);
+    return mime.name() == types.value(suffix)
+        ? QString() : QObject::tr("文件内容与其扩展名不符。");
+}
 
 bool editLink(QWidget *parent, AnnotationContent &content)
 {
@@ -47,19 +69,27 @@ bool editLink(QWidget *parent, AnnotationContent &content)
     form->addRow(QObject::tr("类型"), type);
     form->addRow(QObject::tr("目标"), target);
     form->addRow(QObject::tr("名称"), label);
+    auto *hint = new QLabel(&dialog);
+    hint->setWordWrap(true);
+    form->addRow(hint);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
     const auto refresh = [&] {
         const bool file = type->currentData() == QLatin1String("file");
         choose->setVisible(file);
         location->setPlaceholderText(file ? QObject::tr("绝对路径") : QStringLiteral("https://example.org"));
-        buttons->button(QDialogButtonBox::Ok)->setEnabled(
-            isValidAnnotationTarget(type->currentData().toString(), location->text().trimmed()));
+        const QString path = location->text().trimmed();
+        const bool valid = isValidAnnotationTarget(type->currentData().toString(), path);
+        const QString error = file && valid ? localLinkError(path) : QString();
+        hint->setText(error);
+        hint->setVisible(!error.isEmpty());
+        buttons->button(QDialogButtonBox::Ok)->setEnabled(valid && error.isEmpty());
     };
     QObject::connect(location, &QLineEdit::textChanged, &dialog, refresh);
     QObject::connect(type, &QComboBox::currentIndexChanged, &dialog, refresh);
     QObject::connect(choose, &QPushButton::clicked, &dialog, [&] {
-        const auto path = QFileDialog::getOpenFileName(&dialog, QObject::tr("选择链接文件"));
+        const auto path = QFileDialog::getOpenFileName(&dialog, QObject::tr("选择链接文件"), {},
+            QObject::tr("PDF、文本和图片 (*.pdf *.txt *.png *.jpg *.jpeg *.webp *.bmp)"));
         if (!path.isEmpty())
             location->setText(QDir::fromNativeSeparators(path));
     });
@@ -108,16 +138,31 @@ bool editTextStyle(QWidget *parent, AnnotationStyle &style)
     form->addRow(QObject::tr("字号"), size);
     form->addRow(QObject::tr("对齐"), alignment);
     form->addRow(QObject::tr("文字颜色"), color);
+    QColor borderColor = style.strokeColor;
+    auto *border = new QPushButton(borderColor.name(QColor::HexArgb), &dialog);
+    form->addRow(QObject::tr("边框颜色"), border);
+    QObject::connect(border, &QPushButton::clicked, &dialog, [&] {
+        const QColor next = QColorDialog::getColor(borderColor, &dialog, QObject::tr("边框颜色"));
+        if (next.isValid()) {
+            borderColor = next;
+            border->setText(next.name(QColor::HexArgb));
+        }
+    });
+    const QString initialFont = font->currentFont().family();
+    const double initialSize = size->value();
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     if (dialog.exec() != QDialog::Accepted)
         return false;
-    style.fontFamily = font->currentFont().family();
-    style.fontSizePt = size->value();
+    if (font->currentFont().family() != initialFont)
+        style.fontFamily = font->currentFont().family();
+    if (size->value() != initialSize)
+        style.fontSizePt = size->value();
     style.textAlignment = Qt::Alignment(alignment->currentData().toInt());
     style.textColor = selected;
+    style.strokeColor = borderColor;
     return true;
 }
 
@@ -131,6 +176,8 @@ void ReaderWorkspace::editContentById(const QString &id)
 
 void ReaderWorkspace::editContentAnnotation(Annotation annotation)
 {
+    if (!m_session->canEditReadingData())
+        return;
     QString imported;
     QString error;
     switch (annotation.type) {
@@ -197,29 +244,12 @@ void ReaderWorkspace::openContentLink(const QString &id)
     }
     QUrl url(content.target, QUrl::StrictMode);
     if (content.targetType == QLatin1String("file")) {
-        const QFileInfo file(content.target);
-        const QString suffix = file.suffix().toLower();
-        static const QStringList supported{QStringLiteral("pdf"), QStringLiteral("txt"),
-            QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
-            QStringLiteral("webp"), QStringLiteral("bmp")};
-        if (!file.isAbsolute() || !file.isFile() || file.isSymLink() || file.isExecutable()
-            || !supported.contains(suffix)) {
-            showStatus(tr("本地链接文件不存在，或其类型不允许由 PANO 打开"));
+        const QString error = localLinkError(content.target);
+        if (!error.isEmpty()) {
+            showStatus(error);
             return;
         }
-        const auto mime = QMimeDatabase().mimeTypeForFile(file.absoluteFilePath(), QMimeDatabase::MatchContent);
-        const auto kind = mime.name();
-        const bool image = (suffix == QLatin1String("png") && kind == QLatin1String("image/png"))
-            || ((suffix == QLatin1String("jpg") || suffix == QLatin1String("jpeg"))
-                && kind == QLatin1String("image/jpeg"))
-            || (suffix == QLatin1String("webp") && kind == QLatin1String("image/webp"))
-            || (suffix == QLatin1String("bmp") && kind == QLatin1String("image/bmp"));
-        if (!(image || (suffix == QLatin1String("pdf") && kind == QLatin1String("application/pdf"))
-                    || (suffix == QLatin1String("txt") && kind == QLatin1String("text/plain")))) {
-            showStatus(tr("本地链接的文件内容与扩展名不符"));
-            return;
-        }
-        url = QUrl::fromLocalFile(file.absoluteFilePath());
+        url = QUrl::fromLocalFile(content.target);
     }
     if (!QDesktopServices::openUrl(url))
         showStatus(tr("系统无法打开此链接"));
@@ -239,7 +269,7 @@ void ReaderWorkspace::editObjectTextStyle()
 void ReaderWorkspace::editPresetTextStyle()
 {
     const auto tool = m_view->tool();
-    if (tool != PdfView::Tool::TextBox || !hasToolStyle())
+    if ((tool != PdfView::Tool::TextBox && tool != PdfView::Tool::Link) || !hasToolStyle())
         return;
     flushPendingStyle();
     auto style = m_view->defaultStyle();

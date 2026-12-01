@@ -23,6 +23,7 @@ public:
     const Annotation *find(const QString &id) const;
     Annotation *find(const QString &id);
 
+    void setReadOnly(bool readOnly) { m_readOnly = readOnly; }
     void clear();
     void setAnnotations(const QVector<Annotation> &annotations);
 
@@ -37,6 +38,7 @@ signals:
 
 private:
     QVector<Annotation> m_annotations;
+    bool m_readOnly = false;
 };
 
 } // namespace pano

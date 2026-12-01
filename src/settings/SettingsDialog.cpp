@@ -248,6 +248,16 @@ QWidget *SettingsDialog::buildAnnotationTab()
     });
     form->addRow(tr("描边"), m_strokeButton);
 
+    m_presetBorderButton = new QPushButton(box);
+    form->addRow(tr("边框颜色"), m_presetBorderButton);
+    connect(m_presetBorderButton, &QPushButton::clicked, this, [this] {
+        const QColor color = QColorDialog::getColor(m_style.strokeColor, this, tr("边框颜色"));
+        if (color.isValid()) {
+            m_style.strokeColor = color;
+            m_presetBorderButton->setText(color.name(QColor::HexArgb));
+        }
+    });
+
     m_presetStrokeCheck = new QCheckBox(tr("显示描边"), box);
     m_presetStrokeCheck->setChecked(true);
     form->addRow(QString(), m_presetStrokeCheck);
@@ -475,6 +485,8 @@ void SettingsDialog::loadPresetEditor(const QString &toolId)
     m_currentPresetTool = toolId;
     const AnnotationStyle style = m_presetEdits.value(toolId, ToolPresets::defaultStyle(toolId));
     m_style = style;
+    m_presetForm->setRowVisible(m_presetBorderButton, text);
+    m_presetBorderButton->setText(style.strokeColor.name(QColor::HexArgb));
     m_widthSpin->setValue(style.strokeWidthPt);
     if (m_presetStrokeCheck)
         m_presetStrokeCheck->setChecked(style.strokeEnabled);

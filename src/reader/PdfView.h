@@ -88,6 +88,9 @@ public:
     QUndoStack *undoStack() { return &m_undoStack; }
 
     void setTool(Tool tool);
+    void setAnnotationsReadOnly(bool readOnly);
+    void setAnnotationEditGuard(std::function<bool(QString *)> guard) { m_editGuard = std::move(guard); }
+    static bool isEditingTool(Tool tool);
     Tool tool() const { return m_tool; }
     static QString toolDisplayName(Tool tool);
 
@@ -284,7 +287,8 @@ private:
     QString addTextAnnotation(const QPdfSelection &selection, int pageIndex,
                               AnnotationType type, const AnnotationStyle &style);
     Annotation makeBaseAnnotation(AnnotationType type, int pageIndex) const;
-    void addAnnotation(const Annotation &annotation, bool selectAfter);
+    bool requestAnnotationEdit(QString *error = nullptr);
+    bool addAnnotation(const Annotation &annotation, bool selectAfter, QString *error = nullptr);
     void eraseAt(const QPointF &viewPos);
     void eraseSegment(const QPointF &from, const QPointF &to);
     void commitErase();
@@ -296,6 +300,8 @@ private:
     std::function<QString(const QByteArray &, QSize *, QString *)> m_importImage;
     std::function<void(const QString &)> m_discardImage;
     std::function<AnnotationStyle()> m_imagePreset;
+    std::function<bool(QString *)> m_editGuard;
+    bool m_annotationsReadOnly = false;
     void paintPage(QPainter &painter, int pageIndex, const QRectF &pageRectInView, const QTransform &pageToView);
     void paintSelectionOverlay(QPainter &painter);
     void paintSelectedAnnotationOutline(QPainter &painter);

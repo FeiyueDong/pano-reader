@@ -39,40 +39,58 @@ bool decodeDocument(const QJsonObject &root, BookDocument *document)
     result.schemaVersion = root.value(QStringLiteral("schema_version")).toInt(-1);
     if (root.value(QStringLiteral("format")) != QLatin1String("pano-document")
         || (result.schemaVersion != 1 && result.schemaVersion != 2)
-        || !readNonEmptyString(root, "id", &result.id)
-        || !readNonEmptyString(root, "title", &result.title)
-        || !root.value(QStringLiteral("author")).isString()
-        || !root.value(QStringLiteral("imported_at")).isString())
+        || !readNonEmptyString(root, "id", &result.id))
         return false;
 
-    result.author = root.value(QStringLiteral("author")).toString();
-    result.importedAt = root.value(QStringLiteral("imported_at")).toString();
+    const auto warn = [&](const QString &field) {
+        result.issues.append({QStringLiteral("document.metadata_invalid"), DataSeverity::Warning,
+            {}, result.id, QStringLiteral("document.json#") + field,
+            QStringLiteral("书籍清单字段 %1 无效，显示默认值或可解析内容。").arg(field), {}});
+    };
+    const auto readText = [&](const QString &field) {
+        const QJsonValue value = root.value(field);
+        if (!value.isUndefined() && (!value.isString() || value.toString().contains(QChar::Null)))
+            warn(field);
+        return value.toString().contains(QChar::Null) ? QString() : value.toString();
+    };
+    result.title = readText(QStringLiteral("title")).trimmed();
+    if (result.title.isEmpty() && root.value(QStringLiteral("title")).isString())
+        warn(QStringLiteral("title"));
+    result.author = readText(QStringLiteral("author"));
+    result.importedAt = readText(QStringLiteral("imported_at"));
+    if (!result.importedAt.isEmpty()
+        && !QDateTime::fromString(result.importedAt, Qt::ISODate).isValid()) {
+        warn(QStringLiteral("imported_at"));
+        result.importedAt.clear();
+    }
     if (result.schemaVersion == 2) {
         const QJsonValue year = root.value(QStringLiteral("publication_year"));
-        if (!year.isNull()) {
+        if (!year.isNull() && !year.isUndefined()) {
             const int value = year.toInt(-1);
-            if (value < 1000 || value > 9999)
-                return false;
-            result.publicationYear = value;
+            if (value >= 1000 && value <= 9999)
+                result.publicationYear = value;
+            else
+                warn(QStringLiteral("publication_year"));
         }
-        const QJsonValue remark = root.value(QStringLiteral("remark"));
+        result.remark = readText(QStringLiteral("remark"));
         const QJsonValue tags = root.value(QStringLiteral("tags"));
-        if (!remark.isString() || !tags.isArray())
-            return false;
-        result.remark = remark.toString();
-        for (const QJsonValue tag : tags.toArray()) {
-            if (!tag.isString() || tag.toString().contains(QChar::Null))
-                return false;
-            result.tags.append(tag.toString());
+        bool invalidTags = !tags.isUndefined() && !tags.isArray();
+        for (const QJsonValue &tag : tags.toArray()) {
+            if (tag.isString() && !tag.toString().contains(QChar::Null))
+                result.tags.append(tag.toString());
+            else
+                invalidTags = true;
         }
+        if (invalidTags)
+            warn(QStringLiteral("tags"));
         result.tags = normalizedBookTags(result.tags);
-        const QString status = root.value(QStringLiteral("reading_status")).toString();
+        const QJsonValue status = root.value(QStringLiteral("reading_status"));
         if (status == QLatin1String("reading"))
             result.readingStatus = ReadingStatus::Reading;
         else if (status == QLatin1String("finished"))
             result.readingStatus = ReadingStatus::Finished;
-        else if (status != QLatin1String("unread"))
-            return false;
+        else if (!status.isUndefined() && status != QLatin1String("unread"))
+            warn(QStringLiteral("reading_status"));
     }
 
     const QJsonObject source = root.value(QStringLiteral("source")).toObject();
@@ -111,6 +129,12 @@ bool readManifest(const QString &path, QJsonObject *root, BookDocument *document
         if (file.error() == QFileDevice::NoError && bytes.size() <= maximumSize
             && json.isObject() && decodeDocument(json.object(), document)) {
             *root = json.object();
+            if (document->title.isEmpty())
+                document->title = info.dir().dirName().trimmed();
+            if (document->title.isEmpty())
+                document->title = QStringLiteral("未命名书籍");
+            for (auto &issue : document->issues)
+                issue.path = info.absoluteFilePath() + issue.path.mid(QStringLiteral("document.json").size());
             document->fingerprint = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
             return true;
         }
@@ -218,6 +242,8 @@ bool LibraryStore::create(const QString &rootPath, LibraryData *data, QString *e
     m_rootPath = absoluteRoot;
     m_libraryId = created.id;
     m_diagnostics.clear();
+    m_issues.clear();
+    m_protectedFiles.clear();
     m_fileHashes.clear();
     for (const QString &relative : {QStringLiteral("library.json"), QStringLiteral("shelves/shelves.json"),
                                     QStringLiteral("state/reading.json"), QStringLiteral("state/history.json")}) {
@@ -253,7 +279,7 @@ bool LibraryStore::open(const QString &rootPath, LibraryData *data, QString *err
 
     const QDir root(absoluteRoot);
     const QString libraryPath = root.filePath(QStringLiteral("library.json"));
-    if (!QFileInfo::exists(libraryPath)) {
+    if (!QFileInfo(libraryPath).isFile() || QFileInfo(libraryPath).isSymLink()) {
         if (errorMessage)
             *errorMessage = QStringLiteral("该目录不是 PANO 书库（缺少 library.json）：%1")
                                 .arg(absoluteRoot);
@@ -267,23 +293,33 @@ bool LibraryStore::open(const QString &rootPath, LibraryData *data, QString *err
         releaseLock();
         return false;
     }
-    if (!loadShelvesFile(root.filePath(QStringLiteral("shelves/shelves.json")), &loaded, errorMessage)) {
-        releaseLock();
-        return false;
-    }
-
+    const QString shelvesPath = root.filePath(QStringLiteral("shelves/shelves.json"));
     const QString readingPath = root.filePath(QStringLiteral("state/reading.json"));
     const QString historyPath = root.filePath(QStringLiteral("state/history.json"));
-    if (QFileInfo::exists(readingPath)
-        && !loadReadingFile(readingPath, &loaded, errorMessage)) {
-        releaseLock();
-        return false;
-    }
-    if (QFileInfo::exists(historyPath)
-        && !loadHistoryFile(historyPath, &loaded, errorMessage)) {
-        releaseLock();
-        return false;
-    }
+    auto loadAuxiliary = [&](const QString &path, DataOperation operation, bool required, auto loader,
+                             auto member) {
+        if (!required && !QFileInfo::exists(path) && !QFileInfo(path).isSymLink())
+            return;
+        LibraryData candidate;
+        QString error;
+        if (QFileInfo(path).isSymLink() || !isPathInside(path, absoluteRoot)
+            || !(this->*loader)(path, &candidate, &error)) {
+            if (error.isEmpty())
+                error = QStringLiteral("辅助文件缺失或路径不安全：%1").arg(path);
+            m_protectedFiles.insert(path, error);
+            m_issues.append({QStringLiteral("library.auxiliary_protected"), DataSeverity::Error,
+                loaded.id, {}, path, error, {operation}});
+            m_diagnostics.append(error);
+            return;
+        }
+        loaded.*member = std::move(candidate.*member);
+    };
+    loadAuxiliary(shelvesPath, DataOperation::EditShelves, true, &LibraryStore::loadShelvesFile,
+                  &LibraryData::shelves);
+    loadAuxiliary(readingPath, DataOperation::SaveReadingPosition, false, &LibraryStore::loadReadingFile,
+                  &LibraryData::reading);
+    loadAuxiliary(historyPath, DataOperation::RecordHistory, false, &LibraryStore::loadHistoryFile,
+                  &LibraryData::history);
 
     // Missing book directories are reported but do not destroy metadata.
     for (const BookRecord &book : loaded.books) {
@@ -304,10 +340,14 @@ bool LibraryStore::open(const QString &rootPath, LibraryData *data, QString *err
     m_sourcesLoaded = false;
     m_sourceOverrides.clear();
     m_sourcesRoot = QJsonObject();
-    if (!loadSources(errorMessage)) {
-        releaseLock();
-        m_open = false;
-        return false;
+    QString sourceError;
+    if (!loadSources(&sourceError)) {
+        m_sourcesRoot = {};
+        m_sourceOverrides.clear();
+        m_protectedFiles.insert(m_sourcesPath, sourceError);
+        m_issues.append({QStringLiteral("library.overrides_protected"), DataSeverity::Error,
+            loaded.id, {}, m_sourcesPath, sourceError, {DataOperation::Relocate}});
+        m_diagnostics.append(sourceError);
     }
 
     *data = loaded;
@@ -322,6 +362,8 @@ void LibraryStore::close()
     m_libraryId.clear();
     m_fileHashes.clear();
     m_diagnostics.clear();
+    m_issues.clear();
+    m_protectedFiles.clear();
     m_sourcesLoaded = false;
     m_sourceOverrides.clear();
     m_sourcesRoot = QJsonObject();
@@ -539,37 +581,50 @@ bool LibraryStore::loadReadingFile(const QString &path, LibraryData *data, QStri
             *errorMessage = QStringLiteral("state/reading.json 格式或版本无效。");
         return false;
     }
-    const QJsonObject books = root.value(QStringLiteral("books")).toObject();
+    const QJsonValue records = root.value(QStringLiteral("books"));
+    const auto fail = [&] {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("state/reading.json 含无效阅读状态，暂停写入。");
+        return false;
+    };
+    if (!records.isObject())
+        return fail();
+    const QJsonObject books = records.toObject();
     for (auto it = books.constBegin(); it != books.constEnd(); ++it) {
-        if (!it.value().isObject())
-            continue;
+        if (it.key().isEmpty() || !it.value().isObject())
+            return fail();
         const QJsonObject object = it.value().toObject();
         ReadingState state;
         state.pageIndex = object.value(QStringLiteral("page_index")).toInt(-1);
-        state.zoom = object.value(QStringLiteral("zoom")).toDouble(1.0);
-        state.rotation = object.value(QStringLiteral("rotation")).toInt(0);
+        state.zoom = object.value(QStringLiteral("zoom")).toDouble(-1.0);
+        state.rotation = object.value(QStringLiteral("rotation")).toInt(-1);
         state.updatedAt = object.value(QStringLiteral("updated_at")).toString();
         if (state.pageIndex < 0 || !qIsFinite(state.zoom) || state.zoom < 0.05
             || state.zoom > 12.0 || state.rotation % 90 != 0
-            || state.rotation < 0 || state.rotation >= 360) {
-            m_diagnostics.append(QStringLiteral("忽略无效阅读状态：%1").arg(it.key()));
-            continue;
-        }
-        const QJsonArray point = object.value(QStringLiteral("page_point")).toArray();
-        if (point.size() == 2)
+            || state.rotation < 0 || state.rotation >= 360)
+            return fail();
+        const QJsonValue pointValue = object.value(QStringLiteral("page_point"));
+        if (!pointValue.isUndefined()) {
+            const QJsonArray point = pointValue.toArray();
+            if (point.size() != 2 || !point.at(0).isDouble() || !point.at(1).isDouble()
+                || !qIsFinite(point.at(0).toDouble()) || !qIsFinite(point.at(1).toDouble()))
+                return fail();
             state.pagePoint = QPointF(point.at(0).toDouble(), point.at(1).toDouble());
-        ZoomMode mode = ZoomMode::Fixed;
-        if (!zoomModeFromString(object.value(QStringLiteral("zoom_mode")).toString(), &mode))
-            mode = ZoomMode::Fixed;
-        state.zoomMode = mode;
-        state.layoutMode = object.value(QStringLiteral("layout_mode")).toString(QStringLiteral("continuous"));
+        }
+        if (!zoomModeFromString(object.value(QStringLiteral("zoom_mode")).toString(), &state.zoomMode))
+            return fail();
+        const QJsonValue layout = object.value(QStringLiteral("layout_mode"));
+        if (!layout.isUndefined())
+            state.layoutMode = layout.toString();
         if (state.layoutMode != QLatin1String("single")
             && state.layoutMode != QLatin1String("continuous")
             && state.layoutMode != QLatin1String("facing")
-            && state.layoutMode != QLatin1String("continuous_facing")) {
-            state.layoutMode = QStringLiteral("continuous");
-        }
-        state.firstPageAlone = object.value(QStringLiteral("first_page_alone")).toBool(true);
+            && state.layoutMode != QLatin1String("continuous_facing"))
+            return fail();
+        const QJsonValue alone = object.value(QStringLiteral("first_page_alone"));
+        if (!alone.isUndefined() && !alone.isBool())
+            return fail();
+        state.firstPageAlone = alone.toBool(true);
         state.valid = true;
         data->reading.insert(it.key(), state);
     }
@@ -587,11 +642,20 @@ bool LibraryStore::loadHistoryFile(const QString &path, LibraryData *data, QStri
             *errorMessage = QStringLiteral("state/history.json 格式或版本无效。");
         return false;
     }
-    const QJsonObject books = root.value(QStringLiteral("books")).toObject();
+    const QJsonValue records = root.value(QStringLiteral("books"));
+    const auto fail = [&] {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("state/history.json 含无效阅读历史，暂停写入。");
+        return false;
+    };
+    if (!records.isObject())
+        return fail();
+    const QJsonObject books = records.toObject();
     for (auto it = books.constBegin(); it != books.constEnd(); ++it) {
         const QDateTime time = QDateTime::fromString(it.value().toString(), Qt::ISODateWithMs);
-        if (time.isValid())
-            data->history.insert(it.key(), time.toUTC());
+        if (it.key().isEmpty() || !time.isValid())
+            return fail();
+        data->history.insert(it.key(), time.toUTC());
     }
     return true;
 }
@@ -772,14 +836,22 @@ bool LibraryStore::writeDocument(const QString &bookDirectory, const BookDocumen
     root.insert(QStringLiteral("format"), QStringLiteral("pano-document"));
     root.insert(QStringLiteral("schema_version"), 2);
     root.insert(QStringLiteral("id"), document.id);
-    root.insert(QStringLiteral("title"), document.title);
-    root.insert(QStringLiteral("author"), document.author);
-    root.insert(QStringLiteral("imported_at"), document.importedAt);
-    root.insert(QStringLiteral("publication_year"), document.publicationYear
+    const bool upgrade = replacing && current.schemaVersion == 1;
+    if (!replacing || document.title != current.title)
+        root.insert(QStringLiteral("title"), document.title);
+    if (!replacing || document.author != current.author)
+        root.insert(QStringLiteral("author"), document.author);
+    if (!replacing)
+        root.insert(QStringLiteral("imported_at"), document.importedAt);
+    if (!replacing || upgrade || document.publicationYear != current.publicationYear)
+        root.insert(QStringLiteral("publication_year"), document.publicationYear
                     ? QJsonValue(*document.publicationYear) : QJsonValue(QJsonValue::Null));
-    root.insert(QStringLiteral("remark"), document.remark);
-    root.insert(QStringLiteral("tags"), QJsonArray::fromStringList(normalizedBookTags(document.tags)));
-    root.insert(QStringLiteral("reading_status"), readingStatusKey(document.readingStatus));
+    if (!replacing || upgrade || document.remark != current.remark)
+        root.insert(QStringLiteral("remark"), document.remark);
+    if (!replacing || upgrade || document.tags != current.tags)
+        root.insert(QStringLiteral("tags"), QJsonArray::fromStringList(normalizedBookTags(document.tags)));
+    if (!replacing || upgrade || document.readingStatus != current.readingStatus)
+        root.insert(QStringLiteral("reading_status"), readingStatusKey(document.readingStatus));
     root.insert(QStringLiteral("source"), source);
     BookDocument validated;
     if (!decodeDocument(root, &validated)
@@ -878,6 +950,14 @@ bool LibraryStore::writeReadingData(const QString &bookDirectory, const QString 
                                     const QJsonArray &noteTree,
                                     QString *errorMessage)
 {
+    const QString directory = absoluteBookDirectory(bookDirectory);
+    if (!checkLibraryWrite(errorMessage))
+        return false;
+    if (!isManagedBookDirectory(directory) || QFileInfo(directory).isSymLink()) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("阅读数据目录缺失或不安全。");
+        return false;
+    }
     QJsonObject root;
     root.insert(QStringLiteral("format"), QStringLiteral("pano-annotations"));
     root.insert(QStringLiteral("schema_version"), 4);
@@ -960,11 +1040,25 @@ bool LibraryStore::loadSources(QString *errorMessage)
         m_sourcesRoot.insert(QStringLiteral("libraries"), QJsonObject());
     }
     const QJsonObject libraries = m_sourcesRoot.value(QStringLiteral("libraries")).toObject();
-    const QJsonObject library = libraries.value(m_libraryId).toObject();
-    const QJsonObject overrides = library.value(QStringLiteral("source_overrides")).toObject();
-    for (auto it = overrides.constBegin(); it != overrides.constEnd(); ++it) {
-        if (it.value().isString())
-            m_sourceOverrides.insert(it.key(), it.value().toString());
+    for (auto library = libraries.constBegin(); library != libraries.constEnd(); ++library) {
+        const auto value = library.value().toObject().value(QStringLiteral("source_overrides"));
+        bool valid = !library.key().isEmpty() && library.value().isObject() && value.isObject();
+        const QJsonObject overrides = value.toObject();
+        for (auto entry = overrides.constBegin(); entry != overrides.constEnd(); ++entry) {
+            if (entry.key().isEmpty() || !isPortableAbsolutePath(entry.value().toString())) {
+                valid = false;
+                break;
+            }
+        }
+        if (!valid) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("本机 sources.json 包含无效路径覆盖，已暂停写入。");
+            return false;
+        }
+        if (library.key() == m_libraryId) {
+            for (auto entry = overrides.constBegin(); entry != overrides.constEnd(); ++entry)
+                m_sourceOverrides.insert(entry.key(), entry.value().toString());
+        }
     }
     m_sourcesLoaded = true;
     return true;
@@ -973,7 +1067,12 @@ bool LibraryStore::loadSources(QString *errorMessage)
 bool LibraryStore::updateSourceOverride(const QString &bookId, const QString &path,
                                         QString *errorMessage)
 {
-    if (!checkLibraryWrite(errorMessage) || (!m_sourcesLoaded && !loadSources(errorMessage)))
+    if (!checkLibraryWrite(errorMessage) || m_protectedFiles.contains(m_sourcesPath)) {
+        if (errorMessage && m_protectedFiles.contains(m_sourcesPath))
+            *errorMessage = m_protectedFiles.value(m_sourcesPath);
+        return false;
+    }
+    if (!m_sourcesLoaded && !loadSources(errorMessage))
         return false;
     if (!ensureDirectory(QFileInfo(m_sourcesPath).absolutePath(), errorMessage))
         return false;
@@ -1008,6 +1107,12 @@ bool LibraryStore::updateSourceOverride(const QString &bookId, const QString &pa
     return true;
 }
 
+bool LibraryStore::checkFileWrite(const QString &relativePath, QString *errorMessage) const
+{
+    return checkLibraryWrite(errorMessage)
+        && checkExternalChange(QDir(m_rootPath).filePath(relativePath), errorMessage);
+}
+
 bool LibraryStore::writeChecked(const QString &path, const QJsonObject &object, QString *errorMessage)
 {
     if (!m_open) {
@@ -1015,6 +1120,8 @@ bool LibraryStore::writeChecked(const QString &path, const QJsonObject &object, 
             *errorMessage = QStringLiteral("书库未打开。");
         return false;
     }
+    if (path != QDir(m_rootPath).filePath(QStringLiteral("library.json")) && !checkLibraryWrite(errorMessage))
+        return false;
     if (!checkExternalChange(path, errorMessage))
         return false;
     if (!writeJsonObjectAtomic(path, object, errorMessage))
@@ -1041,9 +1148,21 @@ QByteArray LibraryStore::currentHash(const QString &path) const
 
 bool LibraryStore::checkExternalChange(const QString &path, QString *errorMessage) const
 {
+    const auto protectedFile = m_protectedFiles.constFind(path);
+    if (protectedFile != m_protectedFiles.cend() || QFileInfo(path).isSymLink()) {
+        if (errorMessage)
+            *errorMessage = protectedFile != m_protectedFiles.cend() ? *protectedFile
+                : QStringLiteral("文件路径是符号链接，已停止写入：%1").arg(path);
+        return false;
+    }
     const QByteArray remembered = m_fileHashes.value(path);
-    if (remembered.isEmpty())
-        return true;
+    if (remembered.isEmpty()) {
+        if (!QFileInfo::exists(path))
+            return true;
+        if (errorMessage)
+            *errorMessage = QStringLiteral("文件在打开书库后已由外部创建，已停止写入：%1").arg(path);
+        return false;
+    }
     if (!QFileInfo::exists(path)) {
         if (errorMessage)
             *errorMessage = QStringLiteral("文件在打开书库后被外部删除，已停止写入：%1").arg(path);

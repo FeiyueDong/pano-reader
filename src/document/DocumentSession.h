@@ -71,6 +71,9 @@ public:
     void flush();
 
     bool isDirty() const { return m_dirty; }
+    bool canEditReadingData() const { return m_readingProtection.isEmpty(); }
+    QString readingProtection() const { return m_readingProtection; }
+    void invalidateAnnotationImage(const QString &relativePath = {});
     bool isLoaded() const { return m_loaded; }
     QString bookId() const { return m_book.id; }
     QString title() const { return m_book.title; }
@@ -142,6 +145,9 @@ private slots:
     void scheduleReadingSave();
 
 private:
+    bool loadReadingModels(QString *error);
+    bool checkReadingWrite(QString *error) const;
+    bool prepareReadingEdit(QString *error);
     bool commitReadingEdit(const QString &undoText, const std::function<bool(QString *)> &mutation, QString *errorMessage);
     bool validateReadingModels(const QVector<Annotation> &annotations, const NoteModel &notes,
                                const NoteTree &tree, QString *errorMessage) const;
@@ -155,6 +161,7 @@ private:
     bool safeAnnotationAsset(const QString &relativePath) const;
     bool validateContentGeometry(const Annotation &annotation, QString *error) const;
 
+    QString m_readingProtection;
     int m_annotationSchema = 0;
     QString m_schemaBackup;
     std::function<bool()> m_confirmUpgrade;

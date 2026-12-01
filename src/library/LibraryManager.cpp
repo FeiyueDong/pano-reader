@@ -152,8 +152,12 @@ QStringList LibraryManager::diagnostics(bool includeBookDocuments) const
     for (const BookRecord &record : m_data.books) {
         BookDocument document;
         QString error;
-        if (!loadBookDocument(record, &document, &error))
+        if (!loadBookDocument(record, &document, &error)) {
             messages.append(error);
+        } else {
+            for (const auto &issue : std::as_const(document.issues))
+                messages.append(QStringLiteral("%1 · %2").arg(issue.path, issue.message));
+        }
         const QString path = managedBookPath(rootPath(), record.directory);
         if (path.isEmpty())
             continue;
@@ -209,9 +213,16 @@ BookInfo LibraryManager::readBookInfo(const BookRecord &record, bool includeRead
     if (!loadBookDocument(record, &document, &error)) {
         info.title = record.directory.section(QLatin1Char('/'), -1);
         info.sourceError = error;
+        info.issues.append({QStringLiteral("document.core_invalid"), DataSeverity::Blocking,
+            libraryId(), record.id, QDir(bookDirectory).filePath(QStringLiteral("document.json")),
+            error, {DataOperation::ReadSource, DataOperation::EditMetadata, DataOperation::Relocate,
+                    DataOperation::ExportFull, DataOperation::ExportLight}});
         return info;
     }
     static_cast<BookMetadata &>(info) = document;
+    info.issues = document.issues;
+    for (DataIssue &issue : info.issues)
+        issue.libraryId = libraryId();
     info.schemaVersion = document.schemaVersion;
     info.fingerprint = document.fingerprint;
     info.importedAt = document.importedAt;
@@ -224,6 +235,11 @@ BookInfo LibraryManager::readBookInfo(const BookRecord &record, bool includeRead
         info.coverPath = cover;
 
     refreshSourceStatus(&info);
+
+    if (!info.sourceAvailable)
+        info.issues.append({QStringLiteral("document.source_unavailable"), DataSeverity::Warning,
+            libraryId(), record.id, info.resolvedSourcePath, info.sourceError,
+            {DataOperation::ReadSource, DataOperation::ExportFull}});
 
     if (!includeReadingCounts)
         return info;
@@ -287,6 +303,16 @@ bool LibraryManager::updateMetadata(const QString &bookId, const BookMetadata &m
     if (!expectedFingerprint.isEmpty() && document.fingerprint != expectedFingerprint) {
         if (errorMessage)
             *errorMessage = QStringLiteral("书籍清单已变化，请重新打开编辑对话框。");
+        return false;
+    }
+    if (metadata.title.trimmed().isEmpty() || metadata.title.contains(QChar::Null)
+        || metadata.author.contains(QChar::Null) || metadata.remark.contains(QChar::Null)
+        || (metadata.publicationYear && (*metadata.publicationYear < 1000 || *metadata.publicationYear > 9999))
+        || readingStatusKey(metadata.readingStatus).isEmpty()
+        || std::any_of(metadata.tags.cbegin(), metadata.tags.cend(),
+                       [](const QString &tag) { return tag.contains(QChar::Null); })) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("书名、年份、标签或阅读状态无效。");
         return false;
     }
     BookMetadata normalized = metadata;
@@ -468,6 +494,12 @@ bool LibraryManager::deletePermanently(const QString &bookId, QString *errorMess
         if (errorMessage)
             *errorMessage = QStringLiteral("只能永久删除回收站中的书籍。请先将书籍移入回收站。");
         return false;
+    }
+
+    for (const QString &path : {QStringLiteral("shelves/shelves.json"),
+                                QStringLiteral("state/reading.json"), QStringLiteral("state/history.json")}) {
+        if (!m_store->checkFileWrite(path, errorMessage))
+            return false;
     }
 
     const QString directory = managedBookPath(rootPath(), record.directory);
@@ -877,9 +909,11 @@ void LibraryManager::recordHistory(const QString &bookId)
 {
     if (!m_data.book(bookId))
         return;
-    m_data.history.insert(bookId, QDateTime::currentDateTimeUtc());
-    QString error;
-    m_store->saveHistory(m_data, &error);
+    LibraryData candidate = m_data;
+    candidate.history.insert(bookId, QDateTime::currentDateTimeUtc());
+    if (!m_store->saveHistory(candidate, nullptr))
+        return;
+    m_data.history = std::move(candidate.history);
     emit bookChanged(bookId);
 }
 

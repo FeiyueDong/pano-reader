@@ -99,7 +99,7 @@ QString toolIconName(PdfView::Tool tool)
     case PdfView::Tool::Highlighter: return QStringLiteral("highlighter");
     case PdfView::Tool::Eraser: return QStringLiteral("eraser");
     case PdfView::Tool::Note: return QStringLiteral("sticky-note");
-    case PdfView::Tool::TextBox: return QStringLiteral("text-cursor");
+    case PdfView::Tool::TextBox: return QStringLiteral("file-text");
     case PdfView::Tool::Image: return QStringLiteral("image-plus");
     case PdfView::Tool::Link: return QStringLiteral("link");
     default: return QStringLiteral("mouse-pointer-2");
@@ -498,7 +498,7 @@ void MainWindow::buildMarkupRibbon(SARibbonCategory *page)
             workspace->showFormatPanel();
     });
     addSmallActions(notes, {toolAction(Tool::Note), capture, toolAction(Tool::TextBox),
-                            toolAction(Tool::Image), toolAction(Tool::Link)});
+                            toolAction(Tool::Link), toolAction(Tool::Image)});
     addSmallActions(page->addPanel(tr("对象操作")), {m_formatPanel, m_editNoteAction, m_deleteAction});
     m_colorsHost = new QStackedWidget(page);
     m_styleHost = new QStackedWidget(page);

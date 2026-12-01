@@ -1568,7 +1568,7 @@ QListWidgetItem *ReaderWorkspace::makeAnnotationItem(const Annotation &annotatio
     auto *item = new QListWidgetItem(text);
     item->setData(Qt::UserRole, annotation.id);
     if (annotation.isContentType()) {
-        const QString icon = annotation.type == AnnotationType::TextBox ? QStringLiteral("text-cursor")
+        const QString icon = annotation.type == AnnotationType::TextBox ? QStringLiteral("file-text")
             : annotation.type == AnnotationType::Image ? QStringLiteral("images") : QStringLiteral("link");
         item->setIcon(IconManager::instance()->icon(icon));
         return item;
@@ -2715,6 +2715,8 @@ void ReaderWorkspace::locateSelectedNote()
 
 bool ReaderWorkspace::canRunNoteCommand(NoteCommand command) const
 {
+    if (!m_session->canEditReadingData())
+        return false;
     const auto *node = m_session->noteTree().findNode(selectedNoteNodeId());
     const auto *note = node && node->type == NoteNodeType::Note ? m_session->note(node->noteId) : nullptr;
     using N = NoteCommand;
@@ -3244,7 +3246,7 @@ void ReaderWorkspace::syncToolControls()
     m_opacityWidget->setVisible(colored || tool == PdfView::Tool::Image);
     m_lineStyleWidget->setVisible(line || shape);
     m_strokeCheck->setVisible(shape);
-    m_toolTextStyle->setVisible(tool == PdfView::Tool::TextBox);
+    m_toolTextStyle->setVisible(tool == PdfView::Tool::TextBox || tool == PdfView::Tool::Link);
     m_blendWidget->setVisible(line || (shape && tool != PdfView::Tool::TextBox && tool != PdfView::Tool::Link) || tool == PdfView::Tool::Highlight
         || tool == PdfView::Tool::Highlighter || tool == PdfView::Tool::Pencil);
     m_eraserWidget->setVisible(eraser);

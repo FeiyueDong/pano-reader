@@ -46,7 +46,7 @@ void AnnotationModel::setAnnotations(const QVector<Annotation> &annotations)
 
 bool AnnotationModel::insertAt(int index, const Annotation &annotation)
 {
-    if (annotation.id.isEmpty() || indexOf(annotation.id) >= 0)
+    if (m_readOnly || annotation.id.isEmpty() || indexOf(annotation.id) >= 0)
         return false;
     index = qBound(0, index, m_annotations.size());
     m_annotations.insert(index, annotation);
@@ -57,7 +57,7 @@ bool AnnotationModel::insertAt(int index, const Annotation &annotation)
 bool AnnotationModel::removeById(const QString &id, Annotation *removed, int *index)
 {
     const int position = indexOf(id);
-    if (position < 0)
+    if (m_readOnly || position < 0)
         return false;
     if (removed)
         *removed = m_annotations.at(position);
@@ -71,7 +71,7 @@ bool AnnotationModel::removeById(const QString &id, Annotation *removed, int *in
 bool AnnotationModel::replace(const Annotation &annotation)
 {
     const int position = indexOf(annotation.id);
-    if (position < 0)
+    if (m_readOnly || position < 0)
         return false;
     m_annotations[position] = annotation;
     emit annotationUpdated(annotation.id);

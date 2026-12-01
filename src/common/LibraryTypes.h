@@ -55,6 +55,22 @@ struct ReadingState {
     bool valid = false;
 };
 
+enum class DataSeverity { Information, Warning, Error, Blocking };
+enum class DataOperation {
+    ReadSource, EditMetadata, EditReading, EditShelves, SaveReadingPosition,
+    RecordHistory, Relocate, ExportFull, ExportLight, Restore
+};
+
+struct DataIssue {
+    QString code;
+    DataSeverity severity = DataSeverity::Warning;
+    QString libraryId;
+    QString bookId;
+    QString path;
+    QString message;
+    QVector<DataOperation> affected;
+};
+
 enum class ReadingStatus { Unread, Reading, Finished };
 enum class SourceStatus { Unverified, Verified, Missing, Mismatch, Error };
 
@@ -79,6 +95,7 @@ struct BookDocument : BookMetadata {
     QString id;
     int schemaVersion = 2;
     QByteArray fingerprint;
+    QVector<DataIssue> issues;
     QString importedAt;
     ImportMode mode = ImportMode::Copy;
     QString sourcePath; // copy: book-relative; reference: absolute
@@ -95,6 +112,7 @@ struct BookInfo : BookMetadata {
 
     int schemaVersion = 0;
     QByteArray fingerprint;
+    QVector<DataIssue> issues;
     QString importedAt;
     ImportMode mode = ImportMode::Copy;
     QString sourcePath;

@@ -351,6 +351,56 @@ int main(int argc, char **argv)
           QStringLiteral("permanent delete: %1").arg(deleteError));
     check(manager.bookInfo(bookId).id.isEmpty(), QStringLiteral("permanent delete removes record"));
 
+    const BookInfo healthy = manager.bookInfo(goodItem.bookId, false);
+    const QString healthyManifest = QDir(libraryRoot).filePath(healthy.directory + QStringLiteral("/document.json"));
+    QJsonObject optional = QJsonDocument::fromJson(readAll(healthyManifest)).object();
+    optional.remove(QStringLiteral("title"));
+    optional.remove(QStringLiteral("author"));
+    optional.insert(QStringLiteral("tags"), QJsonArray{QStringLiteral("保留"), 42});
+    optional.insert(QStringLiteral("imported_at"), QStringLiteral("invalid-date"));
+    check(writeJsonObjectAtomic(healthyManifest, optional, &error), QStringLiteral("prepare optional metadata faults"));
+    auto tolerant = manager.bookInfo(healthy.id, false);
+    BookMetadata editedOptional = tolerant;
+    editedOptional.remark = QStringLiteral("Explicitly edited");
+    check(tolerant.sourceAvailable && !tolerant.title.isEmpty() && tolerant.importedAt.isEmpty()
+              && tolerant.tags == QStringList{QStringLiteral("保留")} && tolerant.issues.size() == 2
+              && manager.updateMetadata(healthy.id, editedOptional, tolerant.fingerprint, false, &error),
+          QStringLiteral("metadata fallback leaves the verified source available"));
+    const auto preserved = QJsonDocument::fromJson(readAll(healthyManifest)).object();
+    check(preserved.value(QStringLiteral("tags")) == optional.value(QStringLiteral("tags"))
+              && preserved.value(QStringLiteral("imported_at")) == optional.value(QStringLiteral("imported_at"))
+              && !preserved.contains(QStringLiteral("title")),
+          QStringLiteral("unrelated metadata edit preserves anomalous raw fields"));
+
+    manager.closeLibrary();
+    const QStringList protectedPaths{QStringLiteral("shelves/shelves.json"),
+        QStringLiteral("state/reading.json"), QStringLiteral("state/history.json")};
+    const QByteArray damaged = QByteArrayLiteral("{ damaged");
+    for (const auto &relative : protectedPaths) {
+        QFile file(QDir(libraryRoot).filePath(relative));
+        check(file.open(QIODevice::WriteOnly) && file.write(damaged) == damaged.size(),
+              QStringLiteral("prepare protected auxiliary file %1").arg(relative));
+    }
+    const QString localSources = QDir(appConfigDirectory()).filePath(QStringLiteral("sources.json"));
+    {
+        QFile file(localSources);
+        check(file.open(QIODevice::WriteOnly) && file.write(damaged) == damaged.size(),
+              QStringLiteral("prepare protected local overrides"));
+    }
+    check(manager.openLibrary(libraryRoot, &error) && manager.store()->issues().size() == 4
+              && manager.bookInfo(healthy.id, false).sourceAvailable,
+          QStringLiteral("malformed auxiliary files do not prevent opening a valid book"));
+    check(!manager.createShelf(QStringLiteral("Must not persist"), {}, &error)
+              && !manager.updateReadingState(healthy.id, ReadingState{}, &error)
+              && !manager.relocateSource(referenceId, alias, &error)
+              && manager.setFavorite(healthy.id, true, &error),
+          QStringLiteral("auxiliary protections only block dependent writes"));
+    manager.recordHistory(healthy.id);
+    for (const auto &relative : protectedPaths)
+        check(readAll(QDir(libraryRoot).filePath(relative)) == damaged,
+              QStringLiteral("preserved auxiliary bytes %1").arg(relative));
+    check(readAll(localSources) == damaged, QStringLiteral("preserved local override bytes"));
+
     out << (failures == 0 ? "library probe passed\n" : QStringLiteral("library probe failed: %1\n").arg(failures));
     return failures == 0 ? 0 : 1;
 }

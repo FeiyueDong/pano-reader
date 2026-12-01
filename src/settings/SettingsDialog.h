@@ -80,6 +80,7 @@ private:
     QComboBox *m_presetLineStyleCombo = nullptr;
     QCheckBox *m_presetFillCheck = nullptr;
     QPushButton *m_presetFillButton = nullptr;
+    QPushButton *m_presetBorderButton = nullptr;
     QDoubleSpinBox *m_widthSpin = nullptr;
     QSpinBox *m_opacitySpin = nullptr;
     QComboBox *m_blendCombo = nullptr;

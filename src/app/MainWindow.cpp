@@ -528,12 +528,14 @@ bool MainWindow::openBook(const QString &bookId, QString *errorMessage)
                                  .arg(openTimer.elapsed());
     session->setUpgradeConfirmation([this, session] {
         return QMessageBox::question(this, tr("升级标注文件"),
-            tr("《%1》的标注将升级到 schema 4。PANO 会先保留 schema 3 的原文件备份。"
+            tr("编辑《%1》前需要升级标注协议。PANO 会先保留旧文件备份。"
                "旧版 PANO 将无法读取升级后的标注。是否继续？").arg(session->title()),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
     });
     session->setAutosaveSeconds(m_settings->settings().autosaveSeconds);
     attachSession(session);
+    if (!session->canEditReadingData())
+        setStatus(tr("原文阅读可用，标注与笔记受保护：%1").arg(session->readingProtection()));
     if (timing)
         qInfo().noquote() << QStringLiteral("[PANO_TIMING] window attached ms=%1")
                                  .arg(openTimer.elapsed());
@@ -840,8 +842,9 @@ void MainWindow::updateActions()
     m_rotateAction->setEnabled(reader);
     if (m_fullscreenAction)
         m_fullscreenAction->setEnabled(reader);
-    for (QAction *action : m_toolActions)
-        action->setEnabled(reader);
+    for (auto *action : m_toolActions)
+        action->setEnabled(reader && (session->canEditReadingData()
+            || !PdfView::isEditingTool(PdfView::Tool(action->data().toInt()))));
     m_importAction->setEnabled(m_manager->isOpen() && !m_libraryView->isBusy());
     updateRibbonState();
     updateSessionStatus();

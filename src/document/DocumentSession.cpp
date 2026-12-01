@@ -103,6 +103,7 @@ DocumentSession::DocumentSession(LibraryManager *manager, const BookInfo &book,
             const auto *presets = toolPresets();
             return presets ? presets->style(id) : ToolPresets::defaultStyle(id);
         });
+    view()->setAnnotationEditGuard([this](QString *error) { return prepareReadingEdit(error); });
     connect(view(), &PdfView::annotationsChanged, this, &DocumentSession::markDirty);
     connect(view()->annotations(), &AnnotationModel::structureChanged,
             this, &DocumentSession::markDirty);
@@ -195,122 +196,17 @@ bool DocumentSession::load(QString *errorMessage)
         qInfo().noquote() << QStringLiteral("[PANO_TIMING] pdf verified and opened ms=%1 pages=%2")
                                  .arg(timer.elapsed()).arg(view()->pageCount());
 
-    QJsonArray annotations;
-    QJsonArray noteObjects;
-    QJsonArray treeObjects;
-    if (!m_manager->store()->readReadingData(m_book.directory, m_book.id, &annotations,
-                                              &noteObjects, &treeObjects,
-                                              errorMessage, &m_annotationSchema)) {
-        view()->closeDocument();
-        m_loading = false;
-        return false;
-    }
+    QString protection;
+    if (!loadReadingModels(&protection))
+        m_readingProtection = protection.isEmpty() ? tr("阅读数据无法验证。") : protection;
+    else
+        m_readingProtection.clear();
+    view()->setAnnotationsReadOnly(!canEditReadingData());
 
-    m_annotationsFingerprint = annotationsFingerprint();
-    if (timing)
-        qInfo().noquote() << QStringLiteral("[PANO_TIMING] annotations loaded count=%1 ms=%2")
-                                 .arg(annotations.size()).arg(timer.elapsed());
     QString bookmarkError;
-    if (!m_bookmarkStore.load(bookDirectory(), m_book.id, &bookmarkError)) {
+    if (!m_bookmarkStore.load(bookDirectory(), m_book.id, &bookmarkError))
         emit statusMessage(bookmarkError);
-    }
 
-    QVector<Annotation> parsed;
-    parsed.reserve(annotations.size());
-    for (const QJsonValue &value : annotations) {
-        if (!value.isObject()) {
-            if (errorMessage)
-                *errorMessage = QStringLiteral("annotations.json 包含非对象标注。");
-            view()->closeDocument();
-            m_loading = false;
-            return false;
-        }
-        Annotation annotation;
-        QString annotationError;
-        if (!Annotation::fromJson(value.toObject(), &annotation, &annotationError)) {
-            if (errorMessage)
-                *errorMessage = annotationError;
-            view()->closeDocument();
-            m_loading = false;
-            return false;
-        }
-        if (annotation.pageIndex >= view()->pageCount()) {
-            if (errorMessage) {
-                *errorMessage = QStringLiteral("标注 %1 指向不存在的页面 %2。")
-                                    .arg(annotation.id)
-                                    .arg(annotation.pageIndex + 1);
-            }
-            view()->closeDocument();
-            m_loading = false;
-            return false;
-        }
-        if (!validateContentGeometry(annotation, errorMessage)) {
-            view()->closeDocument();
-            m_loading = false;
-            return false;
-        }
-        parsed.append(annotation);
-    }
-
-    NoteModel parsedNotes;
-    for (const QJsonValue &value : noteObjects) {
-        if (!value.isObject()) {
-            if (errorMessage)
-                *errorMessage = QStringLiteral("annotations.json 的 notes 包含非对象笔记。");
-            view()->closeDocument();
-            m_loading = false;
-            return false;
-        }
-        Note noteValue;
-        QString noteError;
-        if (!Note::fromJson(value.toObject(), &noteValue, &noteError)
-            || !parsedNotes.insert(noteValue, &noteError)) {
-            if (errorMessage)
-                *errorMessage = noteError;
-            view()->closeDocument();
-            m_loading = false;
-            return false;
-        }
-        if (!noteValue.annotationId.isEmpty()) {
-            const bool annotationExists = std::any_of(parsed.cbegin(), parsed.cend(),
-                                                      [&](const Annotation &annotation) {
-                                                          return annotation.id == noteValue.annotationId;
-                                                      });
-            if (!annotationExists) {
-                if (errorMessage)
-                    *errorMessage = QStringLiteral("笔记 %1 关联了不存在的标注 %2。")
-                                        .arg(noteValue.id, noteValue.annotationId);
-                view()->closeDocument();
-                m_loading = false;
-                return false;
-            }
-        }
-    }
-
-    NoteTree parsedTree;
-    QString treeError;
-    if (!NoteTree::fromJson(treeObjects, &parsedTree, &treeError)) {
-        if (errorMessage)
-            *errorMessage = treeError;
-        view()->closeDocument();
-        m_loading = false;
-        return false;
-    }
-    QSet<QString> noteIds;
-    for (const Note &noteValue : parsedNotes.notes())
-        noteIds.insert(noteValue.id);
-    if (!parsedTree.validate(noteIds, &treeError)) {
-        if (errorMessage)
-            *errorMessage = treeError;
-        view()->closeDocument();
-        m_loading = false;
-        return false;
-    }
-
-    view()->annotations()->setAnnotations(parsed);
-    m_notes.setNotes(parsedNotes.notes());
-    m_noteTree = parsedTree;
-    view()->undoStack()->clear();
     if (m_settings)
         view()->setWheelTurnsPage(m_settings->settings().wheelTurnsPage);
 
@@ -362,8 +258,147 @@ bool DocumentSession::load(QString *errorMessage)
     // or write back to annotations.json.
     emit readingDataChanged();
     m_manager->recordHistory(m_book.id);
-    emit statusMessage(QStringLiteral("已打开：%1").arg(m_book.title));
+    emit statusMessage(canEditReadingData() ? tr("已打开：%1").arg(m_book.title)
+        : tr("原文阅读可用，标注与笔记受保护：%1").arg(m_readingProtection));
     return true;
+}
+
+bool DocumentSession::loadReadingModels(QString *errorMessage)
+{
+    const QByteArray fingerprint = annotationsFingerprint();
+    QJsonArray annotations;
+    QJsonArray noteObjects;
+    QJsonArray treeObjects;
+    if (!m_manager->store()->readReadingData(m_book.directory, m_book.id, &annotations,
+                                              &noteObjects, &treeObjects,
+                                              errorMessage, &m_annotationSchema)) {
+
+        return false;
+    }
+
+    if (annotationsFingerprint() != fingerprint) {
+        if (errorMessage)
+            *errorMessage = tr("阅读数据在加载期间发生变化。");
+        return false;
+    }
+    m_annotationsFingerprint = fingerprint;
+
+    QVector<Annotation> parsed;
+    parsed.reserve(annotations.size());
+    for (const QJsonValue &value : annotations) {
+        if (!value.isObject()) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("annotations.json 包含非对象标注。");
+
+            return false;
+        }
+        Annotation annotation;
+        QString annotationError;
+        if (!Annotation::fromJson(value.toObject(), &annotation, &annotationError)) {
+            if (errorMessage)
+                *errorMessage = annotationError;
+
+            return false;
+        }
+        if (annotation.pageIndex >= view()->pageCount()) {
+            if (errorMessage) {
+                *errorMessage = QStringLiteral("标注 %1 指向不存在的页面 %2。")
+                                    .arg(annotation.id)
+                                    .arg(annotation.pageIndex + 1);
+            }
+
+            return false;
+        }
+        if (!validateContentGeometry(annotation, errorMessage)) {
+
+            return false;
+        }
+        parsed.append(annotation);
+    }
+
+    NoteModel parsedNotes;
+    for (const QJsonValue &value : noteObjects) {
+        if (!value.isObject()) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("annotations.json 的 notes 包含非对象笔记。");
+
+            return false;
+        }
+        Note noteValue;
+        QString noteError;
+        if (!Note::fromJson(value.toObject(), &noteValue, &noteError)
+            || !parsedNotes.insert(noteValue, &noteError)) {
+            if (errorMessage)
+                *errorMessage = noteError;
+
+            return false;
+        }
+        if (!noteValue.annotationId.isEmpty()) {
+            const bool annotationExists = std::any_of(parsed.cbegin(), parsed.cend(),
+                                                      [&](const Annotation &annotation) {
+                                                          return annotation.id == noteValue.annotationId;
+                                                      });
+            if (!annotationExists) {
+                if (errorMessage)
+                    *errorMessage = QStringLiteral("笔记 %1 关联了不存在的标注 %2。")
+                                        .arg(noteValue.id, noteValue.annotationId);
+
+                return false;
+            }
+        }
+    }
+
+    NoteTree parsedTree;
+    QString treeError;
+    if (!NoteTree::fromJson(treeObjects, &parsedTree, &treeError)) {
+        if (errorMessage)
+            *errorMessage = treeError;
+
+        return false;
+    }
+    QSet<QString> noteIds;
+    for (const Note &noteValue : parsedNotes.notes())
+        noteIds.insert(noteValue.id);
+    if (!parsedTree.validate(noteIds, &treeError)) {
+        if (errorMessage)
+            *errorMessage = treeError;
+
+        return false;
+    }
+
+    view()->annotations()->setAnnotations(parsed);
+    m_notes.setNotes(parsedNotes.notes());
+    m_noteTree = parsedTree;
+    view()->undoStack()->clear();
+    return true;
+}
+
+bool DocumentSession::checkReadingWrite(QString *error) const
+{
+    if (!canEditReadingData()) {
+        if (error)
+            *error = tr("标注和笔记受保护：%1").arg(m_readingProtection);
+        return false;
+    }
+    return m_manager && m_manager->store()->checkLibraryWrite(error);
+}
+
+bool DocumentSession::prepareReadingEdit(QString *error)
+{
+    if (!checkReadingWrite(error))
+        return false;
+    if (m_annotationSchema != 3)
+        return true;
+
+    // Publish a valid schema 4 baseline before the first in-memory mutation.
+    // A cancelled upgrade leaves the model, undo stack and timers untouched.
+    QJsonArray annotations;
+    for (const Annotation &annotation : view()->annotations()->annotations())
+        annotations.append(annotation.toJson());
+    QJsonArray notes;
+    for (const Note &note : m_notes.notes())
+        notes.append(note.toJson());
+    return saveReadingData(annotations, notes, m_noteTree.toJson(), error);
 }
 
 bool DocumentSession::saveNow(QString *errorMessage)
@@ -431,7 +466,7 @@ void DocumentSession::flush()
     if (!m_loaded || !m_manager || !m_manager->isOpen())
         return;
     QString error;
-    if (m_annotationSchema != 3 && m_dirty && !saveNow(&error) && !error.isEmpty())
+    if (m_dirty && !saveNow(&error) && !error.isEmpty())
         emit saveFailed(error);
     else
         saveReadingState();
@@ -452,7 +487,7 @@ void DocumentSession::markDirty()
                 m_annotationAssets.insert(annotation.content.asset);
         }
     }
-    if (m_loading || !m_loaded)
+    if (m_loading || !m_loaded || !canEditReadingData())
         return;
     if (!m_dirty) {
         m_dirty = true;
@@ -463,7 +498,7 @@ void DocumentSession::markDirty()
 
 void DocumentSession::scheduleAutosave()
 {
-    if (!m_loaded || m_annotationSchema == 3)
+    if (!m_loaded || !canEditReadingData())
         return;
     m_autosaveTimer->start(m_autosaveDelayMs);
     if (!m_autosaveActive) {
@@ -474,7 +509,7 @@ void DocumentSession::scheduleAutosave()
 
 void DocumentSession::autosave()
 {
-    if (!m_dirty || m_annotationSchema == 3)
+    if (!m_dirty || !canEditReadingData())
         return;
     QString error;
     if (!saveNow(&error) && !error.isEmpty())
@@ -556,7 +591,7 @@ void DocumentSession::setAutosaveSeconds(int seconds)
 
 void DocumentSession::noteActivity()
 {
-    if (!m_loaded)
+    if (!m_loaded || !canEditReadingData())
         return;
     if (!m_dirty) {
         m_dirty = true;
@@ -597,6 +632,8 @@ bool DocumentSession::commitReadingEdit(const QString &undoText,
             *errorMessage = QStringLiteral("阅读会话未就绪。");
         return false;
     }
+    if (!prepareReadingEdit(errorMessage))
+        return false;
     const QVector<Annotation> beforeAnnotations = view()->annotations()->annotations();
     const QVector<Note> beforeNotes = m_notes.notes();
     const NoteTree beforeTree = m_noteTree;
@@ -629,7 +666,7 @@ bool DocumentSession::commitReadingEdit(const QString &undoText,
 void DocumentSession::restoreReadingSnapshot(const QVector<Annotation> &annotations,
                                               const QVector<Note> &notes, const NoteTree &tree)
 {
-    if (!view())
+    if (!view() || !canEditReadingData())
         return;
     m_restoringReadingData = true;
     view()->annotations()->setAnnotations(annotations);
@@ -710,6 +747,8 @@ bool DocumentSession::commitNoteDraft(const NoteDraft &draft, QString *noteId,
             *errorMessage = QStringLiteral("阅读会话未就绪。");
         return false;
     }
+    if (!checkReadingWrite(errorMessage))
+        return false;
     if (draft.noteId.isEmpty()) {
         if (errorMessage)
             *errorMessage = QStringLiteral("笔记草稿缺少稳定 ID。");
@@ -1147,6 +1186,8 @@ bool DocumentSession::writeAsset(const QString &prefix, const QString &extension
                                  const QByteArray &bytes, QString *relativePath,
                                  QString *errorMessage)
 {
+    if (!checkReadingWrite(errorMessage))
+        return false;
     const QString directory = assetsDirectory();
     static const QRegularExpression token(QStringLiteral("^[a-z0-9_][a-z0-9_-]{0,39}$"));
     const QString suffix = extension.trimmed().toLower();
@@ -1177,6 +1218,8 @@ bool DocumentSession::writeAsset(const QString &prefix, const QString &extension
 
 void DocumentSession::discardDraftAssets(const QStringList &relativePaths)
 {
+    if (!canEditReadingData())
+        return;
     if (relativePaths.isEmpty() || !m_manager)
         return;
     // Only files created for an uncommitted draft are candidates. Before
@@ -1209,6 +1252,8 @@ void DocumentSession::discardDraftAssets(const QStringList &relativePaths)
 bool DocumentSession::saveReadingData(const QJsonArray &annotations, const QJsonArray &notes,
                                       const QJsonArray &tree, QString *error)
 {
+    if (!checkReadingWrite(error))
+        return false;
     const auto fail = [error](const QString &reason) {
         if (error)
             *error = reason;
@@ -1301,6 +1346,8 @@ QImage DocumentSession::annotationImage(const QString &relativePath)
 
 QString DocumentSession::importAnnotationImage(const QByteArray &bytes, QSize *size, QString *error)
 {
+    if (!checkReadingWrite(error))
+        return {};
     const QImage image = AnnotationImage::decode(bytes);
     const QByteArray png = AnnotationImage::png(image);
     if (png.isEmpty()) {
@@ -1325,13 +1372,20 @@ void DocumentSession::discardUnpublishedAnnotationImage(const QString &relativeP
     }
 }
 
+void DocumentSession::invalidateAnnotationImage(const QString &relativePath)
+{
+    if (relativePath.isEmpty())
+        m_annotationImages.clear();
+    else
+        m_annotationImages.remove(relativePath);
+    if (view())
+        view()->viewport()->update();
+}
+
 QByteArray DocumentSession::annotationsFingerprint() const
 {
     const QString path = QDir(bookDirectory()).filePath(QStringLiteral("annotations.json"));
-    QFile file(path);
-    if (!file.exists() || !file.open(QIODevice::ReadOnly))
-        return QByteArray();
-    return QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256);
+    return QFileInfo(path).isSymLink() ? QByteArray() : sha256File(path);
 }
 
 } // namespace pano

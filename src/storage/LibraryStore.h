@@ -32,6 +32,8 @@ public:
     QString libraryId() const { return m_libraryId; }
     QString lockPath() const;
     QStringList diagnostics() const { return m_diagnostics; }
+    const QVector<DataIssue> &issues() const { return m_issues; }
+    bool checkFileWrite(const QString &relativePath, QString *errorMessage = nullptr) const;
 
     bool saveLibrary(const LibraryData &data, QString *errorMessage);
     bool saveShelves(const LibraryData &data, QString *errorMessage);
@@ -80,6 +82,8 @@ private:
     QLockFile *m_lock = nullptr;
     QHash<QString, QByteArray> m_fileHashes;
     QStringList m_diagnostics;
+    QVector<DataIssue> m_issues;
+    QHash<QString, QString> m_protectedFiles;
 
     // Local (not library) source overrides for the currently open library.
     QString m_sourcesPath;

@@ -240,8 +240,8 @@ int main(int argc, char **argv)
     {
         pano::DocumentSession reopened(&manager, manager.bookInfo(bookId), &settings);
         QString loadError;
-        check(!reopened.load(&loadError), "old schema rejected");
-        check(loadError.contains(QStringLiteral("schema_version")), "schema error names version");
+        check(reopened.load(&loadError) && !reopened.canEditReadingData(), "unsupported old schema is protected");
+        check(reopened.readingProtection().contains(QStringLiteral("schema_version")), "schema error names version");
     }
     QFile afterReject(annotationsPath);
     check(afterReject.open(QIODevice::ReadOnly), "read old schema after rejection");
@@ -701,8 +701,14 @@ int main(int argc, char **argv)
         check(writeFixture(invalidBytes), "write mismatched schema 3 fixture");
         {
             pano::DocumentSession invalid(&manager, legacyBook, &settings);
-            check(!invalid.load(&error) && fileBytes(legacyPath) == invalidBytes,
-                  "schema 3 rejects content without rewriting the file");
+            check(invalid.load(&error) && invalid.view()->hasDocument() && !invalid.canEditReadingData(),
+                  "invalid sidecar permits protected PDF reading");
+            check(!invalid.view()->submitContentAnnotation(premature, &error)
+                      && !invalid.createGroup({}, QStringLiteral("Must not persist"), nullptr, &error)
+                      && invalid.saveNow(&error) && fileBytes(legacyPath) == invalidBytes,
+                  "protected session rejects edits while independent save leaves the sidecar intact");
+            invalid.flush();
+            check(fileBytes(legacyPath) == invalidBytes, "protected close preserves the original bytes");
         }
         check(writeFixture(legacyBytes), "write legal schema 3 fixture");
         pano::DocumentSession legacy(&manager, legacyBook, &settings);
@@ -721,14 +727,26 @@ int main(int argc, char **argv)
             box.style.fontSizePt = 15.25;
             box.style.textColor = QColor(QStringLiteral("#365294"));
             box.style.textAlignment = Qt::AlignHCenter;
-            check(legacyView->submitContentAnnotation(box, &error), "create content text box");
-            const QString textId = legacyView->selectedAnnotationId();
-            legacy.flush();
-            check(prompts == 0 && fileBytes(legacyPath) == legacyBytes, "automatic flush cannot upgrade");
-            check(!legacy.saveNow(&error) && prompts == 1 && fileBytes(legacyPath) == legacyBytes,
-                  "declining upgrade preserves legacy data");
+            check(!legacyView->submitContentAnnotation(box, &error) && prompts == 1
+                      && legacyView->annotations()->count() == 0 && !legacyView->undoStack()->canUndo()
+                      && fileBytes(legacyPath) == legacyBytes,
+                  "declining first edit preserves the model, undo history and legacy bytes");
             allowUpgrade = true;
-            check(legacy.saveNow(&error) && prompts == 2, "explicit save upgrades to schema 4");
+            check(writeFixture(legacyBytes + QByteArrayLiteral(" "))
+                      && !legacyView->submitContentAnnotation(box, &error)
+                      && prompts == 1 && legacyView->annotations()->count() == 0
+                      && writeFixture(legacyBytes),
+                  "external modification blocks upgrade before publishing any edit");
+            legacy.setAutosaveSeconds(1);
+            check(legacyView->submitContentAnnotation(box, &error) && prompts == 2
+                      && legacyView->undoStack()->canUndo(), "first confirmed edit upgrades the baseline");
+            const QString textId = legacyView->selectedAnnotationId();
+            waitFor(1250);
+            const auto autosaved = QJsonDocument::fromJson(fileBytes(legacyPath)).object();
+            check(autosaved.value(QStringLiteral("schema_version")).toInt() == 4
+                      && autosaved.value(QStringLiteral("annotations")).toArray().size() == 1
+                      && !legacy.isDirty() && prompts == 2,
+                  "first confirmed edit is saved by the normal autosave timer");
             const QDir legacyDir(QFileInfo(legacyPath).absolutePath());
             const auto backups = legacyDir.entryList({QStringLiteral("annotations.json.schema3-*.bak")}, QDir::Files);
             check(backups.size() == 1 && fileBytes(legacyDir.filePath(backups.value(0))) == legacyBytes,
