@@ -199,6 +199,101 @@ int main(int argc, char **argv)
               QStringLiteral("unbound references ignore stale overrides until explicit SHA-256 binding"));
     }
 
+    // Recover only a published, identified book. Retry merges the missing
+    // history and does not replace a newer local reading position.
+    const QDir targetRoot(destination);
+    const QString marker = targetRoot.filePath(QStringLiteral(".pending-import/%1.json").arg(id));
+    const QJsonObject txReading{
+        {QStringLiteral("page_index"), 0}, {QStringLiteral("zoom"), 1.0},
+        {QStringLiteral("rotation"), 0}, {QStringLiteral("zoom_mode"), QStringLiteral("fixed")},
+        {QStringLiteral("updated_at"), QStringLiteral("2020-01-01T00:00:00.000Z")}};
+    const QJsonObject tx{
+        {QStringLiteral("format"), QStringLiteral("pano-book-import-operation")},
+        {QStringLiteral("schema_version"), 1}, {QStringLiteral("book_id"), id},
+        {QStringLiteral("directory"), target.bookInfo(id, false).directory},
+        {QStringLiteral("created_at"), utcNowIso()}, {QStringLiteral("reading"), txReading},
+        {QStringLiteral("history"), QStringLiteral("2020-01-01T00:00:00.000Z")}};
+    const QString targetReading = targetRoot.filePath(QStringLiteral("state/reading.json"));
+    const QString targetHistory = targetRoot.filePath(QStringLiteral("state/history.json"));
+    const QByteArray localReading = sha256File(targetReading);
+    check(writeJsonObjectAtomic(marker, tx, &error) && !target.checkExchangeReady(&error)
+              && target.pendingBookImports().value(0).recoverable()
+              && target.resolvePendingBookImport(target.pendingBookImports().value(0), false, &error)
+              && target.checkExchangeReady(&error) && sha256File(targetReading) == localReading
+              && target.data().history.contains(id),
+          QStringLiteral("pending import merges the missing history and retains newer reading position: %1").arg(error));
+    const QByteArray localHistory = sha256File(targetHistory);
+    check(writeJsonObjectAtomic(marker, tx, &error)
+              && target.resolvePendingBookImport(target.pendingBookImports().value(0), false, &error)
+              && sha256File(targetReading) == localReading && sha256File(targetHistory) == localHistory,
+          QStringLiteral("already applied import resolution leaves sidecars byte-identical"));
+    QJsonObject conflict = tx;
+    conflict.insert(QStringLiteral("directory"), QStringLiteral("books/wrong"));
+    check(writeJsonObjectAtomic(marker, conflict, &error)
+              && !target.pendingBookImports().value(0).recoverable() && !target.checkExchangeReady(&error)
+              && QFileInfo::exists(marker),
+          QStringLiteral("untrusted transaction continues to block exchange"));
+    QJsonObject ambiguous = tx;
+    QJsonObject ambiguousReading = txReading;
+    ambiguousReading.remove(QStringLiteral("updated_at"));
+    ambiguous.insert(QStringLiteral("reading"), ambiguousReading);
+    check(writeJsonObjectAtomic(marker, ambiguous, &error)
+              && !target.resolvePendingBookImport(target.pendingBookImports().value(0), false, &error)
+              && QFileInfo::exists(marker)
+              && target.resolvePendingBookImport(target.pendingBookImports().value(0), true, &error)
+              && target.checkExchangeReady(&error) && sha256File(targetReading) == localReading
+              && sha256File(targetHistory) == localHistory
+              && QDir(targetRoot.filePath(QStringLiteral(".import-transaction-history")))
+                     .entryList({QStringLiteral("*-discarded-*.json")}).size() == 1,
+          QStringLiteral("uncertain reading state is retained and explicit dismissal archives the record"));
+
+    // An invalid relocation hint is optional and survives an unrelated update.
+    const QString copiedDocument = QDir(targetRoot.filePath(target.bookInfo(id, false).directory))
+        .filePath(QStringLiteral("document.json"));
+    QJsonObject manifest;
+    BookDocument decoded;
+    check(LibraryStore::inspectDocument(copiedDocument, &manifest, &decoded, &error),
+          QStringLiteral("read imported book manifest for hint case"));
+    auto binding = manifest.value(QStringLiteral("source")).toObject();
+    binding.insert(QStringLiteral("path_hint"), 42);
+    manifest.insert(QStringLiteral("source"), binding);
+    manifest.insert(QStringLiteral("schema_version"), 3);
+    check(writeJsonObjectAtomic(copiedDocument, manifest, &error)
+              && LibraryStore::inspectDocument(copiedDocument, &manifest, &decoded, &error)
+              && decoded.sourcePathHint.isEmpty() && !decoded.issues.isEmpty() && target.bookInfo(id, false).sourceAvailable,
+          QStringLiteral("invalid path hint is diagnosed while the core binding remains readable"));
+    BookMetadata updated = decoded;
+    updated.remark = QStringLiteral("unrelated change");
+    check(target.updateMetadata(id, updated, decoded.fingerprint, false, &error)
+              && LibraryStore::inspectDocument(copiedDocument, &manifest, &decoded, &error)
+              && manifest.value(QStringLiteral("source")).toObject().value(QStringLiteral("path_hint")) == 42,
+          QStringLiteral("metadata edits preserve the original auxiliary hint"));
+
+    QStringList names;
+    for (const QString &title : {QStringLiteral("CON"), QStringLiteral("论文"),
+                                 QStringLiteral("论文. "), QString(500, QChar(0x6d4b))}) {
+        BookPackage candidate;
+        QJsonObject named;
+        BookDocument namedDocument;
+        const QString newId = newStableId();
+        if (!check(DataExchange::prepareBook(light, destination, &candidate, {}, &error)
+                       && DataExchange::remapBook(&candidate, newId, &error),
+                   QStringLiteral("prepare independently named book")))
+            return 1;
+        const QString path = QDir(candidate.directory).filePath(QStringLiteral("document.json"));
+        if (!check(LibraryStore::inspectDocument(path, &named, &namedDocument, &error),
+                   QStringLiteral("read staged independent book")))
+            return 1;
+        named.insert(QStringLiteral("title"), title);
+        const bool published = writeJsonObjectAtomic(path, named, &error)
+            && target.publishBookPackage(candidate, nullptr, &error);
+        const auto namedBook = target.bookInfo(newId, false);
+        check(published && PackageArchive::safeMember(namedBook.directory)
+                  && namedBook.title == title.trimmed() && !names.contains(namedBook.directory),
+              QStringLiteral("book title yields a safe unique directory: %1").arg(error));
+        names.append(namedBook.directory);
+    }
+
     // Exercise both archive modes against the same mixed library.
     QStringList copyIds;
     QString shelfId;
@@ -285,6 +380,42 @@ int main(int argc, char **argv)
     const auto quick = DataExchange::check(snapshot(manager), false, false, true, {});
     check(quick.checked == 2 && !quick.cancelled && quick.storage.pdf == 0,
           QStringLiteral("quick inspection does not run storage or hash scans"));
+    const QString readingPath = QDir(library).filePath(QStringLiteral("state/reading.json"));
+    const QString historyPath = QDir(library).filePath(QStringLiteral("state/history.json"));
+    QFile corruptReading(readingPath);
+    check(corruptReading.open(QIODevice::WriteOnly | QIODevice::Truncate) && corruptReading.write("{") == 1
+              && QFile::remove(historyPath), QStringLiteral("corrupt position and absent history fixture"));
+    corruptReading.close();
+    const QByteArray corruptHash = sha256File(readingPath);
+    for (const auto mode : {ExchangeMode::Full, ExchangeMode::Light}) {
+        const QString package = QDir(root).filePath(mode == ExchangeMode::Full
+            ? QStringLiteral("omitted-full.panobook") : QStringLiteral("omitted-light.panobook"));
+        BookPackage prepared;
+        check(!DataExchange::exportBook(snapshot(manager), id, mode, package, false, false, &warnings, {}, &error)
+                  && warnings.size() == 1 && !QFileInfo::exists(package)
+                  && DataExchange::exportBook(snapshot(manager), id, mode, package, false, true, &warnings, {}, &error)
+                  && DataExchange::prepareBook(package, destination, &prepared, {}, &error)
+                  && prepared.document.id == id && !prepared.reading.valid && !prepared.history.isValid()
+                  && warnings.size() == 1 && warnings.first().contains(QStringLiteral("state/reading.json"))
+                  && sha256File(readingPath) == corruptHash,
+              QStringLiteral("single-book export warns, respects confirmation and preserves corrupt originals: %1").arg(error));
+    }
+    const QString shelvesPath = QDir(library).filePath(QStringLiteral("shelves/shelves.json"));
+    const QString noShelvesArchive = QDir(root).filePath(QStringLiteral("no-shelves.panolib"));
+    const QString noShelvesRoot = QDir(root).filePath(QStringLiteral("no-shelves-restore"));
+    LibraryManager noShelves;
+    check(QFile::remove(shelvesPath)
+              && !DataExchange::backupLibrary(snapshot(manager), ExchangeMode::Light, noShelvesArchive, false,
+                                             &warnings, {}, &error)
+              && DataExchange::backupLibrary(snapshot(manager), ExchangeMode::Light, noShelvesArchive, true,
+                                            &warnings, {}, &error)
+              && DataExchange::restoreLibrary(noShelvesArchive, noShelvesRoot, true, true, &warnings, {}, &error)
+              && noShelves.openLibrary(noShelvesRoot, &error) && noShelves.hasBook(id)
+              && !noShelves.store()->checkFileWrite(QStringLiteral("shelves/shelves.json"))
+              && !QFileInfo::exists(shelvesPath)
+              && !QFileInfo::exists(QDir(noShelvesRoot).filePath(QStringLiteral("shelves/shelves.json"))),
+          QStringLiteral("backup and restoration preserve missing shelves and protect shelf writes: %1").arg(error));
+
     check(QFile::remove(book.filePath(QStringLiteral("assets/图像.png"))),
           QStringLiteral("simulate a missing resource in the temporary library"));
     const auto missingResource = DataExchange::check(snapshot(manager), true, true, true, {});

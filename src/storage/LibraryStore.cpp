@@ -113,10 +113,13 @@ bool decodeDocument(const QJsonObject &root, BookDocument *document)
         if (!isPortableAbsolutePath(result.sourcePath)
             && !(result.schemaVersion >= 3 && source.value(QStringLiteral("path")).isNull()))
             return false;
-        const QJsonValue hint = source.value(QStringLiteral("path_hint"));
-        if (!hint.isUndefined() && (!hint.isString() || !isPortableAbsolutePath(hint.toString())))
-            return false;
-        result.sourcePathHint = hint.toString();
+    }
+    const QJsonValue hint = source.value(QStringLiteral("path_hint"));
+    if (!hint.isUndefined()) {
+        if (!hint.isString() || !isPortableAbsolutePath(hint.toString()))
+            warn(QStringLiteral("source.path_hint"));
+        else if (result.mode == ImportMode::Reference)
+            result.sourcePathHint = hint.toString();
     }
     *document = result;
     return true;
@@ -580,8 +583,11 @@ bool LibraryStore::loadShelvesFile(const QString &path, LibraryData *data, QStri
 bool LibraryStore::loadReadingFile(const QString &path, LibraryData *data, QString *errorMessage)
 {
     QJsonObject root;
-    if (!readJsonObject(path, &root, errorMessage))
-        return false;
+    return readJsonObject(path, &root, errorMessage) && decodeReading(root, data, errorMessage);
+}
+
+bool LibraryStore::decodeReading(const QJsonObject &root, LibraryData *data, QString *errorMessage)
+{
     if (root.value(QStringLiteral("format")).toString() != QLatin1String("pano-reading-state")
         || root.value(QStringLiteral("schema_version")).toInt(-1) != 1) {
         if (errorMessage)
@@ -641,8 +647,11 @@ bool LibraryStore::loadReadingFile(const QString &path, LibraryData *data, QStri
 bool LibraryStore::loadHistoryFile(const QString &path, LibraryData *data, QString *errorMessage)
 {
     QJsonObject root;
-    if (!readJsonObject(path, &root, errorMessage))
-        return false;
+    return readJsonObject(path, &root, errorMessage) && decodeHistory(root, data, errorMessage);
+}
+
+bool LibraryStore::decodeHistory(const QJsonObject &root, LibraryData *data, QString *errorMessage)
+{
     if (root.value(QStringLiteral("format")).toString() != QLatin1String("pano-reading-history")
         || root.value(QStringLiteral("schema_version")).toInt(-1) != 1) {
         if (errorMessage)
@@ -850,8 +859,13 @@ bool LibraryStore::writeDocument(const QString &bookDirectory, const BookDocumen
     source.insert(QStringLiteral("mode"), importModeToString(document.mode));
     source.insert(QStringLiteral("path"), document.sourcePath.isEmpty()
         ? QJsonValue(QJsonValue::Null) : QJsonValue(document.sourcePath));
-    if (!document.sourcePathHint.isEmpty())
-        source.insert(QStringLiteral("path_hint"), document.sourcePathHint);
+    if (!replacing || document.mode != current.mode || document.sourcePath != current.sourcePath
+        || document.sourcePathHint != current.sourcePathHint) {
+        if (document.mode == ImportMode::Reference && isPortableAbsolutePath(document.sourcePathHint))
+            source.insert(QStringLiteral("path_hint"), document.sourcePathHint);
+        else
+            source.remove(QStringLiteral("path_hint"));
+    }
     source.insert(QStringLiteral("sha256"), document.sha256);
     source.insert(QStringLiteral("size_bytes"), document.sizeBytes);
     root.insert(QStringLiteral("format"), QStringLiteral("pano-document"));

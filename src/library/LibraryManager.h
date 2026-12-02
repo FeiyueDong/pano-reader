@@ -40,6 +40,16 @@ struct BatchResult {
     bool stop = false;
 };
 
+struct PendingBookImport {
+    QString bookId;
+    QString title;
+    QString detail;
+    QByteArray recordFingerprint;
+    QByteArray manifestFingerprint;
+
+    bool recoverable() const { return !manifestFingerprint.isEmpty(); }
+};
+
 enum class SourceMatchStatus { Unique, Ambiguous, Missing, Mismatch, ReadError };
 struct SourceMatch {
     QString bookId;
@@ -80,6 +90,8 @@ public:
                      QString *errorMessage);
     bool publishBookPackage(const BookPackage &book, QString *notice, QString *error);
     bool checkExchangeReady(QString *error) const;
+    QVector<PendingBookImport> pendingBookImports() const;
+    bool resolvePendingBookImport(const PendingBookImport &pending, bool discardAuxiliary, QString *error);
     QSet<QString> importedHashes() const;
     BatchResult importBook(const QString &path, ImportMode mode, bool allowDuplicate,
                            QSet<QString> &knownHashes, const LibraryIo &io = {});
@@ -138,7 +150,7 @@ private:
     bool isManagedReferencePath(const QString &canonicalPath) const;
     static QImage renderCover(QPdfDocument &pdf);
     static bool saveCover(const QString &targetPath, const QImage &image, QString *error);
-    QString targetDirectory(const QString &title) const;
+    QString targetDirectory(const QString &title, const QString &id) const;
     bool copyVerifiedSource(const QString &source, const QString &target, const QString &hash,
                             qint64 size, QString *errorMessage, const LibraryIo &io) const;
     struct Verification {

@@ -45,7 +45,9 @@ public:
     static bool loadLibraryFile(const QString &path, LibraryData *data, QString *errorMessage);
     static bool loadShelvesFile(const QString &path, LibraryData *data, QString *errorMessage);
     static bool loadReadingFile(const QString &path, LibraryData *data, QString *errorMessage);
+    static bool decodeReading(const QJsonObject &root, LibraryData *data, QString *errorMessage);
     static bool loadHistoryFile(const QString &path, LibraryData *data, QString *errorMessage);
+    static bool decodeHistory(const QJsonObject &root, LibraryData *data, QString *errorMessage);
     bool readDocument(const QString &bookDirectory, BookDocument *document,
                       QString *errorMessage) const;
     bool writeDocument(const QString &bookDirectory, const BookDocument &document,

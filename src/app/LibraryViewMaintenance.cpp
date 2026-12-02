@@ -6,6 +6,8 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -149,6 +151,56 @@ void LibraryView::showDataCheck(bool selected, bool storageOnly)
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (!storageOnly && !selected && !result.cancelled) {
+        const auto pending = m_manager->pendingBookImports();
+        for (const auto &record : pending) {
+            if (!record.recoverable())
+                result.issues.append({QStringLiteral("library.pending_import_invalid"), DataSeverity::Blocking,
+                    snapshot.libraryId, record.bookId, QStringLiteral(".pending-import"), record.detail, {}});
+        }
+        refresh();
+        QVector<PendingBookImport> recoverable;
+        for (const auto &record : pending) {
+            if (record.recoverable())
+                recoverable.append(record);
+        }
+        if (!recoverable.isEmpty()) {
+            auto *resolve = buttons->addButton(tr("处理导入事务…"), QDialogButtonBox::ActionRole);
+            connect(resolve, &QPushButton::clicked, &dialog, [&dialog, this, recoverable] {
+                QStringList choices;
+                for (const auto &record : recoverable)
+                    choices.append(QStringLiteral("%1 · %2").arg(record.title, record.bookId));
+                bool accepted = false;
+                const QString choice = QInputDialog::getItem(&dialog, tr("处理导入事务"), tr("已发布书籍"),
+                    choices, 0, false, &accepted);
+                if (!accepted)
+                    return;
+                const auto &record = recoverable.at(choices.indexOf(choice));
+                QMessageBox confirm(QMessageBox::Question, tr("处理导入事务"), record.title,
+                    QMessageBox::Cancel, &dialog);
+                confirm.setTextFormat(Qt::PlainText);
+                confirm.setInformativeText(record.detail + QLatin1Char('\n') + tr(
+                    "重试会保留较新的阅读位置与历史。也可结束待处理事项并归档原记录，保留当前阅读数据。"));
+                auto *retry = confirm.addButton(tr("核对并重试"), QMessageBox::AcceptRole);
+                auto *discard = confirm.addButton(tr("确认结束待处理事项"), QMessageBox::DestructiveRole);
+                confirm.setDefaultButton(QMessageBox::Cancel);
+                confirm.exec();
+                if (confirm.clickedButton() != retry && confirm.clickedButton() != discard)
+                    return;
+                QString error;
+                if (!m_manager->resolvePendingBookImport(record, confirm.clickedButton() == discard, &error)) {
+                    QMessageBox::warning(&dialog, tr("导入事务仍待处理"),
+                        error.isEmpty() ? tr("书库已变化，请重新检查。") : error);
+                    return;
+                }
+                QMessageBox::information(&dialog, tr("导入事务已结束"),
+                    tr("书籍主体已保留，原事务记录已归档。可再次执行数据检查。"));
+                dialog.accept();
+            });
+        }
+        summary->setText(tr("已检查 %1 / %2 本，%3 条记录").arg(result.checked)
+            .arg(snapshot.books.size()).arg(result.issues.size()));
+    }
     layout->addWidget(buttons);
     dialog.resize(980, 515);
     dialog.exec();

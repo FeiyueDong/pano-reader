@@ -3,17 +3,17 @@
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QDebug>
+#include <QTemporaryDir>
 
 #include "app/MainWindow.h"
 #include "library/LibraryManager.h"
-#include "storage/LibraryStore.h"
 #include "reader/PdfView.h"
 
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
     if (argc < 2) {
-        qWarning() << "usage: pano-open-timing <large.pdf>";
+        qWarning() << "usage: pano-open-timing <file.pdf> [--keep-temp]";
         return 2;
     }
     const QString pdf = QFileInfo(QString::fromLocal8Bit(argv[1])).absoluteFilePath();
@@ -21,14 +21,20 @@ int main(int argc, char **argv)
         qWarning() << "missing" << pdf;
         return 2;
     }
-    const QString root = QStringLiteral("/tmp/pano-open-timing");
-    QDir(root).removeRecursively();
-    QDir().mkpath(root);
-    qputenv("PANO_CONFIG_DIR", root.toUtf8() + "/config");
+    QTemporaryDir sandbox(QDir::temp().filePath(QStringLiteral("pano-open-timing-XXXXXX")));
+    if (!sandbox.isValid()) {
+        qWarning() << "cannot create an isolated workspace";
+        return 3;
+    }
+    const QString root = sandbox.path();
+    if (app.arguments().contains(QStringLiteral("--keep-temp"))) {
+        sandbox.setAutoRemove(false);
+        qInfo() << "workspace:" << root;
+    }
+    qputenv("PANO_CONFIG_DIR", QDir(root).filePath(QStringLiteral("config")).toUtf8());
     qputenv("PANO_OPEN_TIMING", "1");
 
-    pano::LibraryStore store;
-    pano::LibraryManager manager(&store);
+    pano::LibraryManager manager;
     QString error;
     if (!manager.createLibrary(root + QStringLiteral("/library"), &error)) {
         qWarning() << "create library" << error;

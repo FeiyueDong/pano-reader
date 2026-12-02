@@ -18,6 +18,7 @@
 
 #include "pdf/PdfDocument.h"
 #include "common/JsonUtils.h"
+#include "exchange/PackageArchive.h"
 #include "storage/LibraryStore.h"
 
 namespace pano {
@@ -26,14 +27,14 @@ namespace {
 
 QString sanitizedDirectoryName(const QString &title)
 {
-    QString name = title.simplified();
-    static const QRegularExpression invalid(QStringLiteral("[\\\\/:*?\"<>|\\x00-\\x1f]"));
+    QString name = title.simplified().normalized(QString::NormalizationForm_C).left(80);
+    if (!name.isEmpty() && name.back().isHighSurrogate())
+        name.chop(1);
+    static const QRegularExpression invalid(QStringLiteral("[\\\\/:*?\"<>|\\x00-\\x1f\\x7f-\\x9f]"));
     name.replace(invalid, QStringLiteral("-"));
     while (name.endsWith(QLatin1Char('.')) || name.endsWith(QLatin1Char(' ')))
         name.chop(1);
-    if (name.isEmpty())
-        name = QStringLiteral("book");
-    return name.left(80);
+    return name;
 }
 
 bool validShelfName(const QString &name)
@@ -961,17 +962,30 @@ QString LibraryManager::absoluteSourcePath(const BookRecord &record, const BookD
     return path;
 }
 
-QString LibraryManager::targetDirectory(const QString &title) const
+QString LibraryManager::targetDirectory(const QString &title, const QString &id) const
 {
-    const QString base = QStringLiteral("books/%1").arg(sanitizedDirectoryName(title));
-    QString candidate = base;
-    int suffix = 2;
+    const auto key = [](QString portable) {
+        while (portable.endsWith(QLatin1Char('.')) || portable.endsWith(QLatin1Char(' ')))
+            portable.chop(1);
+        return portable.normalized(QString::NormalizationForm_C).toCaseFolded().normalized(QString::NormalizationForm_C);
+    };
     const QDir root(rootPath());
-    while (root.exists(candidate) || QFileInfo::exists(root.filePath(candidate))
-           || QFileInfo(root.filePath(candidate)).isSymLink()) {
-        candidate = QStringLiteral("%1-%2").arg(base).arg(suffix++);
-    }
-    return candidate;
+    const QDir books(root.filePath(QStringLiteral("books")));
+    QSet<QString> used;
+    for (const QString &entry : books.entryList(QDir::AllEntries | QDir::System | QDir::Hidden | QDir::NoDotAndDotDot))
+        used.insert(key(entry));
+    for (const BookRecord &record : m_data.books)
+        used.insert(key(record.directory.section(QLatin1Char('/'), 1, 1)));
+
+    QString base = sanitizedDirectoryName(title);
+    if (!PackageArchive::safeMember(base))
+        base = QStringLiteral("book-%1").arg(id);
+    QString name = base;
+    for (quint64 suffix = 2; used.contains(key(name)); ++suffix)
+        name = QStringLiteral("%1-%2").arg(base).arg(suffix);
+    const QString path = QStringLiteral("books/%1").arg(name);
+    return PackageArchive::safeMember(path) && validDirectoryPath(root.filePath(path))
+        ? path : QString();
 }
 
 QImage LibraryManager::renderCover(QPdfDocument &pdf)

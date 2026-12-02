@@ -1,11 +1,14 @@
 #include "library/LibraryManager.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QTemporaryDir>
+#include <QUuid>
 
 #include "common/JsonUtils.h"
 #include "exchange/DataExchange.h"
@@ -131,9 +134,9 @@ BatchResult LibraryManager::importBook(const QString &path, ImportMode mode, boo
         return result;
     }
 
-    const QString directory = targetDirectory(document.title);
+    const QString directory = targetDirectory(document.title, document.id);
     const QString absoluteDirectory = QDir(rootPath()).filePath(directory);
-    if (!QDir(rootPath()).mkdir(directory)) {
+    if (directory.isEmpty() || !QDir(rootPath()).mkdir(directory)) {
         result.stop = true;
         result.detail = QStringLiteral("无法创建新书目录：%1").arg(absoluteDirectory);
         return result;
@@ -204,12 +207,222 @@ bool LibraryManager::checkExchangeReady(QString *error) const
         const QString path = QDir(rootPath()).filePath(name);
         const QFileInfo info(path);
         if (info.isSymLink() || (info.exists() && (!info.isDir()
-            || !QDir(path).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty()))) {
+            || !QDir(path).entryList(QDir::AllEntries | QDir::System | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty()))) {
             if (error)
                 *error = QStringLiteral("有待检查的书库事务，请查看诊断：%1").arg(path);
             return false;
         }
     }
+    return true;
+}
+
+namespace {
+
+const QString PendingDirectory = QStringLiteral(".pending-import");
+const QString ImportHistoryDirectory = QStringLiteral(".import-transaction-history");
+const QString ReadingStateFile = QStringLiteral("state/reading.json");
+const QString ReadingHistoryFile = QStringLiteral("state/history.json");
+
+bool safeImportPath(const QFileInfo &info)
+{
+#ifdef Q_OS_WIN
+    constexpr auto pathCase = Qt::CaseInsensitive;
+#else
+    constexpr auto pathCase = Qt::CaseSensitive;
+#endif
+    return !info.isSymLink()
+        && info.canonicalFilePath().compare(info.absoluteFilePath(), pathCase) == 0;
+}
+
+bool stableBookId(const QString &id)
+{
+    const QUuid uuid(id);
+    return !uuid.isNull() && uuid.toString(QUuid::WithoutBraces) == id;
+}
+
+struct ImportRecord {
+    QString path;
+    QString directory;
+    QByteArray fingerprint;
+    ReadingState reading;
+    QDateTime history;
+};
+
+bool readImportRecord(const QDir &root, const QString &id, ImportRecord *record)
+{
+    if (!stableBookId(id))
+        return false;
+    const QString path = root.filePath(PendingDirectory + QLatin1Char('/') + id + QStringLiteral(".json"));
+    const QFileInfo info(path);
+    constexpr qint64 limit = 64 * 1024;
+    QFile file(path);
+    if (!info.isFile() || !safeImportPath(info) || info.size() > limit || !file.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray bytes = file.read(limit + 1);
+    if (file.error() != QFileDevice::NoError || bytes.size() > limit)
+        return false;
+    const QJsonObject json = QJsonDocument::fromJson(bytes).object();
+    const QString directory = json.value(QStringLiteral("directory")).toString();
+    if (json.value(QStringLiteral("format")) != QLatin1String("pano-book-import-operation")
+        || json.value(QStringLiteral("schema_version")).toInt(-1) != 1
+        || json.value(QStringLiteral("book_id")) != id || !PackageArchive::safeMember(directory)
+        || !directory.startsWith(QStringLiteral("books/")) || directory.count(QLatin1Char('/')) != 1
+        || !QDateTime::fromString(json.value(QStringLiteral("created_at")).toString(), Qt::ISODateWithMs).isValid())
+        return false;
+
+    LibraryData states;
+    const auto stateObject = [&](const QString &field, const QString &format) {
+        return QJsonObject{{QStringLiteral("format"), format}, {QStringLiteral("schema_version"), 1},
+            {QStringLiteral("books"), QJsonObject{{id, json.value(field)}}}};
+    };
+    if (json.contains(QStringLiteral("reading"))
+        && !LibraryStore::decodeReading(stateObject(QStringLiteral("reading"),
+                              QStringLiteral("pano-reading-state")), &states, nullptr))
+        return false;
+    if (json.contains(QStringLiteral("history"))
+        && !LibraryStore::decodeHistory(stateObject(QStringLiteral("history"),
+                              QStringLiteral("pano-reading-history")), &states, nullptr))
+        return false;
+    *record = {path, directory, QCryptographicHash::hash(bytes, QCryptographicHash::Sha256),
+               states.reading.value(id), states.history.value(id)};
+    return true;
+}
+
+bool sameReading(const ReadingState &a, const ReadingState &b)
+{
+    return a.pageIndex == b.pageIndex && a.pagePoint == b.pagePoint && a.zoom == b.zoom
+        && a.zoomMode == b.zoomMode && a.rotation == b.rotation && a.layoutMode == b.layoutMode
+        && a.firstPageAlone == b.firstPageAlone && a.updatedAt == b.updatedAt;
+}
+
+} // namespace
+
+QVector<PendingBookImport> LibraryManager::pendingBookImports() const
+{
+    QVector<PendingBookImport> result;
+    if (!isOpen())
+        return result;
+    const QDir root(rootPath());
+    const QFileInfo directory(root.filePath(PendingDirectory));
+    if (directory.isSymLink() || (directory.exists() && (!directory.isDir() || !safeImportPath(directory)))) {
+        result.append({{}, {}, tr("导入事务目录路径不安全。请保留原件并人工检查。"), {}, {}});
+        return result;
+    }
+    const QStringList files = QDir(directory.absoluteFilePath())
+        .entryList(QDir::AllEntries | QDir::System | QDir::Hidden | QDir::NoDotAndDotDot);
+    QString writeError;
+    m_store->checkLibraryWrite(&writeError);
+    for (const QString &file : files) {
+        PendingBookImport pending;
+        pending.bookId = file.endsWith(QStringLiteral(".json")) ? file.chopped(5) : QString();
+        ImportRecord record;
+        BookDocument document;
+        const auto *indexed = m_data.book(pending.bookId);
+        if (!readImportRecord(root, pending.bookId, &record)) {
+            pending.detail = tr("事务记录或路径无效。请保留原件并人工检查：%1").arg(file);
+        } else if (!indexed || indexed->directory != record.directory
+                   || !loadBookDocument(*indexed, &document, nullptr)
+                   || document.id != pending.bookId) {
+            pending.detail = tr("无法确认主体已发布。请保留索引、目录及事务记录并人工检查：%1").arg(file);
+        } else {
+            pending.title = document.title;
+            pending.detail = writeError.isEmpty()
+                ? tr("书籍主体已发布。待核对辅助数据：%1。")
+                      .arg(record.reading.valid && record.history.isValid() ? tr("阅读位置、阅读历史")
+                         : record.reading.valid ? tr("阅读位置") : record.history.isValid() ? tr("阅读历史") : tr("无"))
+                : writeError;
+            pending.recordFingerprint = record.fingerprint;
+            if (writeError.isEmpty())
+                pending.manifestFingerprint = document.fingerprint;
+        }
+        result.append(pending);
+    }
+    return result;
+}
+
+bool LibraryManager::resolvePendingBookImport(const PendingBookImport &pending, bool discardAuxiliary, QString *error)
+{
+    const auto fail = [error](const QString &reason) {
+        if (error)
+            *error = reason;
+        return false;
+    };
+    if (!pending.recoverable() || !m_store->checkLibraryWrite(error))
+        return false;
+
+    const QDir root(rootPath());
+    ImportRecord record;
+    if (!readImportRecord(root, pending.bookId, &record) || record.fingerprint != pending.recordFingerprint)
+        return fail(tr("事务记录已变化，或无法安全读取。请重新检查。"));
+    const auto verify = [&] {
+        const auto *indexed = m_data.book(pending.bookId);
+        BookDocument document;
+        ImportRecord latest;
+        return m_store->checkLibraryWrite(error)
+            && indexed && indexed->directory == record.directory
+            && loadBookDocument(*indexed, &document, error) && document.id == pending.bookId
+            && document.fingerprint == pending.manifestFingerprint
+            && readImportRecord(root, pending.bookId, &latest) && latest.fingerprint == record.fingerprint;
+    };
+    if (!verify())
+        return fail(tr("书库、书籍清单或事务记录发生变化。请保留原件并重新检查。"));
+
+    const QString archivedDirectory = root.filePath(ImportHistoryDirectory);
+    const QFileInfo archiveInfo(archivedDirectory);
+    if ((archiveInfo.exists() || archiveInfo.isSymLink())
+        && (!archiveInfo.isDir() || !safeImportPath(archiveInfo)))
+        return fail(tr("事务历史目录不安全，活动记录已保留。"));
+    if (!root.mkpath(ImportHistoryDirectory) || !safeImportPath(QFileInfo(archivedDirectory)))
+        return fail(tr("无法创建安全的事务历史目录，活动记录已保留。"));
+
+    const QString &id = pending.bookId;
+    if (!discardAuxiliary) {
+        if ((record.reading.valid && !m_store->checkFileWrite(ReadingStateFile, error))
+            || (record.history.isValid() && !m_store->checkFileWrite(ReadingHistoryFile, error)))
+            return false;
+
+        const ReadingState currentReading = m_data.reading.value(id);
+        bool writeReading = record.reading.valid && !currentReading.valid;
+        if (record.reading.valid && currentReading.valid && !sameReading(currentReading, record.reading)) {
+            const auto currentTime = QDateTime::fromString(currentReading.updatedAt, Qt::ISODateWithMs);
+            const auto pendingTime = QDateTime::fromString(record.reading.updatedAt, Qt::ISODateWithMs);
+            if (!currentTime.isValid() || !pendingTime.isValid() || currentTime == pendingTime
+                || currentTime.timeSpec() == Qt::LocalTime || pendingTime.timeSpec() == Qt::LocalTime)
+                return fail(tr("现有阅读位置与待导入位置不同，无法判断先后。请保留记录或明确选择结束待处理事项。"));
+            writeReading = currentTime < pendingTime;
+        }
+        const QDateTime currentHistory = m_data.history.value(id);
+        const bool writeHistory = record.history.isValid()
+            && (!currentHistory.isValid() || currentHistory < record.history);
+        if (writeReading) {
+            LibraryData candidate = m_data;
+            candidate.reading.insert(id, record.reading);
+            if (!verify())
+                return fail(tr("书库、书籍清单或事务记录发生变化。活动记录已保留。"));
+            if (!m_store->saveReadingState(candidate, error))
+                return false;
+            m_data.reading = std::move(candidate.reading);
+        }
+        if (writeHistory) {
+            LibraryData candidate = m_data;
+            candidate.history.insert(id, record.history);
+            if (!verify())
+                return fail(tr("书库、书籍清单或事务记录发生变化。活动记录已保留。"));
+            if (!m_store->saveHistory(candidate, error))
+                return false;
+            m_data.history = std::move(candidate.history);
+        }
+    }
+    if (!verify())
+        return fail(tr("书库、书籍清单或事务记录发生变化。活动记录已保留。"));
+
+    const QString archived = QDir(archivedDirectory).filePath(
+        QStringLiteral("%1-%2-%3.json").arg(id,
+            discardAuxiliary ? QStringLiteral("discarded") : QStringLiteral("resolved"), newStableId()));
+    if (!safeImportPath(QFileInfo(archivedDirectory)) || QFileInfo(archived).isSymLink()
+        || !QFile::rename(record.path, archived))
+        return fail(tr("无法归档事务原件，活动记录已保留。"));
+    emit bookChanged(id);
     return true;
 }
 
@@ -235,10 +448,10 @@ bool LibraryManager::publishBookPackage(const BookPackage &book, QString *notice
     if (verified.id != book.document.id || hasBook(verified.id))
         return fail(QStringLiteral("书籍 ID 已存在或导入预检已失效。"));
 
-    const QString directory = targetDirectory(verified.title);
+    const QString directory = targetDirectory(verified.title, verified.id);
     const QString target = QDir(rootPath()).filePath(directory);
-    if (!PackageArchive::safeMember(directory))
-        return fail(QStringLiteral("生成的书籍目录不满足跨平台路径要求，请先修改书名。"));
+    if (directory.isEmpty())
+        return fail(QStringLiteral("无法生成安全且可移植的书籍目录。"));
     const QString books = QDir(rootPath()).filePath(QStringLiteral("books"));
     if (QFileInfo(books).canonicalFilePath() != books || QFileInfo(books).isSymLink())
         return fail(QStringLiteral("目标书籍目录不安全。"));

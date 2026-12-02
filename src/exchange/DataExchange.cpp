@@ -36,6 +36,7 @@ const QString SourceFile = QStringLiteral("source.pdf");
 const QString IndexFile = QStringLiteral("library.json");
 const QString ReadingFile = QStringLiteral("state/reading.json");
 const QString HistoryFile = QStringLiteral("state/history.json");
+const QString ShelvesFile = QStringLiteral("shelves/shelves.json");
 
 bool fail(QString *error, const QString &message)
 {
@@ -192,26 +193,27 @@ bool checkBookmarks(const QString &directory, const QString &id, bool *protected
     return true;
 }
 
-bool collectState(const QDir &root, const QString &relative, const QString &id,
-                  QVector<ArchiveInput> *files, QString *error)
+void collectState(const QDir &root, const QString &relative, const QString &id,
+                  QVector<ArchiveInput> *files, QStringList *warnings)
 {
     const QString path = root.filePath(relative);
-    if (!hasEntry(path))
-        return true;
+    const QString parent = QFileInfo(path).absolutePath();
+    if (!hasEntry(path) && (!hasEntry(parent) || canonicalPath(parent)))
+        return;
+
     QJsonObject raw;
-    if (!readBoundedJson(path, &raw, error))
-        return false;
     LibraryData data;
-    const bool reading = relative == ReadingFile;
-    if (!(reading ? LibraryStore::loadReadingFile(path, &data, error)
-                  : LibraryStore::loadHistoryFile(path, &data, error)))
-        return false;
+    QString reason;
+    const auto decode = relative == ReadingFile ? LibraryStore::decodeReading : LibraryStore::decodeHistory;
+    if (!readBoundedJson(path, &raw, &reason) || !decode(raw, &data, &reason)) {
+        warnings->append(QStringLiteral("已省略 %1 中的辅助状态。%2").arg(relative, reason));
+        return;
+    }
     const QJsonValue entry = raw.value(QStringLiteral("books")).toObject().value(id);
     if (!entry.isUndefined()) {
         raw.insert(QStringLiteral("books"), QJsonObject{{id, entry}});
         files->append({relative, {}, QJsonDocument(raw).toJson(), {}});
     }
-    return true;
 }
 
 QJsonObject bookDescription(const BookDocument &document, const QString &directory, ExchangeMode mode)
@@ -237,8 +239,10 @@ bool collectBook(const ExchangeSnapshot &snapshot, const BookInfo &book, const Q
                  QJsonObject *description, QStringList *warnings, QString *error)
 {
     const QString directory = QDir(snapshot.root).filePath(book.directory);
-    if (!canonicalPath(directory) || !isPathInside(directory, snapshot.root)
-        || !PackageArchive::safeMember(book.directory))
+    if (!isSafeLibraryRelativePath(book.directory) || !book.directory.startsWith(QStringLiteral("books/"))
+        || QDir::cleanPath(book.directory) != book.directory
+        || !canonicalPath(directory) || !isPathInside(directory, snapshot.root)
+        || !PackageArchive::safeMember(memberDirectory))
         return fail(error, QStringLiteral("书籍目录缺失或不安全：%1").arg(book.directory));
     const QDir bookDir(directory);
     QJsonObject raw;
@@ -348,7 +352,8 @@ bool validatePackageBook(const QDir &stage, const QJsonObject &description, bool
     if (full) {
         binding.insert(QStringLiteral("mode"), QStringLiteral("copy"));
         binding.insert(QStringLiteral("path"), SourceFile);
-        binding.remove(QStringLiteral("path_hint"));
+        if (book->document.mode != ImportMode::Copy || book->document.sourcePath != SourceFile)
+            binding.remove(QStringLiteral("path_hint"));
     } else if (book->document.mode == ImportMode::Reference) {
         binding.insert(QStringLiteral("path"), QJsonValue(QJsonValue::Null));
         const QString hint = book->document.sourcePathHint.isEmpty()
@@ -419,10 +424,10 @@ bool DataExchange::exportBook(const ExchangeSnapshot &snapshot, const QString &b
         return fail(error, QStringLiteral("快照中没有该书籍。"));
     QVector<ArchiveInput> files;
     QJsonObject description;
-    if (!collectBook(snapshot, *found, QStringLiteral("book"), mode, includeHistory, &files, &description, warnings, error)
-        || !collectState(QDir(snapshot.root), ReadingFile, bookId, &files, error)
-        || !collectState(QDir(snapshot.root), HistoryFile, bookId, &files, error))
+    if (!collectBook(snapshot, *found, QStringLiteral("book"), mode, includeHistory, &files, &description, warnings, error))
         return false;
+    collectState(QDir(snapshot.root), ReadingFile, bookId, &files, warnings);
+    collectState(QDir(snapshot.root), HistoryFile, bookId, &files, warnings);
     if (!allowWarnings && !warnings->isEmpty())
         return fail(error, QStringLiteral("书籍包包含数据警告，需要确认后导出。"));
     QJsonObject manifest = newManifest(QStringLiteral("pano-book-package"), mode);
@@ -569,16 +574,24 @@ bool inspectAuxiliary(const QDir &root, const LibraryData &index, QStringList *w
 {
     using Loader = bool (*)(const QString &, LibraryData *, QString *);
     const QList<std::pair<QString, Loader>> loaders{
-        {QStringLiteral("shelves/shelves.json"), LibraryStore::loadShelvesFile},
+        {ShelvesFile, LibraryStore::loadShelvesFile},
         {ReadingFile, LibraryStore::loadReadingFile},
         {HistoryFile, LibraryStore::loadHistoryFile}
     };
     for (const auto &[relative, loader] : loaders) {
         const QString path = root.filePath(relative);
-        if (!hasEntry(path) && relative != loaders.first().first)
+        const QString parent = QFileInfo(path).absolutePath();
+        if (hasEntry(parent) && (!QFileInfo(parent).isDir() || !QFileInfo(parent).isReadable() || !canonicalPath(parent)))
+            return fail(error, QStringLiteral("正式书库文件的上级路径不安全：%1").arg(relative));
+        if (!hasEntry(path)) {
+            if (relative == ShelvesFile)
+                warnings->append(QStringLiteral("书架文件缺失，归档保留缺失状态：%1").arg(relative));
             continue;
-        if (!safeFile(path) || QFileInfo(path).size() > 64 * 1024 * 1024)
-            return fail(error, QStringLiteral("正式书库文件缺失、超限或无法安全收集：%1").arg(relative));
+        }
+        QFile readable(path);
+        if (!safeFile(path) || QFileInfo(path).size() > 64 * 1024 * 1024 || !readable.open(QIODevice::ReadOnly))
+            return fail(error, QStringLiteral("正式书库文件超限或无法安全收集：%1").arg(relative));
+        readable.close();
         LibraryData auxiliary;
         QString reason;
         if (!loader(path, &auxiliary, &reason)
@@ -591,16 +604,17 @@ bool inspectAuxiliary(const QDir &root, const LibraryData &index, QStringList *w
     return true;
 }
 
-bool loadPackageIndex(const QDir &root, const QString &id, LibraryData *index, QString *error)
+bool loadPackageIndex(const QDir &root, const QString &id, LibraryData *index, QString *error,
+                      bool requirePortablePaths = true)
 {
     const QString path = root.filePath(IndexFile);
     if (!safeFile(path) || QFileInfo(path).size() > 64 * 1024 * 1024 || !stableId(id)
         || !LibraryStore::loadLibraryFile(path, index, error) || index->id != id)
         return fail(error, QStringLiteral("归档书库索引的身份、路径或格式无效。"));
     for (const auto &book : index->books) {
-        if (!stableId(book.id) || !PackageArchive::safeMember(book.directory)
-            || !book.directory.startsWith(QStringLiteral("books/")))
-            return fail(error, QStringLiteral("书库索引含不可移植的路径或无效书籍 ID：%1").arg(book.directory));
+        if (!stableId(book.id) || !book.directory.startsWith(QStringLiteral("books/"))
+            || (requirePortablePaths && !PackageArchive::safeMember(book.directory)))
+            return fail(error, QStringLiteral("书库索引含无效书籍 ID 或目录：%1").arg(book.directory));
     }
     return true;
 }
@@ -903,7 +917,7 @@ DataCheck DataExchange::check(const ExchangeSnapshot &snapshot, bool full, bool 
     const QDir root(snapshot.root);
     LibraryData index;
     QString error;
-    if (!loadPackageIndex(root, snapshot.libraryId, &index, &error)) {
+    if (!loadPackageIndex(root, snapshot.libraryId, &index, &error, false)) {
         addIssue(result, snapshot, {}, QStringLiteral("library.index_invalid"), DataSeverity::Blocking,
             root.filePath(IndexFile), error, {DataOperation::ExportFull, DataOperation::ExportLight});
         result.storage.incomplete = true;
@@ -930,6 +944,9 @@ DataCheck DataExchange::check(const ExchangeSnapshot &snapshot, bool full, bool 
         if (book.mode == ImportMode::Reference && book.schemaVersion > 0 && book.sourceAvailable)
             result.storage.mappedLogical += book.sourceActualSize;
         result.issues += book.issues;
+        if (!PackageArchive::safeMember(book.directory))
+            addIssue(result, snapshot, book.id, QStringLiteral("document.directory_not_portable"), DataSeverity::Warning,
+                     book.directory, QStringLiteral("既有目录名称不能用于整库归档。可单独导出书籍包。"));
         const QString absolute = root.filePath(book.directory);
         const QDir directory(absolute);
         if (!canonicalPath(absolute) || !QFileInfo(absolute).isReadable()) {
