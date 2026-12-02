@@ -43,3 +43,5 @@ Qt 6.12.0 Release 构建覆盖正式程序与工具，关闭工具和测试入�
 冒烟覆盖目标页恢复、受控首屏超时、书库刷新、搜索、多标签和归档取消。
 Debug 存量探针 `library`、`exchange`、`coordinate`、`phase1`、`phase2`、
 `note`、`report` 返回码均为 0。保留探针自身的离屏行为。
+
+正式端到端性能数据、失败记录和阶段建议见 [Phase 4.2.1 性能基线](phase4.2.1-performance-baseline.md)。
