@@ -199,17 +199,23 @@ void LibraryManager::refreshSourceStatus(BookInfo *book) const
 bool LibraryManager::verifySource(const QString &bookId, QString *errorMessage, const LibraryIo &io)
 {
     const BookInfo book = bookInfo(bookId, false);
-    if (!book.sourceAvailable)
+    if (!book.sourceAvailable) {
+        if (!book.id.isEmpty())
+            emit bookChanged(bookId, BookChange::Source);
         return fail(errorMessage, book.sourceError.isEmpty()
             ? QStringLiteral("源文件不可用。") : book.sourceError);
+    }
     const FileStamp stamp(book.pdfPath);
     QString error;
     QString hash;
     io.run([&] { hash = hashFile(book.pdfPath, io, &error); });
     if (io.isCancelled())
         return fail(errorMessage, QStringLiteral("已取消源文件检查。"));
-    if (stamp != FileStamp(book.pdfPath))
+    if (stamp != FileStamp(book.pdfPath)) {
+        m_verification.remove(bookId);
+        emit bookChanged(bookId, BookChange::Source);
         return fail(errorMessage, QStringLiteral("校验期间源文件发生变化，请重试。"));
+    }
     SourceStatus status = SourceStatus::Verified;
     if (hash.isEmpty()) {
         status = SourceStatus::Error;
@@ -219,7 +225,7 @@ bool LibraryManager::verifySource(const QString &bookId, QString *errorMessage, 
     }
     m_verification.insert(bookId, {book.pdfPath, stamp.canonicalPath, stamp.modified, stamp.size,
                                   book.fingerprint, status, error});
-    emit bookChanged(bookId);
+    emit bookChanged(bookId, BookChange::Source);
     return status == SourceStatus::Verified || fail(errorMessage, error);
 }
 
@@ -345,7 +351,7 @@ bool LibraryManager::relocateSource(const QString &bookId, const QString &path, 
         }
     }
     m_verification.remove(bookId);
-    emit bookChanged(bookId);
+    emit bookChanged(bookId, BookChange::Source);
     return true;
 }
 
@@ -453,7 +459,7 @@ bool LibraryManager::convertSource(const QString &bookId, ImportMode targetMode,
             *notice = QStringLiteral("转换成功，拷贝模式忽略原本机覆盖路径。");
     }
     m_verification.remove(bookId);
-    emit bookChanged(bookId);
+    emit bookChanged(bookId, BookChange::Source);
     return true;
 }
 

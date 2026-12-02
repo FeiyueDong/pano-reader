@@ -1,5 +1,7 @@
 #include "app/MainWindow.h"
 
+#include <QTabWidget>
+
 #include <QActionGroup>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -624,6 +626,7 @@ void MainWindow::updateRibbonState()
     auto *workspace = currentWorkspace();
     auto *view = workspace ? workspace->view() : nullptr;
     const bool libraryOpen = m_manager->isOpen();
+    const bool libraryActive = m_tabs->currentIndex() == 0;
     const int scene = view ? Reading : (libraryOpen ? Library : File);
     m_closeLibraryAction->setEnabled(libraryOpen && !m_libraryView->isBusy());
     if (m_ribbonScene != scene) {
@@ -641,7 +644,7 @@ void MainWindow::updateRibbonState()
         const auto command = LibraryView::Command(it.key());
         const bool global = command == LibraryView::Command::Information
             || command == LibraryView::Command::RestoreBackup || command == LibraryView::Command::Migration;
-        it.value()->setEnabled((!view || global) && m_libraryView->canRunCommand(command));
+        it.value()->setEnabled((libraryActive || global) && m_libraryView->canRunCommand(command));
     }
     m_libraryActions.value(int(LibraryView::Command::Covers))->setChecked(m_libraryView->coverView());
     m_libraryActions.value(int(LibraryView::Command::List))->setChecked(!m_libraryView->coverView());

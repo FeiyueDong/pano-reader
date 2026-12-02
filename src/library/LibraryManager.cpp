@@ -101,6 +101,7 @@ bool LibraryManager::createLibrary(const QString &rootPath, QString *errorMessag
     m_verification.clear();
     m_data = data;
     m_recoveryDiagnostics.clear();
+    ++m_generation;
     emit libraryChanged();
     emit libraryOpened();
     return true;
@@ -115,6 +116,7 @@ bool LibraryManager::openLibrary(const QString &rootPath, QString *errorMessage)
     m_data = data;
     m_recoveryDiagnostics.clear();
     recoverPendingDeletes();
+    ++m_generation;
     emit libraryChanged();
     emit libraryOpened();
     return true;
@@ -126,6 +128,7 @@ void LibraryManager::closeLibrary()
     m_verification.clear();
     m_data = LibraryData();
     m_recoveryDiagnostics.clear();
+    ++m_generation;
     emit libraryChanged();
     emit libraryClosed();
 }
@@ -336,7 +339,7 @@ bool LibraryManager::updateMetadata(const QString &bookId, const BookMetadata &m
     static_cast<BookMetadata &>(document) = normalized;
     if (!m_store->writeDocument(record->directory, document, errorMessage, allowUpgrade))
         return false;
-    emit bookChanged(bookId);
+    emit bookChanged(bookId, BookChange::Metadata);
     return true;
 }
 
@@ -434,7 +437,7 @@ bool LibraryManager::changeCover(const QString &bookId, const QString &imagePath
     }
     if (!saveCover(QDir(directory).filePath(QStringLiteral("cover.png")), cover, errorMessage))
         return false;
-    emit bookChanged(bookId);
+    emit bookChanged(bookId, BookChange::Cover);
     return true;
 }
 
@@ -452,8 +455,7 @@ bool LibraryManager::setFavorite(const QString &bookId, bool favorite, QString *
     record->favorite = favorite;
     if (!commitLibrary(candidate, errorMessage))
         return false;
-    emit bookChanged(bookId);
-    emit libraryChanged();
+    emit bookChanged(bookId, BookChange::Organization);
     return true;
 }
 
@@ -471,8 +473,7 @@ bool LibraryManager::moveToTrash(const QString &bookId, QString *errorMessage)
     record->deletedAt = utcNowIso();
     if (!commitLibrary(candidate, errorMessage))
         return false;
-    emit bookChanged(bookId);
-    emit libraryChanged();
+    emit bookChanged(bookId, BookChange::Organization);
     return true;
 }
 
@@ -488,8 +489,7 @@ bool LibraryManager::restoreBook(const QString &bookId, QString *errorMessage)
     record->deletedAt.clear();
     if (!commitLibrary(candidate, errorMessage))
         return false;
-    emit bookChanged(bookId);
-    emit libraryChanged();
+    emit bookChanged(bookId, BookChange::Organization);
     return true;
 }
 
@@ -756,7 +756,7 @@ bool LibraryManager::createShelf(const QString &name, const QString &parentId,
         return false;
     if (shelfId)
         *shelfId = shelf.id;
-    emit libraryChanged();
+    emit shelvesChanged();
     return true;
 }
 
@@ -777,7 +777,7 @@ bool LibraryManager::renameShelf(const QString &shelfId, const QString &name, QS
     shelf->name = name.trimmed();
     if (!commitShelves(candidate, errorMessage))
         return false;
-    emit libraryChanged();
+    emit shelvesChanged();
     return true;
 }
 
@@ -808,7 +808,7 @@ bool LibraryManager::moveShelf(const QString &shelfId, const QString &newParentI
     shelf->parentId = newParentId;
     if (!commitShelves(candidate, errorMessage))
         return false;
-    emit libraryChanged();
+    emit shelvesChanged();
     return true;
 }
 
@@ -829,7 +829,7 @@ bool LibraryManager::deleteShelf(const QString &shelfId, QString *errorMessage)
     }
     if (!commitShelves(candidate, errorMessage))
         return false;
-    emit libraryChanged();
+    emit shelvesChanged();
     return true;
 }
 
@@ -852,7 +852,7 @@ bool LibraryManager::addBookToShelf(const QString &shelfId, const QString &bookI
         shelf->bookIds.append(bookId);
     if (!commitShelves(candidate, errorMessage))
         return false;
-    emit libraryChanged();
+    emit shelvesChanged();
     return true;
 }
 
@@ -875,7 +875,7 @@ bool LibraryManager::moveBookBetweenShelves(const QString &fromId, const QString
     from->bookIds.removeAll(bookId);
     if (!commitShelves(candidate, errorMessage))
         return false;
-    emit libraryChanged();
+    emit shelvesChanged();
     return true;
 }
 
@@ -892,7 +892,7 @@ bool LibraryManager::removeBookFromShelf(const QString &shelfId, const QString &
     shelf->bookIds.removeAll(bookId);
     if (!commitShelves(candidate, errorMessage))
         return false;
-    emit libraryChanged();
+    emit shelvesChanged();
     return true;
 }
 
@@ -926,7 +926,7 @@ void LibraryManager::recordHistory(const QString &bookId)
     if (!m_store->saveHistory(candidate, nullptr))
         return;
     m_data.history = std::move(candidate.history);
-    emit bookChanged(bookId);
+    emit bookChanged(bookId, BookChange::History);
 }
 
 QString LibraryManager::absoluteSourcePath(const BookRecord &record, const BookDocument &document,

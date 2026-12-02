@@ -1,6 +1,7 @@
 #include "settings/SettingsManager.h"
 
 #include "reader/PageLayout.h"
+#include "common/PerformanceTrace.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -16,6 +17,50 @@ SettingsManager::SettingsManager(QObject *parent)
 {
     QString toolWarning;
     m_toolPresets.load(&toolWarning);
+}
+
+SettingsManager::Changes SettingsManager::changesBetween(const AppSettings &before,
+                                                         const AppSettings &after)
+{
+    Changes changes;
+    if (before.themeKey != after.themeKey || before.uiFontSize != after.uiFontSize
+        || before.iconSize != after.iconSize)
+        changes |= Appearance;
+    if (before.editorFontSize != after.editorFontSize || before.readFontSize != after.readFontSize)
+        changes |= NoteFonts;
+    if (before.defaultLayoutMode != after.defaultLayoutMode
+        || before.defaultZoomMode != after.defaultZoomMode
+        || before.firstPageAlone != after.firstPageAlone || before.pageGap != after.pageGap)
+        changes |= ReadingDefaults;
+    if (before.wheelTurnsPage != after.wheelTurnsPage)
+        changes |= ReadingInteraction;
+    if (before.autosaveSeconds != after.autosaveSeconds)
+        changes |= Autosave;
+    if (before.defaultEditorMode != after.defaultEditorMode || before.restoreOpenTabs != after.restoreOpenTabs
+        || before.restoreLastLibrary != after.restoreLastLibrary || before.defaultImportMode != after.defaultImportMode)
+        changes |= Behavior;
+    if (before.libraryCoverView != after.libraryCoverView)
+        changes |= LibraryViewMode;
+    return changes;
+}
+
+void SettingsManager::notifyChanges(Changes changes)
+{
+    if (!changes)
+        return;
+    PerformanceTrace::count("settings_notifications");
+    emit settingsChanged(changes);
+}
+
+bool SettingsManager::saveToolPresets(const ToolPresets &presets, QString *error)
+{
+    if (!presets.save(error))
+        return false;
+    if (presets.toJson() != m_toolPresets.toJson()) {
+        m_toolPresets = presets;
+        notifyChanges(ToolSettings);
+    }
+    return true;
 }
 
 QString SettingsManager::configDirectory() const
@@ -35,6 +80,7 @@ QString SettingsManager::workspaceFilePath() const
 
 void SettingsManager::load()
 {
+    const AppSettings previous = m_settings;
     m_settings = AppSettings();
     QString error;
     QFileInfo general(generalFilePath());
@@ -109,7 +155,7 @@ void SettingsManager::load()
             }
         }
     }
-    emit settingsChanged();
+    notifyChanges(changesBetween(previous, m_settings));
 }
 
 bool SettingsManager::save(QString *errorMessage)
@@ -165,7 +211,7 @@ void SettingsManager::setThemeKey(const QString &key)
     if (m_settings.themeKey == key)
         return;
     m_settings.themeKey = key;
-    emit settingsChanged();
+    notifyChanges(Appearance);
 }
 
 void SettingsManager::setUiFontSize(int points)
@@ -174,7 +220,7 @@ void SettingsManager::setUiFontSize(int points)
     if (m_settings.uiFontSize == bounded)
         return;
     m_settings.uiFontSize = bounded;
-    emit settingsChanged();
+    notifyChanges(Appearance);
 }
 
 void SettingsManager::setEditorFontSize(int points)
@@ -183,7 +229,7 @@ void SettingsManager::setEditorFontSize(int points)
     if (m_settings.editorFontSize == bounded)
         return;
     m_settings.editorFontSize = bounded;
-    emit settingsChanged();
+    notifyChanges(NoteFonts);
 }
 
 void SettingsManager::setReadFontSize(int points)
@@ -192,7 +238,7 @@ void SettingsManager::setReadFontSize(int points)
     if (m_settings.readFontSize == bounded)
         return;
     m_settings.readFontSize = bounded;
-    emit settingsChanged();
+    notifyChanges(NoteFonts);
 }
 
 void SettingsManager::setIconSize(int pixels)
@@ -201,7 +247,7 @@ void SettingsManager::setIconSize(int pixels)
     if (m_settings.iconSize == bounded)
         return;
     m_settings.iconSize = bounded;
-    emit settingsChanged();
+    notifyChanges(Appearance);
 }
 
 void SettingsManager::setDefaultEditorMode(int mode)
@@ -210,7 +256,7 @@ void SettingsManager::setDefaultEditorMode(int mode)
     if (m_settings.defaultEditorMode == bounded)
         return;
     m_settings.defaultEditorMode = bounded;
-    emit settingsChanged();
+    notifyChanges(Behavior);
 }
 
 void SettingsManager::setRestoreLastLibrary(bool restore)
@@ -218,7 +264,7 @@ void SettingsManager::setRestoreLastLibrary(bool restore)
     if (m_settings.restoreLastLibrary == restore)
         return;
     m_settings.restoreLastLibrary = restore;
-    emit settingsChanged();
+    notifyChanges(Behavior);
 }
 
 void SettingsManager::setRestoreOpenTabs(bool restore)
@@ -226,7 +272,7 @@ void SettingsManager::setRestoreOpenTabs(bool restore)
     if (m_settings.restoreOpenTabs == restore)
         return;
     m_settings.restoreOpenTabs = restore;
-    emit settingsChanged();
+    notifyChanges(Behavior);
 }
 
 void SettingsManager::setAutosaveSeconds(int seconds)
@@ -235,7 +281,7 @@ void SettingsManager::setAutosaveSeconds(int seconds)
     if (m_settings.autosaveSeconds == bounded)
         return;
     m_settings.autosaveSeconds = bounded;
-    emit settingsChanged();
+    notifyChanges(Autosave);
 }
 
 void SettingsManager::setLastLibraryPath(const QString &path)
@@ -258,7 +304,7 @@ void SettingsManager::setDefaultImportMode(ImportMode mode)
     if (m_settings.defaultImportMode == mode)
         return;
     m_settings.defaultImportMode = mode;
-    emit settingsChanged();
+    notifyChanges(Behavior);
 }
 
 void SettingsManager::setLibraryCoverView(bool cover)
@@ -266,7 +312,7 @@ void SettingsManager::setLibraryCoverView(bool cover)
     if (m_settings.libraryCoverView == cover)
         return;
     m_settings.libraryCoverView = cover;
-    emit settingsChanged();
+    notifyChanges(LibraryViewMode);
 }
 
 void SettingsManager::setLibraryPanelState(bool navVisible, bool infoVisible,
@@ -282,23 +328,32 @@ void SettingsManager::setDefaultReadingLayout(const QString &layoutMode, ZoomMod
                                               bool firstPageAlone)
 {
     PageLayoutMode parsed = PageLayoutMode::ContinuousSingle;
-    if (pageLayoutModeFromString(layoutMode, &parsed))
-        m_settings.defaultLayoutMode = pageLayoutModeToString(parsed);
+    const QString nextLayout = pageLayoutModeFromString(layoutMode, &parsed)
+        ? pageLayoutModeToString(parsed) : m_settings.defaultLayoutMode;
+    if (nextLayout == m_settings.defaultLayoutMode && zoomMode == m_settings.defaultZoomMode
+        && firstPageAlone == m_settings.firstPageAlone)
+        return;
+    m_settings.defaultLayoutMode = nextLayout;
     m_settings.defaultZoomMode = zoomMode;
     m_settings.firstPageAlone = firstPageAlone;
-    emit settingsChanged();
+    notifyChanges(ReadingDefaults);
 }
 
 void SettingsManager::setPageGap(int gap)
 {
-    m_settings.pageGap = qBound(8, gap, 64);
-    emit settingsChanged();
+    const int bounded = qBound(8, gap, 64);
+    if (m_settings.pageGap == bounded)
+        return;
+    m_settings.pageGap = bounded;
+    notifyChanges(ReadingDefaults);
 }
 
 void SettingsManager::setWheelTurnsPage(bool enabled)
 {
+    if (m_settings.wheelTurnsPage == enabled)
+        return;
     m_settings.wheelTurnsPage = enabled;
-    emit settingsChanged();
+    notifyChanges(ReadingInteraction);
 }
 
 void SettingsManager::setReaderPanelState(bool leftVisible, bool rightVisible,

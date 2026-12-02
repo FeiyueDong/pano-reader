@@ -3,6 +3,8 @@
 #include "common/PerformanceTrace.h"
 
 #include <QScopeGuard>
+#include <QScopedValueRollback>
+#include <QSignalBlocker>
 
 #include "annotation/AnnotationCommands.h"
 #include "annotation/AnnotationGeometry.h"
@@ -28,6 +30,7 @@
 #include <QJsonObject>
 #include <QPainterPath>
 #include <QScrollBar>
+#include <QTimer>
 #include <QUrl>
 #include <QWheelEvent>
 #include <QtMath>
@@ -160,6 +163,16 @@ PdfView::~PdfView()
 bool PdfView::openFile(const QString &filePath, QString *errorMessage,
                        const QString &expectedSha256)
 {
+    InitialViewState initial;
+    initial.layout = m_layout.layoutMode();
+    initial.gap = qRound(m_layout.gap());
+    initial.firstPageAlone = m_layout.firstPageAlone();
+    return openFile(filePath, errorMessage, expectedSha256, initial);
+}
+
+bool PdfView::openFile(const QString &filePath, QString *errorMessage,
+                       const QString &expectedSha256, const InitialViewState &initial)
+{
     closeDocument();
 
     QString error;
@@ -169,7 +182,21 @@ bool PdfView::openFile(const QString &filePath, QString *errorMessage,
         emit statusMessage(error);
         return false;
     }
+    initializeDocumentView(initial);
+    return true;
+}
 
+bool PdfView::openVerified(VerifiedPdfSource source, QString *errorMessage, const InitialViewState &initial)
+{
+    closeDocument();
+    if (!m_document.loadVerified(std::move(source), errorMessage))
+        return false;
+    initializeDocumentView(initial);
+    return true;
+}
+
+void PdfView::initializeDocumentView(const InitialViewState &initial)
+{
     m_pageSizes.clear();
     PerformanceTimer geometry("page_geometry");
     m_pageSizes.reserve(m_document.pageCount());
@@ -188,29 +215,68 @@ bool PdfView::openFile(const QString &filePath, QString *errorMessage,
     m_textSelection.reset();
     m_textSelectionPage = -1;
 
-    PerformanceTimer layout("initial_layout");
-    m_layout.setViewportSize(viewport()->size());
-    m_layout.setRotation(0);
-    m_layout.setZoom(1.0);
-    m_layout.setPages(m_pageSizes);
-    updateScrollBars();
-    m_currentPage = 0;
-    m_layout.setCurrentPage(0);
-    m_fitPending = true;
-    m_zoomMode = ZoomMode::FitPage;
-    fitPage();
-    layout.finish();
-
+    m_initialView = initial;
+    if (initial.page < 0 || initial.page >= m_pageSizes.size()) {
+        m_initialView->page = 0;
+        m_initialView->point = {};
+    }
+    m_firstPagePending = true;
+    m_fitPending = false;
+    applyInitialLayout();
     emit annotationSelectionChanged(QString());
     emit documentChanged();
     emit pageChanged(m_currentPage);
     emit zoomChanged(m_layout.zoom());
+    emit zoomModeChanged(m_zoomMode);
+    QTimer::singleShot(0, this, &PdfView::requestFirstPage);
     viewport()->update();
-    return true;
+}
+
+void PdfView::applyInitialLayout()
+{
+    if (!m_initialView || m_applyingInitialLayout || m_pageSizes.isEmpty())
+        return;
+    const QScopedValueRollback applying(m_applyingInitialLayout, true);
+    const QSignalBlocker horizontalSignals(horizontalScrollBar());
+    const QSignalBlocker verticalSignals(verticalScrollBar());
+    PerformanceTimer layout("initial_layout");
+    const auto &initial = *m_initialView;
+    m_currentPage = qBound(0, initial.page, m_pageSizes.size() - 1);
+    m_zoomMode = initial.zoomMode;
+    m_layout.initialize(m_pageSizes, viewport()->size(), initial.layout, initial.firstPageAlone,
+                        initial.gap, m_currentPage, initial.rotation, initial.zoomMode, initial.zoom);
+    updateScrollBars();
+    const QRectF spread = m_layout.spreadRect(m_currentPage);
+    if (initial.point.isNull()) {
+        horizontalScrollBar()->setValue(qRound(spread.center().x() - viewport()->width() / 2.0));
+        verticalScrollBar()->setValue(qRound(spread.top() - m_layout.margin()));
+    } else {
+        const QPointF point = clampToPage(initial.point, m_currentPage);
+        const QPointF mapped = m_layout.pageToContent(m_currentPage).map(point);
+        horizontalScrollBar()->setValue(qRound(mapped.x() - viewport()->width() / 2.0));
+        verticalScrollBar()->setValue(qRound(mapped.y() - viewport()->height() / 2.0));
+    }
+}
+
+void PdfView::requestFirstPage()
+{
+    if (!m_firstPagePending || !isVisible() || !hasDocument())
+        return;
+    if (m_initialView && m_layout.viewportSize() != viewport()->size())
+        applyInitialLayout();
+    if (isPageVisible(m_currentPage)) {
+        const QSize size = pagePixelSize(m_currentPage);
+        PerformanceTrace::observe("reader_initial_target_page", m_currentPage);
+        PerformanceTrace::observe("reader_initial_target_pixel_width", size.width());
+        PerformanceTrace::observe("reader_initial_target_pixel_height", size.height());
+        ensurePageImage(m_currentPage);
+    }
 }
 
 void PdfView::closeDocument()
 {
+    m_initialView.reset();
+    m_firstPagePending = false;
     if (m_regionCapture)
         cancelTransientInteraction();
     const bool hadDocument = m_document.isLoaded();
@@ -462,6 +528,7 @@ qreal PdfView::zoom() const
 
 void PdfView::setZoom(qreal zoom)
 {
+    m_initialView.reset();
     m_fitPending = false;
     const bool modeChanged = m_zoomMode != ZoomMode::Fixed;
     m_zoomMode = ZoomMode::Fixed;
@@ -489,6 +556,7 @@ void PdfView::fitWidth()
 {
     if (!hasDocument() || m_pageSizes.isEmpty())
         return;
+    m_initialView.reset();
     if (viewport()->width() < 120 || viewport()->height() < 120) {
         m_fitPending = true;
         m_zoomMode = ZoomMode::FitWidth;
@@ -505,6 +573,7 @@ void PdfView::fitPage()
 {
     if (!hasDocument() || m_pageSizes.isEmpty())
         return;
+    m_initialView.reset();
     // A document is often opened before the tab has received its final size.
     // Defer the fit until the viewport is large enough to produce a useful zoom.
     if (viewport()->width() < 120 || viewport()->height() < 120) {
@@ -536,6 +605,7 @@ void PdfView::setRotation(int degrees)
     normalized = ((normalized % 360) + 360) % 360;
     if (normalized == m_layout.rotation())
         return;
+    m_initialView.reset();
     if (m_regionCapture)
         cancelTransientInteraction();
     rebuildLayoutAndKeepAnchor(m_layout.zoom(), normalized,
@@ -559,6 +629,7 @@ void PdfView::setLayoutMode(PageLayoutMode mode)
 {
     if (!hasDocument() || m_layout.layoutMode() == mode)
         return;
+    m_initialView.reset();
     const QPointF viewAnchor(viewport()->width() / 2.0, viewport()->height() / 2.0);
     int anchorPage = m_currentPage;
     QPointF anchorPoint = m_layout.pageToContent(anchorPage).inverted().map(viewToContent(viewAnchor));
@@ -589,6 +660,7 @@ void PdfView::setFirstPageAlone(bool firstAlone)
 {
     if (m_layout.firstPageAlone() == firstAlone)
         return;
+    m_initialView.reset();
     const QPointF viewAnchor(viewport()->width() / 2.0, viewport()->height() / 2.0);
     int anchorPage = m_currentPage;
     QPointF anchorPoint = m_layout.pageToContent(anchorPage).inverted().map(viewToContent(viewAnchor));
@@ -611,6 +683,7 @@ void PdfView::setPageGap(int gap)
 {
     if (m_layout.gap() == gap)
         return;
+    m_initialView.reset();
     m_layout.setMargins(m_layout.margin(), gap);
     rebuildLayoutAndKeepAnchor(m_layout.zoom(), m_layout.rotation(),
                                viewport()->rect().center());
@@ -704,6 +777,7 @@ void PdfView::navigateTo(int pageIndex, const QPointF &pagePoint,
     if (!hasDocument() || pageIndex < 0 || pageIndex >= m_pageSizes.size())
         return;
 
+    m_initialView.reset();
     const bool pageChangedBefore = pageIndex != m_currentPage;
     int fromPage = m_currentPage;
     const QPointF fromPoint = viewportAnchor(&fromPage);
@@ -935,15 +1009,34 @@ QString PdfView::selectedText() const
 void PdfView::resizeEvent(QResizeEvent *event)
 {
     QAbstractScrollArea::resizeEvent(event);
+    if (m_initialView) {
+        const qreal zoom = m_layout.zoom();
+        if (m_layout.viewportSize() != viewport()->size())
+            applyInitialLayout();
+        if (!qFuzzyCompare(zoom, m_layout.zoom()))
+            emit zoomChanged(m_layout.zoom());
+        QTimer::singleShot(0, this, &PdfView::requestFirstPage);
+        viewport()->update();
+        return;
+    }
     m_layout.setViewportSize(viewport()->size());
     updateScrollBars();
-    if (m_fitPending)
+    if (m_fitPending && m_zoomMode == ZoomMode::FitWidth)
+        fitWidth();
+    else if (m_fitPending)
         fitPage();
     else if (m_zoomMode == ZoomMode::FitWidth || m_zoomMode == ZoomMode::FitPage)
         applyFitZoom();
     updateCurrentPage();
     emit readingAnchorChanged();
     viewport()->update();
+}
+
+void PdfView::showEvent(QShowEvent *event)
+{
+    QAbstractScrollArea::showEvent(event);
+    if (m_firstPagePending)
+        QTimer::singleShot(0, this, &PdfView::requestFirstPage);
 }
 
 void PdfView::paintEvent(QPaintEvent *event)
@@ -971,6 +1064,8 @@ void PdfView::paintEvent(QPaintEvent *event)
         PerformanceTrace::observe("paint_annotations_visited", m_annotations.annotations().size());
     }
     PerformanceTimer pagePaint("viewport_page_images");
+    if (m_firstPagePending && isPageVisible(m_currentPage))
+        ensurePageImage(m_currentPage);
     for (int page = 0; page < m_pageSizes.size(); ++page) {
         const QRectF contentRect = m_layout.pageRect(page);
         if (!contentRect.intersects(viewportRect))
@@ -978,6 +1073,12 @@ void PdfView::paintEvent(QPaintEvent *event)
         const QRectF pageRectInView = contentRect.translated(-scrollX, -scrollY);
         const QTransform pageToView = pageToViewTransform(page);
         const bool drewImage = paintPage(painter, page, pageRectInView, pageToView);
+        if (m_firstPagePending && drewImage && page == m_currentPage
+            && event->region().intersects(pageRectInView.toAlignedRect())) {
+            m_firstPagePending = false;
+            m_initialView.reset();
+            emit firstPagePainted();
+        }
         if (tracing) {
             ++visiblePages;
             if (drewImage && event->region().intersects(pageRectInView.toAlignedRect()))

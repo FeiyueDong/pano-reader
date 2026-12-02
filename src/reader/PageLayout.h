@@ -6,6 +6,8 @@
 #include <QTransform>
 #include <QVector>
 
+#include "common/LibraryTypes.h"
+
 namespace pano {
 
 enum class PageLayoutMode {
@@ -25,6 +27,9 @@ QString pageLayoutModeDisplayName(PageLayoutMode mode);
 class PageLayout
 {
 public:
+    void initialize(const QVector<QSizeF> &pages, const QSizeF &viewport, PageLayoutMode mode,
+                    bool firstPageAlone, qreal gap, int page, int rotation,
+                    ZoomMode zoomMode, qreal zoom);
     void setPages(const QVector<QSizeF> &pageSizesPt);
     void setViewportSize(const QSizeF &viewportSize);
     void setZoom(qreal zoom);

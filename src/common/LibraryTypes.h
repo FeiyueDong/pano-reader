@@ -137,6 +137,8 @@ struct BookInfo : BookMetadata {
     QString readingDataError;
 };
 
+enum class BookChange { Metadata, Cover, Source, Organization, History };
+
 struct LibraryData {
     QString id;
     QString rootPath;

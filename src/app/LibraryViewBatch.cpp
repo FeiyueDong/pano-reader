@@ -62,6 +62,7 @@ public:
         : QDialog(&view)
         , m_view(view)
         , m_library(view.m_manager->libraryId())
+        , m_libraryGeneration(view.m_manager->generation())
     {
         setWindowTitle(title);
         setWindowModality(Qt::ApplicationModal);
@@ -117,7 +118,8 @@ public:
     {
         hide();
         m_view.m_busy = false;
-        m_view.refresh();
+        m_view.applyPendingChanges();
+        emit m_view.commandStateChanged();
     }
 
     void next(int index, const QString &label)
@@ -132,7 +134,7 @@ public:
 
     bool invalidLibrary() const
     {
-        return m_library.isEmpty() || m_view.m_manager->libraryId() != m_library;
+        return m_library.isEmpty() || m_view.m_manager->generation() != m_libraryGeneration;
     }
 
     void reject() override
@@ -147,6 +149,7 @@ public:
 private:
     LibraryView &m_view;
     QString m_library;
+    quint64 m_libraryGeneration;
     std::atomic_bool m_cancelled = false;
     std::atomic<qint64> m_lastUpdate{-100};
     QElapsedTimer m_elapsed;
@@ -332,10 +335,7 @@ void LibraryView::openSelected()
     }
     if (!confirmBooks(tr("阅读所选书籍"), tr("为每本书打开或激活一个阅读标签。"), ids))
         return;
-    applyToBooks(tr("阅读所选书籍"), ids,
-        [this](const BookInfo &book, const LibraryIo &, QString *error, QString *) {
-            return m_openBook && m_openBook(book.id, error);
-        }, false, false);
+    emit booksOpenRequested(ids);
 }
 
 void LibraryView::setFavorite(bool favorite)

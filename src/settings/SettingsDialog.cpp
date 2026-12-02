@@ -520,10 +520,11 @@ bool SettingsDialog::flushPresetEdits()
     if (!m_settings)
         return true;
     storePresetEditor();
+    ToolPresets presets = *m_settings->toolPresets();
     for (auto it = m_presetEdits.constBegin(); it != m_presetEdits.constEnd(); ++it)
-        m_settings->toolPresets()->setStyle(it.key(), it.value());
+        presets.setStyle(it.key(), it.value());
     QString error;
-    if (!m_settings->toolPresets()->save(&error)) {
+    if (!m_settings->saveToolPresets(presets, &error)) {
         QMessageBox::warning(this, tr("保存工具预设失败"), error);
         return false;
     }
@@ -534,11 +535,7 @@ void SettingsDialog::applyLiveSettings()
 {
     if (!m_settings || !m_themes || m_loading)
         return;
-    const QString themeKey = m_themeCombo->currentData().toString();
-    ThemeId id = ThemeId::ModernLight;
-    if (!ThemeManager::fromKey(themeKey, &id))
-        id = ThemeId::ModernLight;
-    m_settings->setThemeKey(themeKey);
+    m_settings->setThemeKey(m_themeCombo->currentData().toString());
     m_settings->setUiFontSize(m_fontSpin->value());
     if (m_editorFontSpin)
         m_settings->setEditorFontSize(m_editorFontSpin->value());
@@ -548,7 +545,7 @@ void SettingsDialog::applyLiveSettings()
         m_settings->setIconSize(m_iconSizeCombo->currentData().toInt());
     if (m_editorModeCombo)
         m_settings->setDefaultEditorMode(m_editorModeCombo->currentData().toInt());
-    m_themes->applyAppearance(id, m_fontSpin->value(), qApp);
+    syncPreviewAppearance();
 }
 
 void SettingsDialog::commitSettings()
@@ -576,10 +573,16 @@ void SettingsDialog::commitSettings()
                                        : m_libraryPath->text());
 }
 
-void SettingsDialog::applyFont()
+void SettingsDialog::syncPreviewAppearance()
 {
-    if (m_themes)
-        m_themes->applyAppearance(m_themes->currentTheme(), m_fontSpin->value(), qApp);
+    if (!m_themes || !m_settings)
+        return;
+    const auto &settings = m_settings->settings();
+    ThemeId theme = ThemeId::ModernLight;
+    ThemeManager::fromKey(settings.themeKey, &theme);
+    const int points = qBound(8, settings.uiFontSize, 18);
+    if (m_themes->currentTheme() != theme || qApp->font().pointSize() != points)
+        m_themes->applyAppearance(theme, points, qApp);
 }
 
 void SettingsDialog::reject()
@@ -613,11 +616,7 @@ void SettingsDialog::restoreAppliedSettings()
         m_settings->setPageGap(m_appliedSettings.pageGap);
         m_settings->setWheelTurnsPage(m_appliedSettings.wheelTurnsPage);
     }
-    if (m_themes) {
-        ThemeId original = ThemeId::ModernLight;
-        if (ThemeManager::fromKey(m_appliedSettings.themeKey, &original))
-            m_themes->applyAppearance(original, m_appliedSettings.uiFontSize, qApp);
-    }
+    syncPreviewAppearance();
 }
 
 void SettingsDialog::chooseLibraryFolder()

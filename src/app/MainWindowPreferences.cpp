@@ -8,8 +8,6 @@
 
 #include "app/LibraryView.h"
 #include "app/ReaderWorkspace.h"
-#include "document/DocumentSession.h"
-#include "reader/PdfView.h"
 #include "settings/SettingsManager.h"
 
 namespace pano {
@@ -82,12 +80,6 @@ void MainWindow::importPreferences()
         showError(tr("无法应用软件偏好"), error);
         return;
     }
-    for (DocumentSession *session : std::as_const(m_sessions)) {
-        session->setAutosaveSeconds(m_settings->settings().autosaveSeconds);
-        session->view()->setWheelTurnsPage(m_settings->settings().wheelTurnsPage);
-        session->workspace()->reloadToolPreset();
-    }
-    updateActions();
     setStatus(tr("已保存导入的软件偏好。"));
 }
 

@@ -6,6 +6,7 @@
 #include <QVector>
 
 #include <functional>
+#include <memory>
 
 #include "reader/PdfView.h"
 
@@ -20,6 +21,7 @@ class SARibbonCategory;
 class SARibbonPanel;
 class QStackedWidget;
 class QTabWidget;
+class QThread;
 
 namespace pano {
 
@@ -35,12 +37,19 @@ class MainWindow : public SARibbonMainWindow
     Q_OBJECT
 
 public:
+    enum class OpenOutcome { Ready, Failed, Cancelled };
+    Q_ENUM(OpenOutcome)
+
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
 
     bool openLibraryPath(const QString &path, bool createIfMissing = false);
     bool openBook(const QString &bookId, QString *errorMessage = nullptr);
+    bool requestOpenBook(const QString &bookId);
     void restoreLastSession();
+
+signals:
+    void bookOpenFinished(const QString &bookId, OpenOutcome outcome, const QString &error);
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -73,6 +82,25 @@ private slots:
     void rotateClockwise();
 
 private:
+    struct PendingOpen;
+    struct OpenBatch {
+        QSet<QString> pending;
+        int succeeded = 0;
+        int failed = 0;
+        int cancelled = 0;
+    };
+    void requestOpenBooks(const QStringList &bookIds);
+    bool queueOpenBook(const QString &bookId, bool activate, bool restoring = false);
+    void advanceOpenQueue();
+    void finishOpenWorker(const std::shared_ptr<PendingOpen> &request);
+    void publishOpen(const std::shared_ptr<PendingOpen> &request);
+    void failOpen(const std::shared_ptr<PendingOpen> &request, const QString &error);
+    bool cancelPendingOpen(const QString &bookId, bool saveWorkspace = true);
+    void cancelPendingOpens();
+    void stopOpenWorker();
+    bool restoringBooks() const;
+    bool initializeBook(const QString &bookId, VerifiedPdfSource source, QWidget *loadingTab,
+                        QString *error);
     void exportPreferences();
     void importPreferences();
     void buildUi();
@@ -94,7 +122,7 @@ private:
     QWidget *buildWelcomePage();
     DocumentSession *currentSession() const;
     ReaderWorkspace *currentWorkspace() const;
-    void attachSession(DocumentSession *session);
+    void attachSession(DocumentSession *session, QWidget *loadingTab);
     void detachSession(DocumentSession *session);
     void connectSession(DocumentSession *session);
     void addReaderTab(DocumentSession *session);
@@ -118,6 +146,12 @@ private:
     QWidget *m_welcome = nullptr;
     QLabel *m_statusLabel = nullptr;
     QVector<DocumentSession *> m_sessions;
+    QHash<QString, std::shared_ptr<PendingOpen>> m_pendingOpens;
+    QList<QString> m_openQueue;
+    QList<OpenBatch> m_openBatches;
+    std::shared_ptr<PendingOpen> m_waitingOpen;
+    QThread *m_openWorker = nullptr;
+    QTimer *m_openDispatch = nullptr;
 
     QAction *m_newLibraryAction = nullptr;
     QAction *m_openLibraryAction = nullptr;

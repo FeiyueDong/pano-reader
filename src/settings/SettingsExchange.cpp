@@ -17,8 +17,8 @@ namespace pano {
 
 namespace {
 
-const QString Appearance = QStringLiteral("appearance");
-const QString Behavior = QStringLiteral("behavior");
+const QString AppearanceCategory = QStringLiteral("appearance");
+const QString BehaviorCategory = QStringLiteral("behavior");
 const QString Tools = QStringLiteral("tools");
 const QString Format = QStringLiteral("pano-settings-export");
 constexpr qint64 Limit = 1024 * 1024;
@@ -134,9 +134,9 @@ bool validateBundle(const QJsonObject &root, QStringList *found, QString *error)
             return fail(error, QStringLiteral("偏好类别格式无效：%1").arg(entry.key()));
         const auto object = entry.value().toObject();
         bool valid = false;
-        if (entry.key() == Appearance)
+        if (entry.key() == AppearanceCategory)
             valid = applyAppearance(object, &settings);
-        else if (entry.key() == Behavior)
+        else if (entry.key() == BehaviorCategory)
             valid = applyBehavior(object, &settings);
         else if (entry.key() == Tools)
             valid = tools.loadExchangeJson(object, error);
@@ -240,7 +240,7 @@ bool SettingsManager::exportPreferences(const QString &path, QString *error) con
     const QString parent = target.absolutePath();
     if (target.exists() || target.isSymLink() || QFileInfo(parent).canonicalFilePath() != parent)
         return fail(error, QStringLiteral("偏好导出目标已存在或路径不安全。"));
-    const QJsonObject categories{{Appearance, appearance(m_settings)}, {Behavior, behavior(m_settings)},
+    const QJsonObject categories{{AppearanceCategory, appearance(m_settings)}, {BehaviorCategory, behavior(m_settings)},
                                  {Tools, m_toolPresets.toJson()}};
     const QJsonObject root{{QStringLiteral("format"), Format}, {QStringLiteral("schema_version"), 1},
                            {QStringLiteral("categories"), categories}};
@@ -284,7 +284,7 @@ bool SettingsManager::importPreferences(const QJsonObject &bundle, const QString
     QVector<PendingConfig> changes;
     AppSettings next = m_settings;
     ToolPresets nextTools = m_toolPresets;
-    if (selected.contains(Appearance) || selected.contains(Behavior)) {
+    if (selected.contains(AppearanceCategory) || selected.contains(BehaviorCategory)) {
         PendingConfig file{generalFilePath(), {}, {}, false};
         QJsonObject current;
         if (!readLocal(&file, QStringLiteral("pano-settings-general"), &current, error))
@@ -306,14 +306,14 @@ bool SettingsManager::importPreferences(const QJsonObject &bundle, const QString
             overlay(current, existingAppearance);
             overlay(current, existingBehavior);
         }
-        if (selected.contains(Appearance)) {
-            const auto group = categories.value(Appearance).toObject();
+        if (selected.contains(AppearanceCategory)) {
+            const auto group = categories.value(AppearanceCategory).toObject();
             if (!applyAppearance(group, &next))
                 return false;
             overlay(current, group);
         }
-        if (selected.contains(Behavior)) {
-            const auto group = categories.value(Behavior).toObject();
+        if (selected.contains(BehaviorCategory)) {
+            const auto group = categories.value(BehaviorCategory).toObject();
             if (!applyBehavior(group, &next))
                 return false;
             overlay(current, group);
@@ -337,9 +337,12 @@ bool SettingsManager::importPreferences(const QJsonObject &bundle, const QString
     }
     if (!commitPreferences(configDirectory(), changes, error))
         return false;
+    Changes notifications = changesBetween(m_settings, next);
+    if (selected.contains(Tools) && nextTools.toJson() != m_toolPresets.toJson())
+        notifications |= ToolSettings;
     m_settings = std::move(next);
     m_toolPresets = std::move(nextTools);
-    emit settingsChanged();
+    notifyChanges(notifications);
     return true;
 }
 

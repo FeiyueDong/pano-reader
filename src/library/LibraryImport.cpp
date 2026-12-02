@@ -422,7 +422,7 @@ bool LibraryManager::resolvePendingBookImport(const PendingBookImport &pending, 
     if (!safeImportPath(QFileInfo(archivedDirectory)) || QFileInfo(archived).isSymLink()
         || !QFile::rename(record.path, archived))
         return fail(tr("无法归档事务原件，活动记录已保留。"));
-    emit bookChanged(id);
+    emit bookChanged(id, BookChange::History);
     return true;
 }
 

@@ -4,16 +4,22 @@
 #include <QSet>
 
 #include <functional>
+#include <memory>
 
+#include "app/LibraryCoverCache.h"
 #include "common/LibraryTypes.h"
 
 class QComboBox;
 class QDragMoveEvent;
 class QLabel;
+class QHideEvent;
 class QLineEdit;
 class QListWidget;
+class QListWidgetItem;
 class QPushButton;
 class QSplitter;
+class QShowEvent;
+class QTimer;
 class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -37,6 +43,7 @@ class LibraryView : public QWidget
 public:
     explicit LibraryView(LibraryManager *manager, SettingsManager *settings = nullptr,
                          QWidget *parent = nullptr);
+    ~LibraryView() override;
 
     void refresh();
     void refreshBooks();
@@ -52,14 +59,10 @@ public:
     bool canRunCommand(Command command) const;
     void runCommand(Command command);
     bool coverView() const;
+    bool visibleCoversReady() const;
     void setBeforeBookChangeHandler(std::function<bool(const QString &)> handler)
     {
         m_beforeBookChange = std::move(handler);
-    }
-
-    void setOpenBookHandler(std::function<bool(const QString &, QString *)> handler)
-    {
-        m_openBook = std::move(handler);
     }
 
     using SnapshotHandler = std::function<bool(const QStringList &, QHash<QString, QSet<QString>> *, QString *)>;
@@ -67,6 +70,7 @@ public:
 
 signals:
     void bookOpenRequested(const QString &bookId);
+    void booksOpenRequested(const QStringList &bookIds);
     void commandStateChanged();
     void restoredLibraryOpenRequested(const QString &path);
     void refreshBookAssetsRequested(const QStringList &ids);
@@ -105,6 +109,9 @@ protected:
     void dragMoveEvent(QDragMoveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
     void changeEvent(QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+    bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
     struct Navigation {
@@ -114,6 +121,12 @@ private:
 
     void buildUi();
     void rebuildNavigation();
+    void reloadBookCache(bool retryCovers);
+    void refreshTagFilter();
+    void applyPendingChanges();
+    QStringList visibleRowKey(const QListWidgetItem *item) const;
+    QListWidgetItem *topVisibleItem() const;
+    int firstRowAtY(int y) const;
     void refreshInfo();
     Navigation currentNavigation() const;
     void saveExpandedState();
@@ -147,6 +160,12 @@ private:
     bool askImportMode(ImportMode *mode);
     QWidget *buildInfoPane();
     void applyViewMode(bool cover);
+    void updateBookItem(QListWidgetItem *item, const BookInfo &book);
+    void updatePresentation(bool modeChanged);
+    void scheduleCovers(int delay = 0);
+    void requestCovers();
+    LibraryCoverCache::Key coverKey(const BookInfo &book, const QSize &size) const;
+    void coverReady(const LibraryCoverCache::Key &key);
     void updateBreadcrumb();
     void selectShelf(const QString &shelfId);
     QString shelfPath(const QString &shelfId) const;
@@ -156,6 +175,7 @@ private:
     SettingsManager *m_settings = nullptr;
     QTreeWidget *m_navigation = nullptr;
     QLineEdit *m_search = nullptr;
+    QTimer *m_searchTimer = nullptr;
     QComboBox *m_sort = nullptr;
     QComboBox *m_tagFilter = nullptr;
     QComboBox *m_statusFilter = nullptr;
@@ -177,13 +197,24 @@ private:
     QHash<Command, QPushButton *> m_detailActions;
     QPushButton *m_statsButton = nullptr;
     QVector<BookInfo> m_bookCache;
+    QHash<QString, qsizetype> m_bookIndexes;
+    QHash<QString, QListWidgetItem *> m_bookItems;
     QHash<QString, quint64> m_coverRevisions;
+    std::unique_ptr<LibraryCoverCache> m_coverCache;
+    QTimer *m_coverTimer = nullptr;
+    QHash<QString, LibraryCoverCache::Key> m_coverKeys;
+    QList<LibraryCoverCache::Key> m_visibleCovers;
+    LibraryCoverCache::Key m_detailCover;
+    QHash<QString, QSet<BookChange>> m_pendingBookChanges;
     QString m_displayedLibrary;
+    quint64 m_displayedGeneration = 0;
+    bool m_reloadPending = false;
+    bool m_shelvesPending = false;
     int m_regularSort = 0;
     bool m_busy = false;
     bool m_coverMode = true;
+    bool m_appearanceUpdatePending = false;
     std::function<bool(const QString &)> m_beforeBookChange;
-    std::function<bool(const QString &, QString *)> m_openBook;
     SnapshotHandler m_prepareSnapshot;
 };
 

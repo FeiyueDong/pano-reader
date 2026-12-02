@@ -78,8 +78,22 @@ public:
     explicit PdfView(QWidget *parent = nullptr);
     ~PdfView() override;
 
+    struct InitialViewState {
+        PageLayoutMode layout = PageLayoutMode::ContinuousSingle;
+        int page = 0;
+        QPointF point;
+        int rotation = 0;
+        ZoomMode zoomMode = ZoomMode::FitPage;
+        qreal zoom = 1.0;
+        int gap = 16;
+        bool firstPageAlone = true;
+    };
+
     bool openFile(const QString &filePath, QString *errorMessage = nullptr,
                   const QString &expectedSha256 = QString());
+    bool openFile(const QString &filePath, QString *errorMessage, const QString &expectedSha256,
+                  const InitialViewState &initial);
+    bool openVerified(VerifiedPdfSource source, QString *errorMessage, const InitialViewState &initial);
     void closeDocument();
     bool hasDocument() const;
     PdfDocument *document() const { return const_cast<PdfDocument *>(&m_document); }
@@ -182,6 +196,7 @@ public:
 
 signals:
     void diagnosticPagePainted(int pageIndex);
+    void firstPagePainted();
     void pageChanged(int pageIndex);
     void readingAnchorChanged();
     void zoomChanged(qreal zoom);
@@ -214,6 +229,7 @@ signals:
 protected:
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
@@ -249,6 +265,9 @@ private:
     QRectF annotationPageRegion(const Annotation &annotation) const;
     bool isPageVisible(int pageIndex) const;
     void ensurePageImage(int pageIndex);
+    void initializeDocumentView(const InitialViewState &initial);
+    void applyInitialLayout();
+    void requestFirstPage();
     QSize pagePixelSize(int pageIndex) const;
     void updateScrollBars();
     void updatePageMetrics();
@@ -320,6 +339,9 @@ private:
     AnnotationStyle m_defaultStyle;
     bool m_styleUserModified = false;
     bool m_fitPending = false;
+    std::optional<InitialViewState> m_initialView;
+    bool m_firstPagePending = false;
+    bool m_applyingInitialLayout = false;
     bool m_wheelTurnsPage = false;
     ZoomMode m_zoomMode = ZoomMode::FitPage;
     QString m_selectedId;

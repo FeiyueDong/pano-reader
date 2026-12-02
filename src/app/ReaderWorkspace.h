@@ -39,6 +39,7 @@ class NoteEditDialog;
 class NoteReviewWindow;
 class MarkdownPreview;
 class PageRenderer;
+class PdfSearchController;
 
 // Document workspace: PDF canvas, sidebars, transient tools and note editor.
 class ReaderWorkspace : public QWidget
@@ -51,6 +52,8 @@ public:
 
 public:
     void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
 
     PdfView *view() const { return m_view; }
     DocumentSession *session() const { return m_session; }
@@ -119,7 +122,7 @@ private slots:
     void finishCapture(int sourcePage, const QImage &image);
     void refreshOutline();
     void refreshThumbnails();
-    void requestNearbyThumbnails();
+    void requestNearbyThumbnails(bool requested = false);
     void onThumbnailRendered(int page, const QSize &size, const QImage &image, quint64 requestId);
     void onThumbnailFailed(int page, const QSize &size, quint64 requestId);
     void onThumbnailActivated(QListWidgetItem *item);
@@ -135,7 +138,7 @@ private slots:
     void onAboutToNavigate(int fromPage, const QPointF &fromPoint, int targetPage,
                            const QPointF &targetPoint, int reason);
     void runSearch();
-    void refreshSearchResults();
+    void refreshSearchResults(const QList<int> &pages);
     void activateSearchResult(QListWidgetItem *item);
     void nextSearchResult();
     void previousSearchResult();
@@ -176,6 +179,8 @@ private:
     QWidget *buildRightDock();
     QWidget *buildDetailPane();
     void refreshAnnotationList();
+    void refreshAuxiliaryPanels(bool requested = false);
+    void resetSearch();
     void refreshAnnotationPreview();
     void updateThumbnailLayout();
     QSize thumbnailRequestSize(int page) const;
@@ -242,6 +247,12 @@ private:
     QTreeView *m_outlineView = nullptr;
     QPdfBookmarkModel *m_outlineModel = nullptr;
     QLabel *m_outlineEmpty = nullptr;
+    bool m_firstPageReady = false;
+    bool m_outlinePending = false;
+    bool m_thumbnailPending = false;
+    bool m_bookmarksPending = false;
+    bool m_notesPending = false;
+    bool m_annotationsPending = false;
     QListWidget *m_thumbnailList = nullptr;
     PageRenderer *m_thumbRenderer = nullptr;
     QTimer *m_thumbRefreshTimer = nullptr;
@@ -315,11 +326,13 @@ private:
     QTimer *m_presetTimer = nullptr;
     QTimer *m_panelSaveTimer = nullptr;
     QTimer *m_searchTimer = nullptr;
-    QPdfSearchModel *m_searchModel = nullptr;
+    PdfSearchController *m_search = nullptr;
     QWidget *m_searchBar = nullptr;
     QLineEdit *m_searchEdit = nullptr;
     QLabel *m_searchCount = nullptr;
     QListWidget *m_searchResults = nullptr;
+    QToolButton *m_searchStop = nullptr;
+    QHash<int, qsizetype> m_searchPublished;
     QHash<int, QVector<QRectF>> m_searchHighlightRects;
 
     QString m_styleTargetTool;

@@ -3,6 +3,8 @@
 #include "common/PerformanceTrace.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
+#include <QThread>
 #include <QFile>
 #include <QFileInfo>
 
@@ -34,19 +36,80 @@ PdfDocument::PdfDocument(QObject *parent)
 {
 }
 
+VerifiedPdfSource VerifiedPdfSource::prepare(const QString &path, const QString &expectedSha256,
+    QString *error, const std::function<bool()> &cancelled,
+    const std::function<void(qint64, qint64)> &progress)
+{
+    const auto fail = [error](const QString &message) -> VerifiedPdfSource {
+        if (error)
+            *error = message;
+        return {};
+    };
+    const QFileInfo info(path);
+    if (!info.exists() || !info.isFile())
+        return fail(QObject::tr("文件不存在：%1").arg(path));
+    const QString canonical = info.canonicalFilePath();
+    const QDateTime modified = info.lastModified();
+    const qint64 size = info.size();
+    auto file = std::make_unique<QFile>(info.absoluteFilePath());
+    if (!file->open(QIODevice::ReadOnly))
+        return fail(QObject::tr("无法读取文件：%1").arg(file->errorString()));
+
+    QElapsedTimer timer;
+    timer.start();
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    QByteArray buffer(1024 * 1024, Qt::Uninitialized);
+    qint64 bytes = 0;
+    qint64 lastProgress = -100;
+    while (true) {
+        if (cancelled && cancelled())
+            return fail(QObject::tr("已取消文件校验。"));
+        const qint64 got = file->read(buffer.data(), buffer.size());
+        if (got < 0)
+            return fail(QObject::tr("读取文件用于校验时失败。"));
+        if (got == 0)
+            break;
+        hash.addData(QByteArrayView(buffer.constData(), got));
+        bytes += got;
+        const qint64 now = timer.elapsed();
+        if (progress && now - lastProgress >= 75) {
+            lastProgress = now;
+            progress(bytes, size);
+        }
+    }
+    const QFileInfo latest(path);
+    if (canonical.isEmpty() || latest.canonicalFilePath() != canonical
+        || latest.lastModified() != modified || latest.size() != size || file->size() != size
+        || bytes != size || !file->seek(0))
+        return fail(QObject::tr("校验期间源文件发生变化或无法复位。"));
+    const QString sha256 = QString::fromLatin1(hash.result().toHex());
+    if (!expectedSha256.isEmpty() && sha256.compare(expectedSha256, Qt::CaseInsensitive) != 0)
+        return fail(QObject::tr("源文件内容已变化（SHA-256 不匹配）。为避免错误绑定，本次不打开。"));
+    if (progress)
+        progress(bytes, size);
+    return {std::move(file), sha256, bytes, timer.nsecsElapsed()};
+}
+
 bool PdfDocument::load(const QString &filePath, QString *errorMessage,
                        const QString &expectedSha256)
 {
     close();
-
-    const QFileInfo info(filePath);
-    if (!info.exists() || !info.isFile()) {
-        m_lastError = tr("文件不存在：%1").arg(filePath);
+    QString error;
+    auto source = VerifiedPdfSource::prepare(filePath, expectedSha256, &error);
+    if (!source.device) {
+        m_lastError = error;
         if (errorMessage)
-            *errorMessage = m_lastError;
+            *errorMessage = error;
         return false;
     }
+    if (auto *trace = PerformanceTrace::current())
+        trace->duration("source_hash", source.verificationNs);
+    return loadVerified(std::move(source), errorMessage);
+}
 
+bool PdfDocument::loadVerified(VerifiedPdfSource source, QString *errorMessage)
+{
+    close();
     const auto fail = [this, errorMessage](const QString &message) {
         close();
         m_lastError = message;
@@ -54,35 +117,22 @@ bool PdfDocument::load(const QString &filePath, QString *errorMessage,
             *errorMessage = message;
         return false;
     };
+    if (!source.device || source.device->thread() != QThread::currentThread()
+        || !source.device->isOpen() || !source.device->seek(0))
+        return fail(tr("已校验的源文件设备不可用。"));
 
-    m_source.setFileName(info.absoluteFilePath());
-    if (!m_source.open(QIODevice::ReadOnly))
-        return fail(tr("无法读取文件：%1").arg(m_source.errorString()));
-
-    PerformanceTimer sourceTimer("source_hash");
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    if (!hash.addData(&m_source) || !m_source.seek(0))
-        return fail(tr("读取文件用于校验时失败。"));
-
-    const QString sha256 = QString::fromLatin1(hash.result().toHex());
-    if (!expectedSha256.isEmpty() && sha256.compare(expectedSha256, Qt::CaseInsensitive) != 0)
-        return fail(tr("源文件内容已变化（SHA-256 不匹配）。为避免错误绑定，本次不打开。"));
-
-    sourceTimer.finish();
-
-    // Load the file handle used for validation, so a replacement at the same
-    // path cannot be opened between validation and parsing.
+    m_source = std::move(source.device);
     PerformanceTimer loadTimer("pdf_load");
-    m_pdf.load(&m_source);
+    m_pdf.load(m_source.get());
     if (m_pdf.error() != QPdfDocument::Error::None)
         return fail(pdfErrorText(m_pdf.error()));
     if (m_pdf.pageCount() <= 0)
         return fail(tr("PDF 中没有可显示的页面。"));
 
     loadTimer.finish();
-    m_sha256 = sha256;
-    m_fileSize = m_source.size();
-    m_filePath = info.absoluteFilePath();
+    m_sha256 = source.sha256;
+    m_fileSize = source.bytes;
+    m_filePath = m_source->fileName();
     m_lastError.clear();
     emit documentChanged();
     return true;
@@ -92,7 +142,7 @@ void PdfDocument::close()
 {
     if (m_pdf.status() != QPdfDocument::Status::Null)
         m_pdf.close();
-    m_source.close();
+    m_source.reset();
     const bool had = !m_filePath.isEmpty();
     m_filePath.clear();
     m_sha256.clear();

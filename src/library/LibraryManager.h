@@ -77,6 +77,7 @@ public:
     LibraryStore *store() const { return m_store; }
     QString rootPath() const;
     QString libraryId() const;
+    quint64 generation() const { return m_generation; }
     QStringList diagnostics(bool includeBookDocuments = false) const;
 
     QVector<BookInfo> books(bool includeDeleted = false, bool includeReadingCounts = true) const;
@@ -138,7 +139,8 @@ signals:
     void libraryChanged();
     void libraryOpened();
     void libraryClosed();
-    void bookChanged(const QString &bookId);
+    void shelvesChanged();
+    void bookChanged(const QString &bookId, BookChange change);
     void errorOccurred(const QString &message);
 
 private:
@@ -174,6 +176,7 @@ private:
     LibraryStore *m_store = nullptr;
     LibraryData m_data;
     QStringList m_recoveryDiagnostics;
+    quint64 m_generation = 0;
 };
 
 } // namespace pano

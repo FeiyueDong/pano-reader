@@ -21,7 +21,6 @@
 #include <QMouseEvent>
 #include <QScrollBar>
 #include <QListWidget>
-#include <QPdfSearchModel>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QToolButton>
@@ -32,6 +31,7 @@
 
 #include "annotation/AnnotationCommands.h"
 #include "app/MainWindow.h"
+#include "app/PdfSearchController.h"
 #include "app/ReaderWorkspace.h"
 #include "document/DocumentSession.h"
 #include "library/LibraryManager.h"
@@ -495,33 +495,25 @@ int main(int argc, char **argv)
                          pano::PdfView::NavigationReason::Bookmark);
         check(view->currentPage() == 2, "bookmark navigate page");
 
-        QPdfSearchModel *search = window->findChild<QPdfSearchModel *>();
-        if (!search)
-            search = session->workspace()->findChild<QPdfSearchModel *>();
-        check(search != nullptr, "search model present");
-        if (search) {
-            search->setDocument(view->document()->pdf());
-            waitFor(120);
-            search->setSearchString(QStringLiteral("PANO"));
-            waitFor(120);
-            for (int i = 0; i < 80; ++i) {
-                if (search->status() == QPdfSearchModel::Status::Finished)
-                    break;
-                waitFor(100);
-            }
-            std::printf("  search status=%d count=%d\n", int(search->status()), search->count());
-            check(search->count() > 0, "search finds sample text");
+        auto *search = session->workspace()->findChild<pano::PdfSearchController *>();
+        check(search != nullptr, "search controller present");
         session->workspace()->toggleSearchBar();
         auto *searchEdit = session->workspace()->findChild<QLineEdit *>(
             QStringLiteral("readerSearchEdit"));
         auto *searchResults = session->workspace()->findChild<QListWidget *>(
             QStringLiteral("readerSearchResults"));
         check(searchEdit != nullptr && searchResults != nullptr, "search bar visible");
-        if (searchEdit && searchResults) {
+        if (search && searchEdit && searchResults) {
             searchEdit->setText(QStringLiteral("PANO"));
             for (int i = 0; i < 50 && searchResults->count() == 0; ++i)
                 waitFor(100);
             check(searchResults->count() > 0, "search bar lists results");
+            for (int i = 0; i < 50 && search->state() != pano::PdfSearchController::State::Complete; ++i)
+                waitFor(20);
+            check(search->state() == pano::PdfSearchController::State::Complete
+                      && search->processedPages() == view->pageCount()
+                      && search->matchCount() > 0,
+                  "search covers the complete document");
             if (searchResults->count() > 0) {
                 QListWidgetItem *first = searchResults->item(0);
                 QMetaObject::invokeMethod(searchResults, "itemClicked",
@@ -531,11 +523,28 @@ int main(int argc, char **argv)
                 check(view->currentPage() >= 0, "search result navigates");
             }
         }
+        if (search && searchEdit && searchResults) {
+            using SearchState = pano::PdfSearchController::State;
+            auto *stop = session->workspace()->findChild<QToolButton *>(QStringLiteral("readerSearchStop"));
+            check(stop != nullptr, "search panel has a stop command");
+            searchEdit->setText(QStringLiteral("missing query"));
+            if (stop)
+                stop->click();
+            waitFor(300);
+            check(searchResults->count() == 0 && search->state() != SearchState::Searching,
+                  "cancellation clears the previous query and prevents delayed work");
+        }
         auto *bookmarkList = session->workspace()->findChild<QListWidget *>(
             QStringLiteral("readerBookmarkList"));
+        if (bookmarkList) {
+            auto *page = bookmarkList->parentWidget();
+            for (auto *tabs : session->workspace()->findChildren<QTabWidget *>()) {
+                if (tabs->indexOf(page) >= 0)
+                    tabs->setCurrentWidget(page);
+            }
+        }
         check(bookmarkList != nullptr && bookmarkList->count() == 1,
               "bookmark tab shows saved bookmark");
-        }
 
         view->navigateTo(qMin(2, view->pageCount() - 1), QPointF(),
                          pano::PdfView::NavigationAlignment::PageTop,

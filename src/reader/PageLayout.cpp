@@ -1,4 +1,5 @@
 #include "PageLayout.h"
+#include "common/PerformanceTrace.h"
 
 #include <QtMath>
 
@@ -66,8 +67,41 @@ void PageLayout::setPages(const QVector<QSizeF> &pageSizesPt)
     rebuild();
 }
 
+void PageLayout::initialize(const QVector<QSizeF> &pages, const QSizeF &viewport, PageLayoutMode mode,
+                            bool firstPageAlone, qreal gap, int page, int rotation,
+                            ZoomMode zoomMode, qreal zoom)
+{
+    m_pageSizesPt = pages;
+    m_viewportSize = viewport;
+    m_layoutMode = mode;
+    m_firstPageAlone = firstPageAlone;
+    m_gap = qMax<qreal>(0, gap);
+    m_currentPage = qBound(0, page, qMax(0, pages.size() - 1));
+    m_rotation = ((rotation % 360 + 360) % 360 / 90) * 90;
+    if (zoomMode != ZoomMode::Fixed && !pages.isEmpty()
+        && viewport.width() >= 120 && viewport.height() >= 120) {
+        const auto spread = spreadPages(m_currentPage);
+        qreal width = 0;
+        qreal height = 0;
+        for (int index : spread) {
+            const QSizeF size = rotatedSizePt(index);
+            width += size.width();
+            height = qMax(height, size.height());
+        }
+        const qreal availableW = qMax<qreal>(40, viewport.width() - 2 * m_margin - 8);
+        const qreal availableH = qMax<qreal>(40, viewport.height() - 2 * m_margin - 8);
+        zoom = (availableW - (spread.size() - 1) * m_gap) / width;
+        if (zoomMode == ZoomMode::FitPage)
+            zoom = qMin(zoom, availableH / height);
+    }
+    m_zoom = qBound<qreal>(0.05, zoom, 12.0);
+    rebuild();
+}
+
 void PageLayout::setViewportSize(const QSizeF &viewportSize)
 {
+    if (m_viewportSize == viewportSize)
+        return;
     m_viewportSize = viewportSize;
     rebuild();
 }
@@ -287,6 +321,7 @@ int PageLayout::clampedCurrentPage() const
 
 void PageLayout::rebuild()
 {
+    PerformanceTrace::count("page_layout_rebuilds");
     m_pageRects.clear();
     m_pageRects.resize(m_pageSizesPt.size());
 

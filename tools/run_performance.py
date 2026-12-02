@@ -119,6 +119,7 @@ def main():
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--runs", type=int, default=3, choices=range(1, 6))
     parser.add_argument("--scenario", action="append", choices=[entry[0] for entry in matrix()])
+    parser.add_argument("--skip-search", action="store_true", help="measure P02 opening without its search workload")
     args = parser.parse_args()
     binary = args.binary.resolve()
     if not binary.is_file():
@@ -145,8 +146,10 @@ def main():
                     digest.update(block)
             fixtures[label] = {"pages": pages, "bytes": path.stat().st_size, "sha256": digest.hexdigest()}
         target = out / (identifier + ".json")
-        repetitions = min(args.runs, 2) if identifier == "P02" else args.runs
-        deadline = 90000 if identifier == "P02" else 20000
+        if identifier == "P02" and args.skip_search:
+            flags = flags[:flags.index("--search")]
+        repetitions = args.runs
+        deadline = 90000 if identifier == "P02" and not args.skip_search else 20000
         command = [str(binary), str(out / (label + ".pdf")), "--output", str(target),
                    "--runs", str(repetitions), "--timeout-ms", str(deadline), *flags]
         with (out / (identifier + ".log")).open("xb") as log:

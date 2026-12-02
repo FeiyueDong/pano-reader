@@ -23,6 +23,7 @@ namespace pano {
 
 class LibraryManager;
 class PdfView;
+struct VerifiedPdfSource;
 class SettingsManager;
 class ToolPresets;
 class ReaderWorkspace;
@@ -62,6 +63,7 @@ public:
     ~DocumentSession() override;
 
     bool load(QString *errorMessage);
+    bool loadVerified(VerifiedPdfSource source, QString *errorMessage);
     bool saveNow(QString *errorMessage = nullptr);
     void setUpgradeConfirmation(std::function<bool()> confirm) { m_confirmUpgrade = std::move(confirm); }
     QImage annotationImage(const QString &relativePath);
@@ -148,6 +150,7 @@ private slots:
     void scheduleReadingSave();
 
 private:
+    bool loadImpl(VerifiedPdfSource source, QString *errorMessage);
     bool loadReadingModels(QString *error);
     bool checkReadingWrite(QString *error) const;
     bool prepareReadingEdit(QString *error);

@@ -24,6 +24,7 @@
 #include "library/LibraryManager.h"
 #include "reader/PdfView.h"
 #include "settings/SettingsManager.h"
+#include "storage/LibraryStore.h"
 
 namespace {
 
@@ -301,11 +302,71 @@ int main(int argc, char **argv)
     {
         pano::MainWindow reopened;
         check(reopened.openLibraryPath(libraryPath), "open the library after closing normally");
+        auto *loadedManager = reopened.findChild<pano::LibraryManager *>();
+        auto *restoredTabs = reopened.findChild<QTabWidget *>(QStringLiteral("documentTabs"));
+        auto *store = loadedManager->store();
+        store->setSnapshotReadOnly(true);
+        QStringList completed;
+        QObject::connect(&reopened, &pano::MainWindow::bookOpenFinished, &reopened,
+            [&](const QString &id, pano::MainWindow::OpenOutcome outcome, const QString &) {
+                if (outcome == pano::MainWindow::OpenOutcome::Ready)
+                    completed.append(id);
+            });
         reopened.restoreLastSession();
+        const int pendingTabs = restoredTabs->count();
+        check(pendingTabs == 3 && reopened.requestOpenBook(bookId) && restoredTabs->count() == pendingTabs,
+              "duplicate requests activate the existing loading tab");
+        waitFor(100);
+        check(completed.isEmpty() && reopened.findChildren<pano::DocumentSession *>().isEmpty(),
+              "snapshot freeze prevents publication and formal reading sessions");
+        store->setSnapshotReadOnly(false);
+        for (int i = 0; i < 120 && completed.size() < 2; ++i)
+            waitFor(20);
         const auto *settings = reopened.findChild<pano::SettingsManager *>();
+        auto *active = qobject_cast<pano::ReaderWorkspace *>(restoredTabs->currentWidget());
         check(reopened.findChildren<pano::DocumentSession *>().size() == 2
-                  && settings && settings->settings().lastBookId == bookId,
+                  && settings && settings->settings().lastBookId == bookId
+                  && completed.value(0) == bookId && active && active->session()->bookId() == bookId,
               "restore both reading tabs and the active tab");
+        QMetaObject::invokeMethod(&reopened, "closeCurrentTab");
+        bool cancelled = false;
+        QObject::connect(&reopened, &pano::MainWindow::bookOpenFinished, &reopened,
+            [&](const QString &id, pano::MainWindow::OpenOutcome outcome, const QString &) {
+                cancelled |= id == bookId && outcome == pano::MainWindow::OpenOutcome::Cancelled;
+            });
+        check(reopened.requestOpenBook(bookId), "queue a formal reopen request");
+        QMetaObject::invokeMethod(&reopened, "closeCurrentTab");
+        waitFor(40);
+        check(cancelled && reopened.findChildren<pano::DocumentSession *>().size() == 1,
+              "closing a pending tab cancels it without creating a reading session");
+        const auto source = loadedManager->bookInfo(bookId, false);
+        const QString original = source.pdfPath + QStringLiteral(".original");
+        const bool replaced = source.mode == pano::ImportMode::Copy && !source.pdfPath.isEmpty()
+            && QFile::rename(source.pdfPath, original);
+        QFile edited(source.pdfPath);
+        const bool prepared = replaced && edited.open(QIODevice::WriteOnly)
+            && edited.write("changed source") == 14;
+        edited.close();
+        check(prepared, "prepare a replaced file in the temporary copy library");
+        if (prepared) {
+            QString failure;
+            QObject::connect(&reopened, &pano::MainWindow::bookOpenFinished, &reopened,
+                [&](const QString &id, pano::MainWindow::OpenOutcome outcome, const QString &message) {
+                    if (id == bookId && outcome == pano::MainWindow::OpenOutcome::Failed)
+                        failure = message;
+                });
+            check(reopened.requestOpenBook(bookId), "queue the replaced source");
+            for (int i = 0; i < 120 && failure.isEmpty(); ++i)
+                waitFor(20);
+            check(failure.contains(QStringLiteral("SHA-256"))
+                      && reopened.findChildren<pano::DocumentSession *>().size() == 1,
+                  "async hash mismatch refuses to attach a reading session");
+            QMetaObject::invokeMethod(&reopened, "closeCurrentTab");
+        }
+        if (replaced) {
+            QFile::remove(source.pdfPath);
+            check(QFile::rename(original, source.pdfPath), "restore the temporary PDF copy");
+        }
     }
 
     std::printf("phase1 probe %s (%d failures)\n", failures == 0 ? "passed" : "failed", failures);

@@ -87,19 +87,75 @@ MainWindow::MainWindow(QWidget *parent)
     m_settings = new SettingsManager(this);
     m_themes = new ThemeManager(this);
     m_settings->load();
+    m_openDispatch = new QTimer(this);
+    m_openDispatch->setSingleShot(true);
+    connect(m_openDispatch, &QTimer::timeout, this, &MainWindow::advanceOpenQueue);
+    connect(this, &MainWindow::bookOpenFinished, this, [this](const QString &id, OpenOutcome outcome, const QString &) {
+        for (auto it = m_openBatches.begin(); it != m_openBatches.end();) {
+            if (!it->pending.remove(id)) {
+                ++it;
+                continue;
+            }
+            it->succeeded += outcome == OpenOutcome::Ready;
+            it->failed += outcome == OpenOutcome::Failed;
+            it->cancelled += outcome == OpenOutcome::Cancelled;
+            if (it->pending.isEmpty()) {
+                setStatus(tr("阅读所选书籍 · 成功 %1 · 失败 %2 · 取消 %3")
+                              .arg(it->succeeded).arg(it->failed).arg(it->cancelled));
+                it = m_openBatches.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    });
 
     buildUi();
     buildActions();
     buildRibbon();
     buildStatusBar();
-    applyThemeFromSettings();
-    QTimer::singleShot(0, this, &MainWindow::applyThemeFromSettings);
+    const auto applySettings = [this](SettingsManager::Changes changes) {
+        const auto &settings = m_settings->settings();
+        if (changes.testFlag(SettingsManager::Behavior))
+            qApp->setProperty("panoDefaultEditorMode", settings.defaultEditorMode);
+        if (changes.testFlag(SettingsManager::NoteFonts)) {
+            qApp->setProperty("panoEditorFontPt", settings.editorFontSize);
+            qApp->setProperty("panoReadFontPt", settings.readFontSize);
+        }
+        if (changes.testFlag(SettingsManager::Appearance))
+            applyThemeFromSettings();
+        if (changes & (SettingsManager::Appearance | SettingsManager::NoteFonts)) {
+            for (QWidget *widget : qApp->allWidgets()) {
+                if (auto *dialog = qobject_cast<NoteEditDialog *>(widget))
+                    dialog->applyFontRoles();
+                else if (auto *preview = qobject_cast<MarkdownPreview *>(widget)) {
+                    QFont font = preview->font();
+                    font.setPointSize(settings.readFontSize);
+                    preview->setFont(font);
+                }
+            }
+        }
+        const auto sessionChanges = SettingsManager::Autosave | SettingsManager::ReadingInteraction
+            | SettingsManager::ToolSettings;
+        if (changes & sessionChanges) {
+            for (DocumentSession *session : std::as_const(m_sessions)) {
+                if (changes.testFlag(SettingsManager::Autosave))
+                    session->setAutosaveSeconds(settings.autosaveSeconds);
+                if (changes.testFlag(SettingsManager::ReadingInteraction))
+                    session->view()->setWheelTurnsPage(settings.wheelTurnsPage);
+                if (changes.testFlag(SettingsManager::ToolSettings))
+                    session->workspace()->reloadToolPreset();
+            }
+            if (changes.testFlag(SettingsManager::ToolSettings))
+                updateActions();
+        }
+    };
+    applySettings(SettingsManager::Appearance | SettingsManager::NoteFonts | SettingsManager::Behavior);
     connect(m_libraryView, &LibraryView::commandStateChanged, this, &MainWindow::updateActions);
 
     connect(m_manager, &LibraryManager::libraryChanged, this, &MainWindow::updateLibraryTab);
     connect(m_manager, &LibraryManager::libraryChanged, this, &MainWindow::updateWindowTitle);
     connect(m_manager, &LibraryManager::errorOccurred, this, &MainWindow::setStatus);
-    connect(m_settings, &SettingsManager::settingsChanged, this, &MainWindow::applyThemeFromSettings);
+    connect(m_settings, &SettingsManager::settingsChanged, this, applySettings);
 
     setAcceptDrops(true);
     qApp->installEventFilter(this);
@@ -122,6 +178,7 @@ MainWindow::MainWindow(QWidget *parent)
 MainWindow::~MainWindow()
 {
     qApp->removeEventFilter(this);
+    stopOpenWorker();
     const QSignalBlocker blocker(m_tabs);
     bindWorkspace(nullptr);
     while (!m_sessions.isEmpty())
@@ -149,6 +206,7 @@ void MainWindow::buildUi()
     connect(m_tabs, &QTabWidget::currentChanged, this, &MainWindow::onTabChanged);
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, &MainWindow::onTabCloseRequested);
     connect(m_libraryView, &LibraryView::bookOpenRequested, this, &MainWindow::openBookFromLibrary);
+    connect(m_libraryView, &LibraryView::booksOpenRequested, this, &MainWindow::requestOpenBooks);
     connect(m_libraryView, &LibraryView::statusMessage, this, [this](const QString &message) {
         if (!currentWorkspace())
             setStatus(message);
@@ -163,9 +221,6 @@ void MainWindow::buildUi()
     connect(m_libraryView, &LibraryView::restoredLibraryOpenRequested, this, [this](const QString &path) {
         if (!openLibraryPath(path, false))
             setStatus(tr("恢复书库已保留在 %1。").arg(path));
-    });
-    m_libraryView->setOpenBookHandler([this](const QString &bookId, QString *error) {
-        return openBook(bookId, error);
     });
     m_libraryView->setSnapshotHandler([this](const QStringList &ids,
                                              QHash<QString, QSet<QString>> *drafts, QString *error) {
@@ -366,6 +421,8 @@ void MainWindow::buildActions()
 
 void MainWindow::applyThemeFromSettings()
 {
+    PerformanceTimer appearance("application_appearance");
+    PerformanceTrace::count("application_appearance_updates");
     struct Anchor {
         DocumentSession *session;
         int page;
@@ -385,10 +442,7 @@ void MainWindow::applyThemeFromSettings()
     if (!ThemeManager::fromKey(m_settings->settings().themeKey, &id))
         id = ThemeId::ModernLight;
     const int uiPt = m_settings->settings().uiFontSize;
-    qApp->setProperty("panoEditorFontPt", m_settings->settings().editorFontSize);
-    qApp->setProperty("panoReadFontPt", m_settings->settings().readFontSize);
     qApp->setProperty("panoIconSize", m_settings->settings().iconSize);
-    qApp->setProperty("panoDefaultEditorMode", m_settings->settings().defaultEditorMode);
     m_themes->applyAppearance(id, uiPt, qApp);
     applyRibbonAppearance();
     const QList<QWidget *> widgets = qApp->allWidgets();
@@ -396,13 +450,6 @@ void MainWindow::applyThemeFromSettings()
     for (QWidget *widget : widgets) {
         if (auto *toolbar = qobject_cast<QToolBar *>(widget))
             toolbar->setIconSize(iconSize);
-        if (auto *dialog = qobject_cast<NoteEditDialog *>(widget))
-            dialog->applyFontRoles();
-        else if (auto *preview = qobject_cast<MarkdownPreview *>(widget)) {
-            QFont font = preview->font();
-            font.setPointSize(m_settings->settings().readFontSize);
-            preview->setFont(font);
-        }
     }
 
     for (const Anchor &anchor : std::as_const(anchors)) {
@@ -516,77 +563,31 @@ void MainWindow::updateLibraryTab()
     updateActions();
 }
 
-bool MainWindow::openBook(const QString &bookId, QString *errorMessage)
-{
-    const bool timing = qEnvironmentVariableIsSet("PANO_OPEN_TIMING");
-    QElapsedTimer openTimer;
-    if (timing) {
-        openTimer.start();
-        qInfo().noquote() << QStringLiteral("[PANO_TIMING] openBook begin book=%1").arg(bookId);
-    }
-    if (!m_manager->isOpen()) {
-        setStatus(tr("请先打开书库。"));
-        return false;
-    }
-    for (int index = 1; index < m_tabs->count(); ++index) {
-        auto *workspace = qobject_cast<ReaderWorkspace *>(m_tabs->widget(index));
-        if (workspace && workspace->session() && workspace->session()->bookId() == bookId) {
-            m_tabs->setCurrentIndex(index);
-            return true;
-        }
-    }
-
-    BookInfo book;
-    book.id = bookId;
-    PerformanceTimer setup("session_workspace_construct");
-    auto *session = new DocumentSession(m_manager, book, m_settings, this);
-    setup.finish();
-    QString error;
-    PerformanceTimer sessionLoad("session_load");
-    if (!session->load(&error)) {
-        delete session;
-        if (errorMessage)
-            *errorMessage = error;
-        else
-            showError(tr("无法打开书籍"), error);
-        return false;
-    }
-    if (timing)
-        qInfo().noquote() << QStringLiteral("[PANO_TIMING] session loaded pages=%1 ms=%2")
-                                 .arg(session->view()->pageCount())
-                                 .arg(openTimer.elapsed());
-    sessionLoad.finish();
-    session->setUpgradeConfirmation([this, session] {
-        return QMessageBox::question(this, tr("升级标注文件"),
-            tr("编辑《%1》前需要升级标注协议。PANO 会先保留旧文件备份。"
-               "旧版 PANO 将无法读取升级后的标注。是否继续？").arg(session->title()),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
-    });
-    session->setAutosaveSeconds(m_settings->settings().autosaveSeconds);
-    PerformanceTimer workspace("workspace_attach");
-    attachSession(session);
-    workspace.finish();
-    if (!session->canEditReadingData())
-        setStatus(tr("原文阅读可用，标注与笔记受保护：%1").arg(session->readingProtection()));
-    if (timing)
-        qInfo().noquote() << QStringLiteral("[PANO_TIMING] window attached ms=%1")
-                                 .arg(openTimer.elapsed());
-    m_settings->setLastBookId(bookId);
-    QString saveError;
-    m_settings->save(&saveError);
-    return true;
-}
-
 void MainWindow::openBookFromLibrary(const QString &bookId)
 {
-    openBook(bookId);
+    requestOpenBook(bookId);
 }
 
-void MainWindow::attachSession(DocumentSession *session)
+void MainWindow::attachSession(DocumentSession *session, QWidget *loadingTab)
 {
     m_sessions.append(session);
-    addReaderTab(session);
     connectSession(session);
+    if (loadingTab) {
+        QWidget *selected = m_tabs->currentWidget();
+        const int index = m_tabs->indexOf(loadingTab);
+        {
+            const QSignalBlocker blocker(m_tabs);
+            m_tabs->removeTab(index);
+            const int added = m_tabs->insertTab(index, session->workspace(), session->title());
+            m_tabs->setTabToolTip(added, session->book().pdfPath);
+            m_tabs->setCurrentWidget(selected == loadingTab ? session->workspace() : selected);
+        }
+        if (selected == loadingTab)
+            onTabChanged(m_tabs->currentIndex());
+    } else {
+        addReaderTab(session);
+    }
+    updateTabTitle(session);
     updateOpenTabs();
     updateActions();
 }
@@ -596,7 +597,6 @@ void MainWindow::addReaderTab(DocumentSession *session)
     const int index = m_tabs->addTab(session->workspace(), session->title());
     m_tabs->setTabToolTip(index, session->book().pdfPath);
     m_tabs->setCurrentIndex(index);
-    updateTabTitle(session);
 }
 
 void MainWindow::connectSession(DocumentSession *session)
@@ -668,12 +668,13 @@ void MainWindow::detachSession(DocumentSession *session)
 
 void MainWindow::updateOpenTabs()
 {
-    if (!m_settings)
+    if (!m_settings || restoringBooks())
         return;
     QStringList books;
-    for (DocumentSession *session : m_sessions) {
-        if (session && !session->bookId().isEmpty() && !books.contains(session->bookId()))
-            books.append(session->bookId());
+    for (int index = 1; index < m_tabs->count(); ++index) {
+        const auto *workspace = qobject_cast<ReaderWorkspace *>(m_tabs->widget(index));
+        if (workspace)
+            books.append(workspace->session()->bookId());
     }
     m_settings->setLastOpenBooks(books);
     if (!books.contains(m_settings->settings().lastBookId))
@@ -705,6 +706,11 @@ void MainWindow::onTabChanged(int index)
         previous->session()->flush();
     if (m_activeWorkspace)
         m_settings->setLastBookId(m_activeWorkspace->session()->bookId());
+    else if (QWidget *current = m_tabs->currentWidget()) {
+        const QString loading = current->property("panoLoadingBookId").toString();
+        if (!loading.isEmpty() && m_openQueue.removeOne(loading))
+            m_openQueue.prepend(loading);
+    }
     setStatus({});
     updateActions();
     updateWindowTitle();
@@ -716,8 +722,10 @@ void MainWindow::onTabCloseRequested(int index)
         return;
     auto *workspace = qobject_cast<ReaderWorkspace *>(m_tabs->widget(index));
     DocumentSession *session = workspace ? workspace->session() : nullptr;
-    if (!session)
+    if (!session) {
+        cancelPendingOpen(m_tabs->widget(index)->property("panoLoadingBookId").toString());
         return;
+    }
     if (!session->workspace()->prepareToClose())
         return;
     if (!saveSession(session, true))
@@ -769,6 +777,7 @@ void MainWindow::saveCurrent()
 
 bool MainWindow::closeSessionForBook(const QString &bookId)
 {
+    cancelPendingOpen(bookId);
     for (DocumentSession *session : std::as_const(m_sessions)) {
         if (session->bookId() != bookId)
             continue;
@@ -794,10 +803,11 @@ bool MainWindow::closeAllSessions(bool prompt)
         if (!saveSession(session, prompt))
             return false;
     }
+    if (!sessions.isEmpty())
+        updateOpenTabs();
+    cancelPendingOpens();
     if (sessions.isEmpty())
         return true;
-
-    updateOpenTabs();
     {
         const QSignalBlocker blocker(m_tabs);
         while (!m_sessions.isEmpty())
@@ -862,7 +872,7 @@ void MainWindow::updateActions()
     DocumentSession *session = currentSession();
     const bool reader = session != nullptr;
     m_saveAction->setEnabled(reader);
-    m_closeTabAction->setEnabled(reader);
+    m_closeTabAction->setEnabled(m_tabs->currentIndex() > 0);
     m_undoAction->setEnabled(reader && session->view()->undoStack()->canUndo());
     m_redoAction->setEnabled(reader && session->view()->undoStack()->canRedo());
     m_deleteAction->setEnabled(reader && !session->view()->selectedAnnotationId().isEmpty());
@@ -930,12 +940,6 @@ void MainWindow::showPreferences()
     SettingsDialog dialog(m_settings, m_themes, this);
     if (dialog.exec() != QDialog::Accepted)
         return;
-    for (DocumentSession *session : m_sessions) {
-        session->setAutosaveSeconds(m_settings->settings().autosaveSeconds);
-        session->view()->setWheelTurnsPage(m_settings->settings().wheelTurnsPage);
-        session->workspace()->reloadToolPreset();
-    }
-    updateActions();
     setStatus(tr("设置已保存。"));
 }
 
@@ -981,27 +985,6 @@ void MainWindow::showDiagnostics()
                     QMessageBox::Ok, this);
     box.setTextFormat(Qt::PlainText);
     box.exec();
-}
-
-void MainWindow::restoreLastSession()
-{
-    if (!m_manager->isOpen())
-        return;
-    const AppSettings &settings = m_settings->settings();
-    const QString activeBook = settings.lastBookId;
-    QStringList books;
-    if (settings.restoreOpenTabs)
-        books = settings.lastOpenBooks;
-    if (books.isEmpty() && !activeBook.isEmpty())
-        books.append(activeBook);
-    for (const QString &bookId : books) {
-        if (m_manager->hasBook(bookId))
-            openBook(bookId);
-    }
-    if (books.size() > 1 && books.contains(activeBook) && m_manager->hasBook(activeBook)) {
-        openBook(activeBook);
-        updateOpenTabs();
-    }
 }
 
 void MainWindow::toggleFullscreen()

@@ -167,13 +167,24 @@ QString DocumentSession::assetsDirectory() const
 
 bool DocumentSession::load(QString *errorMessage)
 {
+    return loadImpl({}, errorMessage);
+}
+
+bool DocumentSession::loadVerified(VerifiedPdfSource source, QString *errorMessage)
+{
+    Q_ASSERT(source.device);
+    return loadImpl(std::move(source), errorMessage);
+}
+
+bool DocumentSession::loadImpl(VerifiedPdfSource source, QString *errorMessage)
+{
     if (!m_manager || !m_manager->isOpen()) {
         if (errorMessage)
             *errorMessage = QStringLiteral("书库尚未打开。");
         return false;
     }
     m_book = m_manager->bookInfo(m_book.id, false);
-    if (m_book.id.isEmpty()) {
+    if (m_book.id.isEmpty() || m_book.deleted) {
         if (errorMessage)
             *errorMessage = QStringLiteral("书籍记录不存在。");
         return false;
@@ -189,8 +200,35 @@ bool DocumentSession::load(QString *errorMessage)
     QElapsedTimer timer;
     if (timing)
         timer.start();
+    PdfView::InitialViewState initial;
+    const ReadingState state = m_manager->readingState(m_book.id);
+    if (state.valid) {
+        pageLayoutModeFromString(state.layoutMode, &initial.layout);
+        initial.firstPageAlone = state.firstPageAlone;
+        initial.page = state.pageIndex;
+        initial.point = state.pagePoint;
+        initial.rotation = state.rotation;
+        initial.zoomMode = state.zoomMode;
+        initial.zoom = state.zoom;
+    } else if (m_settings) {
+        const auto &settings = m_settings->settings();
+        pageLayoutModeFromString(settings.defaultLayoutMode, &initial.layout);
+        initial.firstPageAlone = settings.firstPageAlone;
+        initial.gap = settings.pageGap;
+        initial.zoomMode = settings.defaultZoomMode == ZoomMode::FitWidth
+            ? ZoomMode::FitWidth : ZoomMode::FitPage;
+    }
     m_loading = true;
-    if (!view()->openFile(m_book.pdfPath, errorMessage, m_book.sha256)) {
+    if (source.device && (source.device->fileName() != m_book.pdfPath
+        || source.sha256.compare(m_book.sha256, Qt::CaseInsensitive) != 0)) {
+        if (errorMessage)
+            *errorMessage = tr("源文件绑定已变化，请重新打开书籍。");
+        m_loading = false;
+        return false;
+    }
+    const bool opened = source.device ? view()->openVerified(std::move(source), errorMessage, initial)
+        : view()->openFile(m_book.pdfPath, errorMessage, m_book.sha256, initial);
+    if (!opened) {
         m_loading = false;
         return false;
     }
@@ -217,41 +255,7 @@ bool DocumentSession::load(QString *errorMessage)
     if (timing)
         qInfo().noquote() << QStringLiteral("[PANO_TIMING] session data loaded ms=%1")
                                  .arg(timer.elapsed());
-    const ReadingState state = m_manager->readingState(m_book.id);
-    if (state.valid) {
-        PageLayoutMode layoutMode = PageLayoutMode::ContinuousSingle;
-        if (pageLayoutModeFromString(state.layoutMode, &layoutMode)) {
-            view()->setLayoutMode(layoutMode);
-            view()->setFirstPageAlone(state.firstPageAlone);
-        }
-        if (state.rotation == 90 || state.rotation == 180 || state.rotation == 270)
-            view()->setRotation(state.rotation);
-        m_zoomMode = state.zoomMode;
-        if (m_zoomMode == ZoomMode::FitWidth)
-            view()->fitWidth();
-        else if (m_zoomMode == ZoomMode::FitPage)
-            view()->fitPage();
-        else
-            view()->setZoom(state.zoom);
-        if (!state.pagePoint.isNull())
-            view()->navigateTo(state.pageIndex, state.pagePoint,
-                               PdfView::NavigationAlignment::Center,
-                               PdfView::NavigationReason::Restore);
-        else
-            view()->navigateTo(state.pageIndex, QPointF(),
-                               PdfView::NavigationAlignment::PageTop,
-                               PdfView::NavigationReason::Restore);
-    } else if (m_settings) {
-        PageLayoutMode layoutMode = PageLayoutMode::ContinuousSingle;
-        pageLayoutModeFromString(m_settings->settings().defaultLayoutMode, &layoutMode);
-        view()->setLayoutMode(layoutMode);
-        view()->setFirstPageAlone(m_settings->settings().firstPageAlone);
-        view()->setPageGap(m_settings->settings().pageGap);
-        if (m_settings->settings().defaultZoomMode == ZoomMode::FitWidth)
-            view()->fitWidth();
-        else if (m_settings->settings().defaultZoomMode == ZoomMode::FitPage)
-            view()->fitPage();
-    }
+    m_zoomMode = view()->zoomMode();
 
     m_loaded = true;
     m_loading = false;

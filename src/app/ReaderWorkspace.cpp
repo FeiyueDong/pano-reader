@@ -1,4 +1,6 @@
 #include "app/ReaderWorkspace.h"
+#include "app/PdfSearchController.h"
+#include "common/PerformanceTrace.h"
 
 #include <utility>
 
@@ -44,7 +46,6 @@
 #include <QPainter>
 #include <QPdfBookmarkModel>
 #include <QPdfLink>
-#include <QPdfSearchModel>
 #include <QPdfDocument>
 #include <QPixmap>
 #include <QPushButton>
@@ -239,7 +240,7 @@ ReaderWorkspace::ReaderWorkspace(DocumentSession *session, QWidget *parent)
     m_panelSaveTimer->setInterval(450);
     connect(m_panelSaveTimer, &QTimer::timeout, this, &ReaderWorkspace::persistPanelState);
 
-    m_searchModel = new QPdfSearchModel(this);
+    m_search = new PdfSearchController(this);
     m_searchTimer = new QTimer(this);
     m_searchTimer->setSingleShot(true);
     m_searchTimer->setInterval(250);
@@ -247,16 +248,7 @@ ReaderWorkspace::ReaderWorkspace(DocumentSession *session, QWidget *parent)
 
     buildUi();
     buildFloatingToolBars();
-    connect(m_searchModel, &QPdfSearchModel::countChanged, this, [this]() {
-        if (m_searchCount && m_searchModel && m_searchEdit
-            && !m_searchModel->searchString().isEmpty()
-            && m_searchModel->searchString() == m_searchEdit->text().trimmed())
-            m_searchCount->setText(tr("搜索中… %1").arg(m_searchModel->count()));
-    });
-    connect(m_searchModel, &QPdfSearchModel::statusChanged, this, [this](QPdfSearchModel::Status status) {
-        if (status == QPdfSearchModel::Status::Finished)
-            refreshSearchResults();
-    });
+    connect(m_search, &PdfSearchController::updated, this, &ReaderWorkspace::refreshSearchResults);
 
     connect(m_view, &PdfView::pageChanged, this, &ReaderWorkspace::onPageChanged);
     connect(m_view, &PdfView::rotationChanged, this, &ReaderWorkspace::onRotationChanged);
@@ -264,8 +256,11 @@ ReaderWorkspace::ReaderWorkspace(DocumentSession *session, QWidget *parent)
     connect(m_view, &PdfView::aboutToNavigate, this, &ReaderWorkspace::onAboutToNavigate);
     connect(m_view, &PdfView::bookmarkRequested, this, &ReaderWorkspace::addBookmarkAt);
     if (m_session && m_session->bookmarks()) {
-        connect(m_session->bookmarks(), &BookmarkStore::bookmarksChanged, this,
-                &ReaderWorkspace::refreshBookmarks);
+        connect(m_session->bookmarks(), &BookmarkStore::bookmarksChanged, this, [this] {
+            m_bookmarksPending = true;
+            if (m_leftTabs->currentWidget() == m_bookmarkList->parentWidget())
+                refreshBookmarks();
+        });
     }
     connect(m_view, &PdfView::toolChanged, this, &ReaderWorkspace::onToolChanged);
     connect(m_view, &PdfView::annotationSelectionChanged, this,
@@ -274,6 +269,18 @@ ReaderWorkspace::ReaderWorkspace(DocumentSession *session, QWidget *parent)
     connect(m_view, &PdfView::documentChanged, this, [this] {
         refreshAll();
     });
+    connect(m_view, &PdfView::firstPagePainted, this, [this] {
+        m_firstPageReady = true;
+        refreshAuxiliaryPanels();
+    }, Qt::QueuedConnection);
+    connect(m_view->renderer(), &PageRenderer::pageFailed, this, [this](int page) {
+        if (!m_firstPageReady && page == m_view->currentPage())
+            refreshAuxiliaryPanels(true);
+    });
+    if (m_session) {
+        connect(m_session, &DocumentSession::readingDataChanged, this,
+                &ReaderWorkspace::refreshReadingData);
+    }
     connect(m_view, &PdfView::contentCreationRequested, this, &ReaderWorkspace::editContentAnnotation);
     connect(m_view, &PdfView::contentEditRequested, this, &ReaderWorkspace::editContentById);
     connect(m_view, &PdfView::contentLinkRequested, this, &ReaderWorkspace::openContentLink);
@@ -322,6 +329,7 @@ ReaderWorkspace::ReaderWorkspace(DocumentSession *session, QWidget *parent)
 ReaderWorkspace::~ReaderWorkspace()
 {
     blockSignals(true);
+    m_search->clear();
     if (m_view) {
         m_view->blockSignals(true);
         disconnect(m_view, nullptr, this, nullptr);
@@ -857,7 +865,9 @@ QWidget *ReaderWorkspace::buildLeftDock()
     m_leftTabs->tabBar()->setStyleSheet(QStringLiteral(
         "QTabBar::tab { padding-left: 3px; padding-right: 3px; }"));
     connect(m_leftTabs, &QTabWidget::currentChanged, this, [this](int) {
-        requestNearbyThumbnails();
+        if (m_leftTabs->currentWidget() != m_searchBar && m_searchBar)
+            resetSearch();
+        refreshAuxiliaryPanels(true);
     });
     m_leftTabs->setMinimumWidth(160);
     return m_leftTabs;
@@ -879,6 +889,9 @@ QWidget *ReaderWorkspace::buildRightDock()
     detailScroll->setWidget(buildDetailPane());
     m_rightTabs->addTab(detailScroll,
                         IconManager::instance()->icon(QStringLiteral("settings")), tr("格式"));
+    connect(m_rightTabs, &QTabWidget::currentChanged, this, [this](int) {
+        refreshAuxiliaryPanels(true);
+    });
     m_rightTabs->setMinimumWidth(260);
     return m_rightTabs;
 }
@@ -1266,17 +1279,15 @@ void ReaderWorkspace::reloadToolPreset()
 
 void ReaderWorkspace::refreshAll()
 {
-    if (m_session) {
-        m_thumbRenderer->setDocument(m_view->document());
-        connect(m_session, &DocumentSession::readingDataChanged, this,
-                &ReaderWorkspace::refreshReadingData, Qt::UniqueConnection);
+    m_firstPageReady = false;
+    m_outlinePending = m_thumbnailPending = m_notesPending = m_annotationsPending = true;
+    m_bookmarksPending = true;
+    if (!m_view->hasDocument()) {
+        m_outlineModel->setDocument(nullptr);
+        m_thumbRenderer->setDocument(nullptr);
+        m_thumbnailList->clear();
     }
-    refreshOutline();
-    refreshThumbnails();
-    refreshAnnotationList();
-    refreshBookmarks();
-    if (m_searchModel && m_view && m_view->hasDocument())
-        m_searchModel->setDocument(m_view->document()->pdf());
+    resetSearch();
     if (m_history.isEmpty() && m_view->hasDocument()) {
         int page = m_view->currentPage();
         const QPointF anchor = m_view->viewportAnchor(&page);
@@ -1285,8 +1296,30 @@ void ReaderWorkspace::refreshAll()
     }
     updateHistoryActions();
     updateDetailPanel();
-    refreshNoteTree();
-    updateNotePreview();
+}
+
+void ReaderWorkspace::refreshAuxiliaryPanels(bool requested)
+{
+    if ((!m_firstPageReady && !requested) || !m_view->hasDocument())
+        return;
+    PerformanceTimer timer("reader_auxiliary_prepare");
+    if (m_outlinePending && m_leftTabs->currentIndex() == 0 && sidebarVisible(true)) {
+        m_outlinePending = false;
+        refreshOutline();
+    }
+    requestNearbyThumbnails(requested);
+    if (m_bookmarksPending && m_leftTabs->currentWidget() == m_bookmarkList->parentWidget()
+        && sidebarVisible(true))
+        refreshBookmarks();
+    if (m_annotationsPending && m_rightTabs->currentIndex() == 0 && sidebarVisible(false)) {
+        m_annotationsPending = false;
+        refreshAnnotationList();
+    }
+    if (m_notesPending && m_rightTabs->currentIndex() == 1 && sidebarVisible(false)) {
+        m_notesPending = false;
+        refreshNoteTree();
+        updateNotePreview();
+    }
 }
 
 void ReaderWorkspace::refreshOutline()
@@ -1318,19 +1351,20 @@ void ReaderWorkspace::refreshThumbnails()
     }
     m_thumbRenderer->setDocument(m_view->document());
     const int count = m_view->pageCount();
-    const QPalette palette = this->palette();
+    QPixmap placeholder(160, 226);
+    placeholder.fill(palette().color(QPalette::Base));
+    const QIcon placeholderIcon(placeholder);
     for (int page = 0; page < count; ++page) {
         auto *item = new QListWidgetItem(QStringLiteral("%1").arg(page + 1), m_thumbnailList);
         item->setData(Qt::UserRole, page);
         item->setTextAlignment(Qt::AlignHCenter);
         item->setSizeHint(QSize(176, 244));
-        QPixmap placeholder(160, 226);
-        placeholder.fill(palette.color(QPalette::Base));
-        item->setIcon(QIcon(placeholder));
+        item->setIcon(placeholderIcon);
     }
-    if (m_view->currentPage() >= 0 && m_view->currentPage() < m_thumbnailList->count())
+    if (m_view->currentPage() >= 0 && m_view->currentPage() < m_thumbnailList->count()) {
         m_thumbnailList->setCurrentRow(m_view->currentPage());
-    requestNearbyThumbnails();
+        m_thumbnailList->scrollToItem(m_thumbnailList->currentItem(), QAbstractItemView::EnsureVisible);
+    }
 }
 
 QSize ReaderWorkspace::thumbnailRequestSize(int page) const
@@ -1389,11 +1423,15 @@ void ReaderWorkspace::showThumbnail(int page, const QImage &image)
     }
 }
 
-void ReaderWorkspace::requestNearbyThumbnails()
+void ReaderWorkspace::requestNearbyThumbnails(bool requested)
 {
-    if (!m_view->hasDocument() || !m_thumbnailList || !m_leftTabs
+    if ((!m_firstPageReady && !requested) || !m_view->hasDocument() || !m_thumbnailList || !m_leftTabs
         || m_leftTabs->currentWidget() != m_thumbnailList || !m_thumbnailList->isVisible())
         return;
+    if (m_thumbnailPending) {
+        m_thumbnailPending = false;
+        refreshThumbnails();
+    }
     const QRect viewportRect = m_thumbnailList->viewport()->rect();
     QSet<int> pages;
     int minVisible = m_thumbnailList->count();
@@ -1610,9 +1648,11 @@ const Annotation *ReaderWorkspace::currentAnnotation() const
 
 void ReaderWorkspace::onAnnotationsChanged()
 {
-    refreshAnnotationList();
+    m_annotationsPending = true;
     updateDetailPanel();
-    updateNotePreview();
+    refreshAuxiliaryPanels();
+    if (m_firstPageReady && m_rightTabs->currentIndex() == 1)
+        updateNotePreview();
 }
 
 void ReaderWorkspace::onSelectionChanged(const QString &annotationId)
@@ -2872,10 +2912,9 @@ void ReaderWorkspace::cancelNoteEdit()
 
 void ReaderWorkspace::refreshReadingData()
 {
-    refreshAnnotationList();
-    refreshNoteTree();
-    updateNotePreview();
+    m_annotationsPending = m_notesPending = true;
     updateDetailPanel();
+    refreshAuxiliaryPanels();
 }
 
 void ReaderWorkspace::onToolChanged(PdfView::Tool tool)
@@ -3273,7 +3312,8 @@ void ReaderWorkspace::onPageChanged(int page)
 void ReaderWorkspace::onRotationChanged(int degrees)
 {
     Q_UNUSED(degrees);
-    refreshThumbnails();
+    m_thumbnailPending = true;
+    requestNearbyThumbnails();
 }
 
 void ReaderWorkspace::showStatus(const QString &text)
@@ -3307,6 +3347,10 @@ void ReaderWorkspace::setSidebarVisible(bool left, bool visible)
     }
     m_splitter->setSizes(sizes);
     m_view->restoreViewportAnchor(page, anchor);
+    if (left && !visible && m_leftTabs->currentWidget() == m_searchBar)
+        resetSearch();
+    if (visible)
+        refreshAuxiliaryPanels(true);
     m_panelSaveTimer->start();
     emit commandStateChanged();
 }
@@ -3426,6 +3470,11 @@ QWidget *ReaderWorkspace::buildSearchBar()
     next->setToolTip(tr("下一个结果"));
     next->setAutoRaise(true);
     controls->addWidget(next);
+    m_searchStop = new QToolButton(bar);
+    m_searchStop->setObjectName(QStringLiteral("readerSearchStop"));
+    m_searchStop->setText(tr("停止"));
+    m_searchStop->setEnabled(false);
+    controls->addWidget(m_searchStop);
     auto *close = new QToolButton(bar);
     close->setIcon(IconManager::instance()->icon(QStringLiteral("x")));
     close->setAutoRaise(true);
@@ -3439,9 +3488,30 @@ QWidget *ReaderWorkspace::buildSearchBar()
     outer->addWidget(m_searchResults, 1);
 
     connect(m_searchEdit, &QLineEdit::textChanged, this, [this] {
-        m_searchTimer->start();
+        resetSearch();
+        if (!m_searchEdit->text().trimmed().isEmpty()) {
+            m_searchCount->setText(tr("等待搜索…"));
+            m_searchStop->setEnabled(true);
+            m_searchTimer->start();
+        }
     });
-    connect(m_searchEdit, &QLineEdit::returnPressed, this, &ReaderWorkspace::nextSearchResult);
+    connect(m_searchEdit, &QLineEdit::returnPressed, this, [this] {
+        const auto state = m_search->state();
+        if (state == PdfSearchController::State::Idle || state == PdfSearchController::State::Stopped
+            || state == PdfSearchController::State::Failed)
+            runSearch();
+        else
+            nextSearchResult();
+    });
+    connect(m_searchStop, &QToolButton::clicked, this, [this] {
+        if (m_searchTimer->isActive()) {
+            m_searchTimer->stop();
+            m_searchCount->setText(tr("已停止"));
+            m_searchStop->setEnabled(false);
+        } else {
+            m_search->stop();
+        }
+    });
     connect(prev, &QToolButton::clicked, this, &ReaderWorkspace::previousSearchResult);
     connect(next, &QToolButton::clicked, this, &ReaderWorkspace::nextSearchResult);
     connect(close, &QToolButton::clicked, this, &ReaderWorkspace::toggleSearchBar);
@@ -3531,15 +3601,7 @@ void ReaderWorkspace::toggleSearchBar()
     setSidebarVisible(true, true);
 
     if (m_leftTabs->currentIndex() == searchIndex) {
-        if (m_searchModel)
-            m_searchModel->setSearchString(QString());
-        if (m_view)
-            m_view->clearSearchHighlights();
-        if (m_searchResults)
-            m_searchResults->clear();
-        if (m_searchCount)
-            m_searchCount->clear();
-        m_searchHighlightRects.clear();
+        resetSearch();
         m_leftTabs->setCurrentIndex(qBound(0, m_previousLeftTab, m_leftTabs->count() - 1));
         return;
     }
@@ -3571,105 +3633,161 @@ void ReaderWorkspace::openSearchPanel()
     }
 }
 
-void ReaderWorkspace::runSearch()
+void ReaderWorkspace::resetSearch()
 {
-    if (!m_searchModel || !m_searchEdit)
-        return;
-    const QString text = m_searchEdit->text().trimmed();
-    if (text.isEmpty()) {
-        m_searchModel->setSearchString(QString());
-        if (m_searchResults)
-            m_searchResults->clear();
-        if (m_searchCount)
-            m_searchCount->clear();
-        if (m_view)
-            m_view->clearSearchHighlights();
-        return;
-    }
-    if (m_searchModel->searchString() == text && m_searchModel->count() > 0) {
-        refreshSearchResults();
-        return;
-    }
-    if (m_searchResults)
-        m_searchResults->clear();
-    if (m_searchCount)
-        m_searchCount->clear();
-    if (m_view)
-        m_view->clearSearchHighlights();
-    m_searchModel->setSearchString(text);
+    m_searchTimer->stop();
+    m_search->clear();
+    m_searchResults->clear();
+    m_searchCount->clear();
+    m_searchStop->setEnabled(false);
+    m_searchPublished.clear();
+    m_searchHighlightRects.clear();
+    m_view->clearSearchHighlights();
 }
 
-void ReaderWorkspace::refreshSearchResults()
+void ReaderWorkspace::runSearch()
 {
-    if (!m_searchModel || !m_searchResults || !m_searchEdit)
-        return;
+    m_searchTimer->stop();
     const QString query = m_searchEdit->text().trimmed();
-    if (query.isEmpty())
+    if (query.isEmpty() || m_leftTabs->currentWidget() != m_searchBar)
         return;
-    if (m_searchModel->searchString() != query)
-        return;
-    const int count = m_searchModel->count();
-    m_searchResults->clear();
-    QHash<int, QVector<QRectF>> highlights;
-    int actual = 0;
-    for (int index = 0; index < count && actual < 4000; ++index) {
-        const QPdfLink link = m_searchModel->resultAtIndex(index);
-        QString excerpt = (link.contextBefore() + link.contextAfter()).simplified();
-        excerpt.replace(QChar::ObjectReplacementCharacter, QLatin1Char(' '));
-        excerpt.replace(QChar(0x23CE), QLatin1Char(' '));
-        excerpt.replace(QRegularExpression(QStringLiteral("[\\x00-\\x1F\\x7F]")),
-                        QStringLiteral(" "));
-        excerpt = excerpt.simplified();
-        auto *item = new QListWidgetItem(tr("第 %1 页  %2").arg(link.page() + 1).arg(excerpt.left(90)),
-                                         m_searchResults);
-        item->setData(Qt::UserRole, index);
-        for (const QRectF &rect : link.rectangles())
-            highlights[link.page()].append(rect);
-        ++actual;
-    }
-    if (m_searchCount) {
-        if (count > 0 && actual < count)
-            m_searchCount->setText(tr("%1 / %2 处").arg(actual).arg(count));
-        else
-            m_searchCount->setText(count > 0 ? tr("%1 处").arg(count) : tr("无结果"));
-    }
-    if (count == 0 && m_view)
-        showStatus(tr("没有匹配文本，可能没有可搜索文字层"));
-    m_searchHighlightRects = highlights;
-    if (m_searchResults->count() > 0 && m_searchResults->currentRow() < 0)
-        m_searchResults->setCurrentRow(0);
-    if (m_view) {
-        int currentPage = -1;
-        QVector<QRectF> currentRects;
-        if (QListWidgetItem *item = m_searchResults->currentItem()) {
-            const int index = item->data(Qt::UserRole).toInt();
-            if (index >= 0 && index < m_searchModel->count()) {
-                const QPdfLink link = m_searchModel->resultAtIndex(index);
-                currentPage = link.page();
-                currentRects = link.rectangles();
-            }
+    resetSearch();
+    m_search->setActive(isVisible());
+    m_search->start(m_view->hasDocument() ? m_view->document()->pdf() : nullptr,
+                    query, m_view->currentPage());
+}
+
+void ReaderWorkspace::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    m_search->setActive(true);
+    refreshAuxiliaryPanels();
+}
+
+void ReaderWorkspace::hideEvent(QHideEvent *event)
+{
+    QWidget::hideEvent(event);
+    m_search->setActive(false);
+}
+
+void ReaderWorkspace::refreshSearchResults(const QList<int> &pages)
+{
+    static const QRegularExpression controls(QStringLiteral("[\\x00-\\x1F\\x7F]"));
+    constexpr int DisplayLimit = 4000;
+    const auto identity = [](int page, qsizetype index) {
+        return (quint64(page) << 32) | quint32(index);
+    };
+    const auto lowerBound = [this](quint64 key) {
+        int first = 0;
+        int last = m_searchResults->count();
+        while (first < last) {
+            const int middle = first + (last - first) / 2;
+            if (m_searchResults->item(middle)->data(Qt::UserRole).toULongLong() < key)
+                first = middle + 1;
+            else
+                last = middle;
         }
-        m_view->setSearchHighlights(m_searchHighlightRects, currentPage, currentRects);
+        return first;
+    };
+    const auto &matches = m_search->matches();
+    QSet<int> changed;
+    for (int page : pages) {
+        const auto entry = matches.constFind(page);
+        if (entry == matches.cend())
+            continue;
+        const auto &links = entry.value();
+        for (qsizetype index = m_searchPublished.value(page); index < links.size(); ++index) {
+            const auto key = identity(page, index);
+            const int row = lowerBound(key);
+            if (row >= DisplayLimit)
+                break;
+            if (m_searchResults->count() == DisplayLimit) {
+                int last = DisplayLimit - 1;
+                if (m_searchResults->item(last) == m_searchResults->currentItem())
+                    --last;
+                if (row > last)
+                    break;
+                auto *old = m_searchResults->takeItem(last);
+                changed.insert(old->data(Qt::UserRole + 1).toInt());
+                delete old;
+            }
+            const auto &link = links.at(index);
+            QString excerpt = link.contextBefore() + link.contextAfter();
+            excerpt.replace(QChar::ObjectReplacementCharacter, QLatin1Char(' '));
+            excerpt.replace(QChar(0x23CE), QLatin1Char(' '));
+            excerpt.replace(controls, QStringLiteral(" "));
+            auto *item = new QListWidgetItem(
+                tr("第 %1 页  %2").arg(page + 1).arg(excerpt.simplified().left(90)));
+            item->setData(Qt::UserRole, key);
+            item->setData(Qt::UserRole + 1, page);
+            item->setData(Qt::UserRole + 2, index);
+            m_searchResults->insertItem(row, item);
+            changed.insert(page);
+        }
+        m_searchPublished.insert(page, links.size());
+    }
+    for (int page : std::as_const(changed)) {
+        QVector<QRectF> rectangles;
+        for (int row = lowerBound(identity(page, 0)); row < m_searchResults->count(); ++row) {
+            const auto *item = m_searchResults->item(row);
+            if (item->data(Qt::UserRole + 1).toInt() != page)
+                break;
+            rectangles.append(matches.value(page).at(item->data(Qt::UserRole + 2).toLongLong()).rectangles());
+        }
+        if (rectangles.isEmpty())
+            m_searchHighlightRects.remove(page);
+        else
+            m_searchHighlightRects.insert(page, std::move(rectangles));
+    }
+    using State = PdfSearchController::State;
+    const State state = m_search->state();
+    const auto count = m_search->matchCount();
+    const auto shown = m_searchResults->count();
+    const QString summary = shown < count ? tr("%1 / %2 处").arg(shown).arg(count) : tr("%1 处").arg(count);
+    const QString progress = m_search->processedPages() > 0
+        ? tr(" · %1/%2 页").arg(m_search->processedPages()).arg(m_search->totalPages()) : QString();
+    m_searchStop->setEnabled(state == State::Searching);
+    if (state == State::Searching)
+        m_searchCount->setText(tr("搜索中 · %1%2").arg(summary, progress));
+    else if (state == State::Stopped)
+        m_searchCount->setText(tr("已停止 · %1%2").arg(summary, progress));
+    else if (state == State::Failed)
+        m_searchCount->setText(tr("搜索中断 · %1%2").arg(summary, progress));
+    else if (state == State::Complete) {
+        m_searchCount->setText(count > 0 ? summary : tr("无结果"));
+        if (count == 0)
+            showStatus(tr("未返回匹配，PDF 可能没有可搜索文字层"));
+    }
+    if (shown > 0 && !m_searchResults->currentItem()) {
+        m_searchResults->setCurrentRow(0);
+        PerformanceTrace::count("pdf_search_first_result");
+    }
+    if (!changed.isEmpty()) {
+        const auto *selected = m_searchResults->currentItem();
+        const int page = selected ? selected->data(Qt::UserRole + 1).toInt() : -1;
+        const auto entry = matches.constFind(page);
+        const QVector<QRectF> current = selected && entry != matches.cend()
+            ? entry.value().at(selected->data(Qt::UserRole + 2).toLongLong()).rectangles() : QVector<QRectF>();
+        m_view->setSearchHighlights(m_searchHighlightRects, page, current);
     }
 }
 
 void ReaderWorkspace::activateSearchResult(QListWidgetItem *item)
 {
-    if (!item || !m_searchModel)
+    if (!item)
         return;
-    const int index = item->data(Qt::UserRole).toInt();
-    if (index < 0 || index >= m_searchModel->count())
+    const int page = item->data(Qt::UserRole + 1).toInt();
+    const qsizetype index = item->data(Qt::UserRole + 2).toLongLong();
+    const auto &matches = m_search->matches();
+    const auto entry = matches.constFind(page);
+    if (entry == matches.cend() || index < 0 || index >= entry.value().size())
         return;
-    const QPdfLink link = m_searchModel->resultAtIndex(index);
-    QPointF point;
-    const QVector<QRectF> currentRects = link.rectangles();
-    if (!currentRects.isEmpty())
-        point = currentRects.first().center();
-    m_view->setSearchHighlights(m_searchHighlightRects, link.page(), currentRects);
-    m_view->navigateTo(link.page(), point, PdfView::NavigationAlignment::Center,
-                       PdfView::NavigationReason::Search);
-    if (m_searchResults->currentItem() != item)
-        m_searchResults->setCurrentItem(item);
+    const auto &link = entry.value().at(index);
+    const auto rects = link.rectangles();
+    const QPointF point = rects.isEmpty() ? link.location() : rects.first().center();
+    m_view->setSearchHighlights(m_searchHighlightRects, page, rects);
+    m_view->navigateTo(page, point, PdfView::NavigationAlignment::Center, PdfView::NavigationReason::Search);
+    m_searchResults->setCurrentItem(item);
 }
 
 void ReaderWorkspace::nextSearchResult()
@@ -3698,6 +3816,7 @@ void ReaderWorkspace::refreshBookmarks()
 {
     if (!m_bookmarkList)
         return;
+    m_bookmarksPending = false;
     m_bookmarkList->clear();
     if (!m_session || !m_session->bookmarks())
         return;

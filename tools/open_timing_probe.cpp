@@ -8,6 +8,7 @@
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMouseEvent>
@@ -27,12 +28,14 @@
 #include "annotation/Annotation.h"
 #include "app/LibraryView.h"
 #include "app/MainWindow.h"
+#include "app/PdfSearchController.h"
 #include "app/ReaderWorkspace.h"
 #include "common/JsonUtils.h"
 #include "common/PerformanceTrace.h"
 #include "document/DocumentSession.h"
 #include "exchange/DataExchange.h"
 #include "library/LibraryManager.h"
+#include "settings/SettingsManager.h"
 #include "note/MarkdownPreview.h"
 #include "note/NoteTree.h"
 #include "reader/PdfView.h"
@@ -56,6 +59,7 @@ struct Options {
     int target = 0;
     bool dense = false;
     bool keep = false;
+    bool compareNativeSearch = false;
 };
 
 QJsonObject memory()
@@ -210,6 +214,44 @@ void waitMs(int milliseconds)
     loop.exec();
 }
 
+bool awaitCondition(const std::function<bool()> &condition, int timeoutMs)
+{
+    if (condition())
+        return true;
+    QEventLoop loop;
+    QTimer check;
+    QObject::connect(&check, &QTimer::timeout, &loop, [&] {
+        if (condition())
+            loop.quit();
+    });
+    QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
+    check.start(2);
+    loop.exec();
+    return condition();
+}
+
+bool sameSearchResults(QPdfDocument *document, const QString &query,
+                       const PdfSearchController &search, int timeoutMs)
+{
+    QPdfSearchModel native(nullptr);
+    native.setDocument(document);
+    native.setSearchString(query);
+    if (!awaitCondition([&] { return native.status() == QPdfSearchModel::Status::Finished; }, timeoutMs)
+        || native.count() != search.matchCount())
+        return false;
+    int row = 0;
+    for (const auto &page : search.matches()) {
+        for (const auto &hit : page) {
+            const auto reference = native.resultAtIndex(row++);
+            if (hit.page() != reference.page() || hit.location() != reference.location()
+                || hit.rectangles() != reference.rectangles() || hit.contextBefore() != reference.contextBefore()
+                || hit.contextAfter() != reference.contextAfter())
+                return false;
+        }
+    }
+    return row == native.count();
+}
+
 bool awaitTarget(PdfView *view, const QElapsedTimer &origin, int timeoutMs,
                  QJsonObject *result, QString *error)
 {
@@ -281,28 +323,56 @@ bool exerciseReader(DocumentSession *session, const Options &options, QString *e
     if (!options.search.isEmpty()) {
         auto *workspace = session->workspace();
         auto *field = workspace->findChild<QLineEdit *>(QStringLiteral("readerSearchEdit"));
-        auto *model = workspace->findChild<QPdfSearchModel *>();
-        if (!field || !model)
+        auto *searchModel = workspace->findChild<PdfSearchController *>();
+        auto *results = workspace->findChild<QListWidget *>(QStringLiteral("readerSearchResults"));
+        if (!field || !searchModel || !results)
             return false;
-        QEventLoop loop;
-        QTimer deadline;
-        deadline.setSingleShot(true);
-        const auto complete = [&](QPdfSearchModel::Status status) {
-            if (status == QPdfSearchModel::Status::Finished && model->searchString() == options.search)
-                loop.quit();
-        };
-        QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
-        QObject::connect(model, &QPdfSearchModel::statusChanged, &loop, complete);
+        QElapsedTimer started;
+        QElapsedTimer interval;
+        QTimer sampler;
+        sampler.setTimerType(Qt::PreciseTimer);
+        QObject::connect(&sampler, &QTimer::timeout, [&] {
+            PerformanceTrace::observe("pdf_search_event_interval_ms", interval.restart());
+        });
+        qint64 searchBegan = -1;
+        qint64 firstHit = -1;
+        const auto hitConnection = QObject::connect(searchModel, &PdfSearchController::updated, results,
+            [&] {
+                if (searchBegan < 0 && searchModel->state() == PdfSearchController::State::Searching)
+                    searchBegan = started.nsecsElapsed();
+                if (firstHit < 0 && results->count() > 0)
+                    firstHit = started.nsecsElapsed();
+            });
         PerformanceTimer search("pdf_search_to_results");
         workspace->openSearchPanel();
+        started.start();
+        interval.start();
+        sampler.start(16);
         field->setText(options.search);
-        deadline.start(options.timeoutMs);
-        loop.exec();
+        const bool complete = awaitCondition([&] {
+            return searchModel->state() == PdfSearchController::State::Complete
+                || searchModel->state() == PdfSearchController::State::Failed;
+        }, options.timeoutMs);
+        sampler.stop();
+        QObject::disconnect(hitConnection);
         search.finish();
-        PerformanceTrace::observe("pdf_search_matches", model->count());
-        if (model->status() != QPdfSearchModel::Status::Finished || model->searchString() != options.search) {
-            *error = QStringLiteral("PDF search exceeded deadline");
+        PerformanceTrace::observe("pdf_search_matches", searchModel->matchCount());
+        PerformanceTrace::observe("pdf_search_pages_processed", searchModel->processedPages());
+        if (firstHit >= 0)
+            PerformanceTrace::current()->duration("pdf_search_to_first_result", firstHit);
+        if (searchBegan >= 0 && firstHit >= searchBegan)
+            PerformanceTrace::current()->duration("pdf_search_active_to_first_result", firstHit - searchBegan);
+        if (!complete || searchModel->state() != PdfSearchController::State::Complete
+            || searchModel->processedPages() != view->pageCount()) {
+            *error = QStringLiteral("PDF search failed or exceeded deadline");
             return false;
+        }
+        if (options.compareNativeSearch) {
+            if (!sameSearchResults(view->document()->pdf(), options.search, *searchModel, options.timeoutMs)) {
+                *error = QStringLiteral("PDF search results differ from the native model");
+                return false;
+            }
+            PerformanceTrace::count("pdf_search_native_comparisons");
         }
         workspace->toggleSearchBar();
     }
@@ -411,15 +481,54 @@ bool reader(MainWindow &window, const QStringList &ids, const Options &options,
     for (const auto &id : ids) {
         QElapsedTimer origin;
         origin.start();
-        if (!window.openBook(id, error))
+        QElapsedTimer interval;
+        QTimer sampler;
+        sampler.setTimerType(Qt::PreciseTimer);
+        QObject::connect(&sampler, &QTimer::timeout, [&] {
+            PerformanceTrace::observe("book_open_event_interval_ms", interval.restart());
+        });
+        interval.start();
+        sampler.start(16);
+
+        QEventLoop loop;
+        QTimer deadline;
+        deadline.setSingleShot(true);
+        QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
+        std::optional<MainWindow::OpenOutcome> outcome;
+        const auto connection = QObject::connect(&window, &MainWindow::bookOpenFinished, &loop,
+            [&](const QString &completed, MainWindow::OpenOutcome status, const QString &message) {
+                if (completed == id) {
+                    outcome = status;
+                    *error = message;
+                    loop.quit();
+                }
+            });
+        qint64 feedback = -1;
+        if (!window.requestOpenBook(id))
             return false;
+        QTimer::singleShot(0, &loop, [&] {
+            if (tabs->currentWidget()->property("panoLoadingBookId").toString() == id)
+                feedback = origin.nsecsElapsed();
+        });
+        if (!outcome) {
+            deadline.start(options.timeoutMs);
+            loop.exec();
+        }
+        QObject::disconnect(connection);
+        if (outcome != MainWindow::OpenOutcome::Ready) {
+            if (error->isEmpty())
+                *error = QStringLiteral("asynchronous session open exceeded deadline");
+            return false;
+        }
         const double sessionMs = origin.nsecsElapsed() / 1e6;
         auto *view = tabs->currentWidget()->findChild<PdfView *>();
         if (!view || view->currentPage() != options.target)
             return false;
         QJsonObject opened;
         const bool ready = awaitTarget(view, origin, options.timeoutMs, &opened, error);
+        sampler.stop();
         opened.insert("session_open_ms", sessionMs);
+        opened.insert("loading_tab_event_ms", feedback < 0 ? QJsonValue() : QJsonValue(feedback / 1e6));
         opened.insert("viewport_width_px", view->viewport()->width());
         opened.insert("viewport_height_px", view->viewport()->height());
         opened.insert("dpr", view->devicePixelRatioF());
@@ -504,13 +613,42 @@ bool reader(MainWindow &window, const QStringList &ids, const Options &options,
     return true;
 }
 
-bool library(MainWindow &window, const QString &pdf, QString *error)
+bool library(MainWindow &window, const Options &options, QJsonObject *result, QString *error)
 {
     auto *view = window.findChild<LibraryView *>();
     auto *manager = window.findChild<LibraryManager *>();
     auto *search = window.findChild<QLineEdit *>(QStringLiteral("librarySearch"));
     auto *navigation = window.findChild<QTreeWidget *>(QStringLiteral("libraryNavigation"));
-    if (!view || !manager || !search || !navigation)
+    auto *list = window.findChild<QListWidget *>(QStringLiteral("libraryBooks"));
+    if (!view || !manager || !search || !navigation || !list)
+        return false;
+    QElapsedTimer eventInterval;
+    QTimer eventSampler;
+    eventSampler.setTimerType(Qt::PreciseTimer);
+    eventSampler.start(16);
+    eventInterval.start();
+    QObject::connect(&eventSampler, &QTimer::timeout, [&] {
+        PerformanceTrace::observe("library_main_event_interval_ms", eventInterval.restart());
+    });
+    const auto waitForCovers = [&] {
+        if (awaitCondition([&] { return view->visibleCoversReady(); }, options.timeoutMs))
+            return true;
+        *error = QStringLiteral("visible covers exceeded deadline");
+        return false;
+    };
+    {
+        PerformanceTimer timer("library_initial_visible_cover_wait");
+        if (!waitForCovers())
+            return false;
+    }
+    result->insert("library_visible_covers_ready_memory", memory());
+    const QString query = QStringLiteral("Book 0002");
+    int matches = 0;
+    for (int row = 0; row < list->count(); ++row) {
+        if (list->item(row)->text().startsWith(query))
+            ++matches;
+    }
+    if (matches == 0)
         return false;
     for (int i = 0; i < 4; ++i) {
         {
@@ -519,7 +657,22 @@ bool library(MainWindow &window, const QString &pdf, QString *error)
         }
         {
             PerformanceTimer find("library_search_command");
-            search->setText(QStringLiteral("Book 0002"));
+            search->setText(query);
+        }
+        {
+            PerformanceTimer available("library_search_available");
+            if (!awaitCondition([&] {
+                    if (list->count() != matches)
+                        return false;
+                    for (int row = 0; row < matches; ++row) {
+                        if (!list->item(row)->text().startsWith(query))
+                            return false;
+                    }
+                    return true;
+                }, options.timeoutMs)) {
+                *error = QStringLiteral("title search results exceeded deadline");
+                return false;
+            }
         }
         search->clear();
     }
@@ -533,24 +686,123 @@ bool library(MainWindow &window, const QString &pdf, QString *error)
     }
     if (previous)
         navigation->setCurrentItem(previous);
+    QJsonObject operations;
     {
+        PerformanceTimer full("library_view_switch_to_covers");
         PerformanceTimer layout("library_view_switch");
+        PerformanceTrace operation;
         view->runCommand(view->coverView() ? LibraryView::Command::List : LibraryView::Command::Covers);
+        layout.finish();
+        if (!waitForCovers())
+            return false;
+        operations.insert(QStringLiteral("view_switch"), operation.result());
     }
     const auto item = manager->books(false, false).first();
     BookMetadata metadata = item;
     metadata.remark = QStringLiteral("One edited book");
     {
         PerformanceTimer edit("library_metadata_change");
+        PerformanceTrace operation;
         if (!manager->updateMetadata(item.id, metadata, item.fingerprint, false, error))
             return false;
+        operations.insert(QStringLiteral("metadata_change"), operation.result());
     }
     {
         PerformanceTimer imported("library_batch_import_with_refresh");
         QStringList ids;
-        if (!manager->importBooks({pdf, pdf}, ImportMode::Reference, true, &ids, nullptr, error) || ids.size() != 2)
+        if (!manager->importBooks({options.pdf, options.pdf}, ImportMode::Reference, true, &ids, nullptr, error) || ids.size() != 2)
             return false;
     }
+    {
+        PerformanceTimer timer("library_scroll_to_covers");
+        list->verticalScrollBar()->setValue(list->verticalScrollBar()->maximum());
+        list->verticalScrollBar()->setValue(0);
+        list->verticalScrollBar()->setValue(list->verticalScrollBar()->maximum());
+        if (!waitForCovers())
+            return false;
+    }
+    auto *settings = window.findChild<SettingsManager *>();
+    if (settings) {
+        const QString theme = settings->settings().themeKey;
+        {
+            PerformanceTrace operation;
+            settings->setThemeKey(theme == QStringLiteral("warm")
+                ? QStringLiteral("modern-light") : QStringLiteral("warm"));
+            QCoreApplication::processEvents();
+            operations.insert(QStringLiteral("theme_change"), operation.result());
+        }
+        settings->setThemeKey(theme);
+    }
+    {
+        PerformanceTrace operation;
+        view->selectBook(item.id);
+        auto *detail = view->findChild<QLabel *>(QStringLiteral("libraryDetailCover"));
+        QTemporaryDir replacement;
+        const QString path = replacement.filePath(QStringLiteral("replacement.png"));
+        QImage image(40, 50, QImage::Format_RGB32);
+        const QColor color(QStringLiteral("#174fa3"));
+        image.fill(color);
+        if (!detail || !replacement.isValid() || !image.save(path)
+            || !manager->changeCover(item.id, path, error))
+            return false;
+        if (!awaitCondition([&] {
+                const auto loaded = detail->pixmap().toImage();
+                return !loaded.isNull() && loaded.pixelColor(loaded.rect().center()) == color;
+            }, options.timeoutMs)) {
+            *error = QStringLiteral("replacement detail cover exceeded deadline");
+            return false;
+        }
+        const QString selected = list->currentItem()
+            ? list->currentItem()->data(Qt::UserRole + 1).toString() : QString();
+        view->runCommand(view->coverView() ? LibraryView::Command::List : LibraryView::Command::Covers);
+        if (!list->currentItem() || selected != item.id
+            || list->currentItem()->data(Qt::UserRole + 1).toString() != selected) {
+            *error = QStringLiteral("view switch did not retain the selected book");
+            return false;
+        }
+        operations.insert(QStringLiteral("cover_replace_and_selection"), operation.result());
+    }
+    {
+        PerformanceTrace operation;
+        QTemporaryDir alternate;
+        LibraryStore alternateStore;
+        LibraryData sameIdentity;
+        const auto *record = manager->data().book(item.id);
+        BookDocument document;
+        if (!alternate.isValid() || !record
+            || !manager->store()->readDocument(record->directory, &document, error)
+            || !alternateStore.create(alternate.path(), &sameIdentity, error))
+            return false;
+        const QString directory = record->directory;
+        document.fingerprint.clear();
+        sameIdentity.id = manager->libraryId();
+        sameIdentity.books.append(*record);
+        const QDir root(alternate.path());
+        QImage image(40, 50, QImage::Format_RGB32);
+        const QColor color(QStringLiteral("#cd4418"));
+        image.fill(color);
+        if (!root.mkpath(directory)
+            || !alternateStore.writeDocument(directory, document, error)
+            || !image.save(root.filePath(directory + QStringLiteral("/cover.png")))
+            || !alternateStore.saveLibrary(sameIdentity, error))
+            return false;
+        alternateStore.close();
+        if (!window.openLibraryPath(alternate.path(), false) || manager->libraryId() != sameIdentity.id)
+            return false;
+        view->selectBook(item.id);
+        auto *detail = view->findChild<QLabel *>(QStringLiteral("libraryDetailCover"));
+        if (!detail || !awaitCondition([&] {
+                const auto displayed = detail->pixmap().toImage();
+                return !displayed.isNull() && displayed.pixelColor(displayed.rect().center()) == color;
+            }, options.timeoutMs)) {
+            *error = QStringLiteral("same-ID library cover exceeded deadline");
+            return false;
+        }
+        operations.insert(QStringLiteral("same_id_library_switch"), operation.result());
+        manager->closeLibrary();
+    }
+    result->insert(QStringLiteral("library_operations"), operations);
+    result->insert("library_after_operations_memory", memory());
     return true;
 }
 
@@ -708,7 +960,7 @@ QJsonObject run(const Options &options, const QDir &directory, int pages, const 
     result.insert("library_open_ms", libraryTimer.nsecsElapsed() / 1e6);
     const bool success = options.scenario == QLatin1String("reader")
         ? reader(window, ids, options, &result, &error)
-        : library(window, options.pdf, &error);
+        : library(window, options, &result, &error);
     window.close();
     result.insert("status", success ? "ok" : error.contains(QStringLiteral("exceeded deadline")) ? "timeout" : "failed");
     result.insert("metrics", trace.result());
@@ -737,6 +989,7 @@ int main(int argc, char **argv)
         {"notes", "Synthetic notes, including one rich note and a PNG.", "n", "0"},
         {"steps", "Interaction commands at 12 ms intervals. 0 skips interaction.", "n", "40"},
         {"search", "Optional reader search query after navigation.", "text"},
+        {"compare-native-search", "Compare completed search geometry and context to Qt's default schedule."},
         {"target", "Restored target page, zero-based.", "n", "0"},
         {"runs", "Independent temporary library repetitions.", "n", "3"},
         {"timeout-ms", "Target page deadline and cooperative exchange deadline.", "ms", "10000"},
@@ -754,6 +1007,7 @@ int main(int argc, char **argv)
     };
     options.scenario = parser.value("scenario");
     options.search = parser.value("search").trimmed();
+    options.compareNativeSearch = parser.isSet("compare-native-search");
     options.books = number("books", 1, options.scenario == QLatin1String("reader") ? 20 : 5000);
     options.annotations = number("annotations", 0, 10000);
     options.notes = number("notes", 0, 300);

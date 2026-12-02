@@ -84,6 +84,18 @@ void LibraryView::showDataCheck(bool selected, bool storageOnly)
                                          ArchiveControl{io.cancelled, io.progress, {}});
         });
     });
+    if (!storageOnly && !result.cancelled) {
+        for (const auto &checked : std::as_const(snapshot.books)) {
+            const auto index = m_bookIndexes.value(checked.id, -1);
+            if (index < 0)
+                continue;
+            const auto &cached = m_bookCache.at(index);
+            if (checked.fingerprint != cached.fingerprint || checked.coverPath != cached.coverPath
+                || checked.sourceStatus != cached.sourceStatus || checked.pdfPath != cached.pdfPath)
+                m_pendingBookChanges[checked.id].insert(BookChange::Source);
+        }
+        applyPendingChanges();
+    }
     for (const DataIssue &issue : m_manager->store()->issues()) {
         if (std::none_of(result.issues.cbegin(), result.issues.cend(),
                          [&](const DataIssue &listed) { return listed.path == issue.path; }))

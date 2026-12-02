@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QCheckBox>
+#include <QDateTime>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QRegularExpressionValidator>
@@ -22,8 +23,6 @@
 #include <QSettings>
 #include <QTreeWidgetItemIterator>
 #include <QLocale>
-#include <QPixmapCache>
-#include <QImage>
 #include <QDir>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -33,9 +32,11 @@
 #include <QItemSelectionModel>
 #include <QMenu>
 #include <QMessageBox>
-#include <QPainter>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSplitter>
+#include <QStyledItemDelegate>
+#include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -59,41 +60,27 @@ QString humanSize(qint64 bytes)
     return QStringLiteral("%1 MiB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 1);
 }
 
-QIcon coverIcon(const BookInfo &book, const QSize &target, const QPalette &palette, quint64 revision)
+class BookCoverDelegate : public QStyledItemDelegate
 {
-    PerformanceTimer icon("library_cover_icon");
-    const QFileInfo cover(book.coverPath);
-    const QString key = QStringLiteral("pano:cover:%1:%2:%3:%4:%5:%6")
-        .arg(book.coverPath.isEmpty() ? book.id + book.title : book.coverPath)
-        .arg(cover.lastModified().toMSecsSinceEpoch()).arg(cover.size())
-        .arg(target.width()).arg(palette.cacheKey()).arg(revision);
-    QPixmap canvas;
-    if (QPixmapCache::find(key, &canvas))
-        return QIcon(canvas);
-    const QPixmap source = cover.isFile() ? QPixmap::fromImage(QImage(book.coverPath)) : QPixmap();
-    canvas = QPixmap(target);
-    canvas.fill(Qt::transparent);
-    QPainter painter(&canvas);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    if (!source.isNull()) {
-        const QPixmap scaled = source.scaled(target, Qt::KeepAspectRatio,
-                                             Qt::SmoothTransformation);
-        const QPoint offset((target.width() - scaled.width()) / 2,
-                            (target.height() - scaled.height()) / 2);
-        painter.drawPixmap(offset, scaled);
-    } else {
-        painter.fillRect(canvas.rect(), palette.alternateBase());
-        painter.setPen(palette.text().color());
-        QFont font = painter.font();
-        font.setBold(true);
-        painter.setFont(font);
-        painter.drawText(canvas.rect().adjusted(4, 4, -4, -4),
-                         Qt::AlignCenter | Qt::TextWordWrap, book.title.left(12));
+public:
+    using Cover = std::function<QIcon(const QModelIndex &)>;
+    BookCoverDelegate(Cover cover, QObject *parent)
+        : QStyledItemDelegate(parent), m_cover(std::move(cover))
+    {
     }
-    painter.end();
-    QPixmapCache::insert(key, canvas);
-    return QIcon(canvas);
-}
+
+protected:
+    void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
+    {
+        QStyledItemDelegate::initStyleOption(option, index);
+        const QIcon icon = m_cover(index);
+        if (!icon.isNull())
+            option->icon = icon;
+    }
+
+private:
+    Cover m_cover;
+};
 
 class BookListWidget : public QListWidget
 {
@@ -130,22 +117,33 @@ LibraryView::LibraryView(LibraryManager *manager, SettingsManager *settings, QWi
     setAcceptDrops(true);
     if (m_settings)
         m_coverMode = m_settings->settings().libraryCoverView;
+    m_coverCache = std::make_unique<LibraryCoverCache>(
+        [this](const LibraryCoverCache::Key &key) { coverReady(key); });
     buildUi();
+    if (m_settings) {
+        connect(m_settings, &SettingsManager::settingsChanged, this, [this](SettingsManager::Changes changes) {
+            if (changes.testFlag(SettingsManager::LibraryViewMode))
+                applyViewMode(m_settings->settings().libraryCoverView);
+        });
+    }
     if (m_manager) {
-        connect(m_manager, &LibraryManager::libraryChanged, this, &LibraryView::refresh);
-        connect(m_manager, &LibraryManager::bookChanged, this, [this](const QString &id) {
-            ++m_coverRevisions[id];
-            if (m_busy)
-                return;
-            const auto entry = std::find_if(m_bookCache.begin(), m_bookCache.end(),
-                [&](const BookInfo &book) { return book.id == id; });
-            if (entry != m_bookCache.end())
-                *entry = m_manager->bookInfo(id, false);
-            refreshBooks();
+        connect(m_manager, &LibraryManager::libraryChanged, this, [this] {
+            m_reloadPending = true;
+            applyPendingChanges();
+        });
+        connect(m_manager, &LibraryManager::shelvesChanged, this, [this] {
+            m_shelvesPending = true;
+            applyPendingChanges();
+        });
+        connect(m_manager, &LibraryManager::bookChanged, this, [this](const QString &id, BookChange change) {
+            m_pendingBookChanges[id].insert(change);
+            applyPendingChanges();
         });
     }
     refresh();
 }
+
+LibraryView::~LibraryView() = default;
 
 void LibraryView::buildUi()
 {
@@ -184,7 +182,20 @@ void LibraryView::buildUi()
     m_search->setPlaceholderText(tr("搜索书名、作者、标签或备注…"));
     m_search->setClearButtonEnabled(true);
     m_search->setMinimumWidth(110);
-    connect(m_search, &QLineEdit::textChanged, this, &LibraryView::refreshBooks);
+    m_searchTimer = new QTimer(this);
+    m_searchTimer->setInterval(150);
+    m_searchTimer->setSingleShot(true);
+    connect(m_searchTimer, &QTimer::timeout, this, &LibraryView::refreshBooks);
+    connect(m_search, &QLineEdit::textChanged, this, [this](const QString &query) {
+        if (query.trimmed().isEmpty())
+            refreshBooks();
+        else
+            m_searchTimer->start();
+    });
+    connect(m_search, &QLineEdit::returnPressed, this, [this] {
+        if (m_searchTimer->isActive())
+            refreshBooks();
+    });
     top->addWidget(m_search, 1);
 
     m_sort = new QComboBox(center);
@@ -243,11 +254,26 @@ void LibraryView::buildUi()
 
     m_books = new BookListWidget(center);
     m_books->setObjectName(QStringLiteral("libraryBooks"));
+    m_books->setItemDelegate(new BookCoverDelegate([this](const QModelIndex &index) -> QIcon {
+        const auto key = m_coverKeys.constFind(index.data(Qt::UserRole + 1).toString());
+        if (key != m_coverKeys.cend()) {
+            if (const QPixmap *pixmap = m_coverCache->pixmap(key.value()); pixmap && !pixmap->isNull())
+                return QIcon(*pixmap);
+        }
+        return {};
+    }, m_books));
+    m_coverTimer = new QTimer(this);
+    m_coverTimer->setSingleShot(true);
+    connect(m_coverTimer, &QTimer::timeout, this, &LibraryView::requestCovers);
+    connect(m_books->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { scheduleCovers(50); });
+    connect(m_books->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this] { scheduleCovers(50); });
+    m_books->viewport()->installEventFilter(this);
     m_books->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_books->setDragEnabled(true);
     m_books->setDragDropMode(QAbstractItemView::DragOnly);
     m_books->setDefaultDropAction(Qt::MoveAction);
     m_books->setSpacing(4);
+    m_books->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_books->setAlternatingRowColors(true);
     m_books->setUniformItemSizes(false);
     connect(m_books, &QListWidget::itemSelectionChanged, this, &LibraryView::onBookSelectionChanged);
@@ -287,6 +313,7 @@ QWidget *LibraryView::buildInfoPane()
     layout->setContentsMargins(16, 4, 16, 4);
 
     m_cover = new QLabel(pane);
+    m_cover->setObjectName(QStringLiteral("libraryDetailCover"));
     m_cover->setAlignment(Qt::AlignCenter);
     m_cover->hide();
     layout->addWidget(m_cover);
@@ -365,39 +392,180 @@ void LibraryView::clearFilters()
 void LibraryView::changeEvent(QEvent *event)
 {
     QWidget::changeEvent(event);
-    if ((event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) && m_books)
-        refresh();
+    if (event->type() != QEvent::PaletteChange && event->type() != QEvent::StyleChange
+        && event->type() != QEvent::FontChange)
+        return;
+    PerformanceTrace::count("library_appearance_events");
+    if (m_books && !m_appearanceUpdatePending) {
+        m_appearanceUpdatePending = true;
+        QTimer::singleShot(0, this, [this] {
+            m_appearanceUpdatePending = false;
+            updatePresentation(false);
+        });
+    }
 }
 
 void LibraryView::refresh()
 {
-    if (m_busy)
-        return;
+    if (!m_busy)
+        reloadBookCache(true);
+}
+
+void LibraryView::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    applyPendingChanges();
+    scheduleCovers();
+}
+
+void LibraryView::hideEvent(QHideEvent *event)
+{
+    QWidget::hideEvent(event);
+    m_coverTimer->stop();
+    m_coverCache->setRequests({});
+}
+
+bool LibraryView::eventFilter(QObject *object, QEvent *event)
+{
+    if (m_books && object == m_books->viewport()
+        && (event->type() == QEvent::Resize || event->type() == QEvent::DevicePixelRatioChange))
+        scheduleCovers(50);
+    return QWidget::eventFilter(object, event);
+}
+
+void LibraryView::reloadBookCache(bool retryCovers)
+{
+    PerformanceTrace::count("library_data_refreshes");
+    m_reloadPending = false;
+    m_shelvesPending = false;
+    const auto pending = std::exchange(m_pendingBookChanges, {});
+    for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
+        if (it.value().contains(BookChange::Cover)) {
+            ++m_coverRevisions[it.key()];
+            m_coverCache->invalidate(it.key());
+        }
+    }
     m_bookCache.clear();
-    const QString library = m_manager ? m_manager->libraryId() : QString();
-    if (library != m_displayedLibrary) {
-        m_displayedLibrary = library;
+    m_bookIndexes.clear();
+    const quint64 generation = m_manager ? m_manager->generation() : 0;
+    if (generation != m_displayedGeneration) {
+        m_displayedGeneration = generation;
+        m_displayedLibrary = m_manager->libraryId();
         m_coverRevisions.clear();
+        m_coverCache->clear();
+        m_coverKeys.clear();
+        m_visibleCovers.clear();
         const QSignalBlocker books(m_books), navigation(m_navigation);
+        m_bookItems.clear();
         m_books->clear();
         m_navigation->setCurrentItem(nullptr);
-        clearFilters();
+        const QSignalBlocker search(m_search), tag(m_tagFilter), status(m_statusFilter),
+            mode(m_modeFilter), source(m_sourceFilter);
+        m_search->clear();
+        for (QComboBox *filter : {m_tagFilter, m_statusFilter, m_modeFilter, m_sourceFilter})
+            filter->setCurrentIndex(0);
     }
     if (!m_manager || !m_manager->isOpen()) {
+        m_bookItems.clear();
         m_books->clear();
         m_navigation->clear();
+        m_matchingBooks = 0;
+        refreshTagFilter();
         refreshInfo();
         return;
     }
     PerformanceTimer cache("library_collect_book_info");
     m_bookCache = m_manager->books(true, false);
+    if (retryCovers) {
+        m_coverCache->clear();
+        m_coverKeys.clear();
+    }
+    m_bookIndexes.reserve(m_bookCache.size());
+    for (qsizetype row = 0; row < m_bookCache.size(); ++row) {
+        const QString &id = m_bookCache.at(row).id;
+        m_bookIndexes.insert(id, row);
+        if (retryCovers)
+            ++m_coverRevisions[id];
+    }
+    m_coverRevisions.removeIf([this](auto it) { return !m_bookIndexes.contains(it.key()); });
     cache.finish();
     rebuildNavigation();
+    refreshTagFilter();
     refreshBooks();
+}
+
+void LibraryView::applyPendingChanges()
+{
+    if (m_busy || !isVisible())
+        return;
+    if (m_reloadPending) {
+        reloadBookCache(false);
+        return;
+    }
+    const bool shelvesChanged = std::exchange(m_shelvesPending, false);
+    const auto pending = std::exchange(m_pendingBookChanges, {});
+    if (pending.isEmpty() && !shelvesChanged)
+        return;
+
+    const auto navigation = currentNavigation().kind;
+    const QString sort = m_sort->currentData().toString();
+    const bool queried = !m_search->text().trimmed().isEmpty();
+    const QStringList selected = selectedBookIds();
+    bool updateDetails = false;
+    bool rebuild = shelvesChanged;
+    bool tagsChanged = false;
+    for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
+        const QString &id = it.key();
+        const auto &changes = it.value();
+        updateDetails |= selected.contains(id) || changes.contains(BookChange::Organization);
+        if (changes.contains(BookChange::History))
+            rebuild |= navigation == Navigation::Recent || sort == QStringLiteral("recent");
+        if (changes.size() == 1 && changes.contains(BookChange::History))
+            continue;
+        const qsizetype index = m_bookIndexes.value(id, -1);
+        if (index < 0) {
+            reloadBookCache(false);
+            return;
+        }
+        PerformanceTimer timer("library_collect_one_book");
+        const BookInfo before = m_bookCache.at(index);
+        auto &book = m_bookCache[index];
+        book = m_manager->bookInfo(id, false);
+        timer.finish();
+        if (changes.contains(BookChange::Cover) || before.coverPath != book.coverPath) {
+            ++m_coverRevisions[id];
+            m_coverCache->invalidate(id);
+            m_coverKeys.remove(id);
+            scheduleCovers();
+        }
+        tagsChanged |= before.deleted != book.deleted || before.tags != book.tags;
+        rebuild |= before.title != book.title || before.deleted != book.deleted
+            || ((navigation == Navigation::Favorites || sort == QStringLiteral("favorite")) && before.favorite != book.favorite)
+            || (sort == QStringLiteral("author") && before.author != book.author)
+            || (sort == QStringLiteral("year") && before.publicationYear != book.publicationYear)
+            || (m_tagFilter->currentIndex() > 0 && before.tags != book.tags)
+            || (m_statusFilter->currentIndex() > 0 && before.readingStatus != book.readingStatus)
+            || (m_modeFilter->currentIndex() > 0 && before.mode != book.mode)
+            || ((m_modeFilter->currentIndex() > 0 || m_statusFilter->currentIndex() > 0)
+                && before.schemaVersion != book.schemaVersion)
+            || (m_sourceFilter->currentIndex() > 0 && before.sourceStatus != book.sourceStatus)
+            || (queried && (before.author != book.author || before.tags != book.tags || before.remark != book.remark));
+        if (auto *item = m_bookItems.value(id))
+            updateBookItem(item, book);
+    }
+    if (shelvesChanged)
+        rebuildNavigation();
+    if (tagsChanged)
+        refreshTagFilter();
+    if (rebuild)
+        refreshBooks();
+    else if (updateDetails)
+        refreshInfo();
 }
 
 void LibraryView::rebuildNavigation()
 {
+    PerformanceTimer timer("library_navigation_update");
     const Navigation previous = currentNavigation();
 
     QSignalBlocker blocker(m_navigation);
@@ -614,10 +782,10 @@ void LibraryView::selectShelf(const QString &shelfId)
 
 void LibraryView::onViewModeToggled(bool cover)
 {
-    applyViewMode(cover);
     if (m_settings)
         m_settings->setLibraryCoverView(cover);
-    refreshBooks();
+    else
+        applyViewMode(cover);
 }
 
 void LibraryView::onSplitterMoved()
@@ -629,11 +797,134 @@ void LibraryView::onSplitterMoved()
         m_settings->setLibraryPanelState(true, true, sizes.at(0), sizes.at(2));
 }
 
+QStringList LibraryView::visibleRowKey(const QListWidgetItem *item) const
+{
+    if (!item || item->data(Qt::UserRole + 1).toString().isEmpty())
+        return {};
+    return {item->data(Qt::UserRole).toString(), item->data(Qt::UserRole + 1).toString()};
+}
+
+QListWidgetItem *LibraryView::topVisibleItem() const
+{
+    const QRect viewport = m_books->viewport()->rect();
+    for (int row = firstRowAtY(viewport.top()); row < m_books->count(); ++row) {
+        auto *item = m_books->item(row);
+        const QRect rect = m_books->visualItemRect(item);
+        if (rect.top() > viewport.bottom())
+            break;
+        if (rect.intersects(viewport))
+            return item;
+    }
+    return nullptr;
+}
+
+int LibraryView::firstRowAtY(int y) const
+{
+    int first = 0;
+    int pastLast = m_books->count();
+    while (first < pastLast) {
+        const int middle = first + (pastLast - first) / 2;
+        if (m_books->visualItemRect(m_books->item(middle)).bottom() < y)
+            first = middle + 1;
+        else
+            pastLast = middle;
+    }
+    return first;
+}
+
+void LibraryView::scheduleCovers(int delay)
+{
+    if (m_coverTimer && isVisible()
+        && (delay == 0 || !m_coverTimer->isActive() || m_coverTimer->remainingTime() > 0))
+        m_coverTimer->start(delay);
+}
+
+LibraryCoverCache::Key LibraryView::coverKey(const BookInfo &book, const QSize &size) const
+{
+    const qreal deviceRatio = m_books->devicePixelRatioF();
+    const QSize pixels = (size * deviceRatio).expandedTo(QSize(1, 1));
+    const QSize limit(1024, 1024);
+    const QFileInfo cover(book.coverPath);
+    return {book.id, book.coverPath, m_displayedGeneration, m_coverRevisions.value(book.id),
+        cover.size(), cover.lastModified().toMSecsSinceEpoch(),
+        pixels.boundedTo(limit), deviceRatio};
+}
+
+void LibraryView::requestCovers()
+{
+    if (!isVisible())
+        return;
+    PerformanceTimer timer("library_request_covers");
+    const QRect viewport = m_books->viewport()->rect();
+    const int start = firstRowAtY(viewport.top() - viewport.height());
+    const int endY = viewport.bottom() + viewport.height();
+    QList<LibraryCoverCache::Key> preload;
+    m_coverKeys.clear();
+    m_visibleCovers.clear();
+    for (int row = start; row < m_books->count(); ++row) {
+        const auto *item = m_books->item(row);
+        const QRect rect = m_books->visualItemRect(item);
+        if (rect.top() > endY)
+            break;
+        if (item->data(Qt::UserRole).toString() != QStringLiteral("book"))
+            continue;
+        const qsizetype index = m_bookIndexes.value(item->data(Qt::UserRole + 1).toString(), -1);
+        if (index < 0 || m_bookCache.at(index).coverPath.isEmpty())
+            continue;
+        auto key = coverKey(m_bookCache.at(index), m_books->iconSize());
+        m_coverKeys.insert(key.bookId, key);
+        if (rect.intersects(viewport))
+            m_visibleCovers.append(std::move(key));
+        else if (preload.size() < 128)
+            preload.append(std::move(key));
+    }
+    QList<LibraryCoverCache::Key> requests = m_visibleCovers;
+    if (!m_detailCover.path.isEmpty()) {
+        BookInfo detail;
+        detail.id = m_detailCover.bookId;
+        detail.coverPath = m_detailCover.path;
+        const auto key = coverKey(detail, QSize(184, 184));
+        if (m_detailCover != key) {
+            m_cover->clear();
+            m_cover->hide();
+            m_detailCover = key;
+            coverReady(key);
+        }
+        requests.append(m_detailCover);
+    }
+    requests.append(preload);
+    PerformanceTrace::observe("library_visible_cover_count", m_visibleCovers.size());
+    m_coverCache->setRequests(requests);
+    m_books->viewport()->update();
+}
+
+void LibraryView::coverReady(const LibraryCoverCache::Key &key)
+{
+    if (key == m_detailCover && !key.path.isEmpty()) {
+        if (const auto *pixmap = m_coverCache->pixmap(key); pixmap && !pixmap->isNull()) {
+            m_cover->setPixmap(*pixmap);
+            m_cover->show();
+        }
+    }
+    if (m_coverKeys.value(key.bookId) == key) {
+        if (auto *item = m_bookItems.value(key.bookId))
+            m_books->viewport()->update(m_books->visualItemRect(item));
+    }
+}
+
+bool LibraryView::visibleCoversReady() const
+{
+    return !m_coverTimer->isActive() && std::all_of(m_visibleCovers.cbegin(), m_visibleCovers.cend(),
+        [this](const LibraryCoverCache::Key &key) { return m_coverCache->contains(key); });
+}
+
 void LibraryView::applyViewMode(bool cover)
 {
+    const bool changed = m_coverMode != cover;
     m_coverMode = cover;
     if (!m_books)
         return;
+    QListWidgetItem *anchor = changed ? topVisibleItem() : nullptr;
     if (m_viewToggle) {
         QSignalBlocker blocker(m_viewToggle);
         m_viewToggle->setChecked(cover);
@@ -642,6 +933,8 @@ void LibraryView::applyViewMode(bool cover)
     }
     if (cover) {
         m_books->setViewMode(QListView::IconMode);
+        m_books->setFlow(QListView::LeftToRight);
+        m_books->setWrapping(true);
         m_books->setIconSize(QSize(126, 168));
         m_books->setGridSize(QSize(156, 212));
         m_books->setWordWrap(true);
@@ -649,12 +942,60 @@ void LibraryView::applyViewMode(bool cover)
         m_books->setMovement(QListView::Static);
     } else {
         m_books->setViewMode(QListView::ListMode);
+        m_books->setFlow(QListView::TopToBottom);
+        m_books->setWrapping(false);
         m_books->setIconSize(QSize(44, 58));
         m_books->setGridSize(QSize());
         m_books->setWordWrap(false);
         m_books->setResizeMode(QListView::Adjust);
         m_books->setMovement(QListView::Static);
     }
+    if (changed) {
+        updatePresentation(true);
+        if (anchor)
+            m_books->scrollToItem(anchor, QAbstractItemView::PositionAtTop);
+        emit commandStateChanged();
+    }
+}
+
+void LibraryView::updateBookItem(QListWidgetItem *item, const BookInfo &book)
+{
+    const QString author = book.author.isEmpty() ? tr("未知作者") : book.author;
+    QString text = (m_coverMode ? QStringLiteral("%1\n%2") : QStringLiteral("%1 — %2"))
+                       .arg(book.title, author);
+    if (book.deleted)
+        text += QStringLiteral("\n") + tr("（回收站）");
+    item->setText(text);
+    if (item->icon().isNull())
+        item->setIcon(IconManager::instance()->icon(QStringLiteral("book-open")));
+    item->setData(Qt::UserRole + 2, book.schemaVersion);
+    item->setData(Qt::UserRole + 3, int(book.sourceStatus));
+    item->setData(Qt::UserRole + 4, int(book.mode));
+    item->setData(Qt::UserRole + 5, book.favorite);
+    item->setSizeHint(m_coverMode ? QSize(156, 212) : QSize(0, 66));
+    item->setToolTip(QStringLiteral("%1\n%2\n%3").arg(book.title, book.author, book.pdfPath));
+}
+
+void LibraryView::updatePresentation(bool modeChanged)
+{
+    PerformanceTimer timer("library_presentation_update");
+    if (!modeChanged) {
+        m_books->viewport()->update();
+        return;
+    }
+    m_coverKeys.clear();
+    m_coverCache->setRequests({});
+    for (int row = 0; row < m_books->count(); ++row) {
+        auto *item = m_books->item(row);
+        if (item->data(Qt::UserRole).toString() == QStringLiteral("shelf")) {
+            item->setSizeHint(m_coverMode ? QSize(156, 212) : QSize(0, 52));
+        } else {
+            const auto index = m_bookIndexes.value(item->data(Qt::UserRole + 1).toString(), -1);
+            if (index >= 0)
+                updateBookItem(item, m_bookCache.at(index));
+        }
+    }
+    scheduleCovers();
 }
 
 void LibraryView::onNavigationChanged(QTreeWidgetItem *current, QTreeWidgetItem *previous)
@@ -676,25 +1017,12 @@ void LibraryView::onNavigationChanged(QTreeWidgetItem *current, QTreeWidgetItem 
     refreshBooks();
 }
 
-void LibraryView::refreshBooks()
+void LibraryView::refreshTagFilter()
 {
-    if (m_busy || !m_manager || !m_manager->isOpen())
-        return;
-    PerformanceTimer refresh("library_refresh_books");
-    PerformanceTimer filtering("library_filter_sort");
-    const QStringList keepIds = selectedBookIds();
-    const QSet<QString> kept(keepIds.begin(), keepIds.end());
-    const QListWidgetItem *current = m_books->currentItem();
-    const QString currentId = current ? current->data(Qt::UserRole + 1).toString() : QString();
-    const Navigation nav = currentNavigation();
-    const QString query = m_search ? m_search->text().trimmed() : QString();
-
-    QVector<ShelfRecord> folders;
-    const QVector<BookInfo> &books = m_bookCache;
     const QSignalBlocker tagSignals(m_tagFilter);
     const QString oldTag = m_tagFilter->currentData().toString();
     QStringList allTags;
-    for (const BookInfo &book : books) {
+    for (const BookInfo &book : std::as_const(m_bookCache)) {
         if (!book.deleted)
             allTags.append(book.tags);
     }
@@ -709,6 +1037,24 @@ void LibraryView::refreshBooks()
     if (!oldTag.isEmpty() && m_tagFilter->findData(oldTag) < 0)
         m_tagFilter->addItem(oldTag, oldTag);
     m_tagFilter->setCurrentIndex(qMax(0, m_tagFilter->findData(oldTag)));
+}
+
+void LibraryView::refreshBooks()
+{
+    if (m_busy || !m_manager || !m_manager->isOpen())
+        return;
+    m_searchTimer->stop();
+    PerformanceTimer refresh("library_refresh_books");
+    PerformanceTimer filtering("library_filter_sort");
+    const QStringList keepIds = selectedBookIds();
+    const QSet<QString> kept(keepIds.begin(), keepIds.end());
+    const QListWidgetItem *current = m_books->currentItem();
+    const QString currentId = current ? current->data(Qt::UserRole + 1).toString() : QString();
+    const Navigation nav = currentNavigation();
+    const QString query = m_search ? m_search->text().trimmed() : QString();
+
+    QVector<ShelfRecord> folders;
+    const QVector<BookInfo> &books = m_bookCache;
     const bool hasFilters = !query.isEmpty() || m_tagFilter->currentIndex() > 0
         || m_statusFilter->currentIndex() > 0 || m_modeFilter->currentIndex() > 0
         || m_sourceFilter->currentIndex() > 0;
@@ -721,7 +1067,7 @@ void LibraryView::refreshBooks()
     if (selectedShelf)
         directBookIds = QSet<QString>(selectedShelf->bookIds.begin(), selectedShelf->bookIds.end());
 
-    for (BookInfo book : books) {
+    for (const BookInfo &book : books) {
         if (nav.kind == Navigation::Trash) {
             if (!book.deleted)
                 continue;
@@ -752,9 +1098,8 @@ void LibraryView::refreshBooks()
                 return tag.contains(query, Qt::CaseInsensitive);
             }))
             continue;
-        m_manager->refreshSourceStatus(&book);
         if (m_sourceFilter->currentIndex() == 0 || m_sourceFilter->currentData().toInt() == int(book.sourceStatus))
-            filtered.append(std::move(book));
+            filtered.append(book);
     }
 
     if (nav.kind == Navigation::Shelf || nav.kind == Navigation::ShelfRoot) {
@@ -789,7 +1134,12 @@ void LibraryView::refreshBooks()
 
     filtering.finish();
     PerformanceTimer list("library_list_update");
+    PerformanceTrace::count("library_list_rebuilds");
+    const QStringList anchorKey = visibleRowKey(topVisibleItem());
     QSignalBlocker blocker(m_books);
+    m_bookItems.clear();
+    m_coverKeys.clear();
+    m_coverCache->setRequests({});
     m_books->clear();
     for (const ShelfRecord &shelf : folders) {
         auto *item = new QListWidgetItem(
@@ -801,29 +1151,20 @@ void LibraryView::refreshBooks()
         m_books->addItem(item);
     }
     for (const BookInfo &book : filtered) {
-        const QString text = m_coverMode
-            ? QStringLiteral("%1\n%2").arg(book.title,
-                                             book.author.isEmpty() ? tr("未知作者") : book.author)
-            : QStringLiteral("%1 — %2").arg(book.title,
-                                              book.author.isEmpty() ? tr("未知作者") : book.author);
-        auto *item = new QListWidgetItem(coverIcon(book, m_coverMode ? QSize(126, 168) : QSize(44, 58),
-                                                           palette(), m_coverRevisions.value(book.id)), text);
+        auto *item = new QListWidgetItem;
         item->setData(Qt::UserRole, QStringLiteral("book"));
         item->setData(Qt::UserRole + 1, book.id);
-        item->setData(Qt::UserRole + 2, book.schemaVersion);
-        item->setData(Qt::UserRole + 3, int(book.sourceStatus));
-        item->setData(Qt::UserRole + 4, int(book.mode));
-        item->setData(Qt::UserRole + 5, book.favorite);
-        item->setSizeHint(m_coverMode ? QSize(156, 212) : QSize(0, 66));
-        item->setToolTip(QStringLiteral("%1\n%2\n%3").arg(book.title, book.author, book.pdfPath));
-        if (book.deleted)
-            item->setText(text + QStringLiteral("\n") + tr("（回收站）"));
+        updateBookItem(item, book);
         m_books->addItem(item);
+        m_bookItems.insert(book.id, item);
     }
     QListWidgetItem *firstKept = nullptr;
     QListWidgetItem *active = nullptr;
+    QListWidgetItem *anchor = nullptr;
     for (int row = 0; row < m_books->count(); ++row) {
         QListWidgetItem *item = m_books->item(row);
+        if (!anchorKey.isEmpty() && visibleRowKey(item) == anchorKey)
+            anchor = item;
         const QString id = item->data(Qt::UserRole + 1).toString();
         if (item->data(Qt::UserRole).toString() != QStringLiteral("book") || !kept.contains(id))
             continue;
@@ -835,6 +1176,8 @@ void LibraryView::refreshBooks()
     }
     if (active || firstKept)
         m_books->setCurrentItem(active ? active : firstKept, QItemSelectionModel::NoUpdate);
+    if (anchor)
+        m_books->scrollToItem(anchor, QAbstractItemView::PositionAtTop);
     if (m_books->count() == 0) {
         auto *empty = new QListWidgetItem(
             hasFilters ? tr("没有匹配的书籍。")
@@ -1024,7 +1367,15 @@ QString LibraryView::libraryOverview() const
 
 void LibraryView::refreshInfo()
 {
+    PerformanceTimer timer("library_details_update");
     const QStringList ids = selectedBookIds();
+    const BookInfo book = ids.size() == 1 && m_manager && m_manager->isOpen()
+        ? m_manager->bookInfo(ids.constFirst(), false) : BookInfo();
+    if (auto *item = m_bookItems.value(book.id)) {
+        item->setData(Qt::UserRole + 2, book.schemaVersion);
+        item->setData(Qt::UserRole + 3, int(book.sourceStatus));
+        item->setData(Qt::UserRole + 4, int(book.mode));
+    }
     m_matchCount->setText(tr("%1 本书籍 · 已选 %2").arg(m_matchingBooks).arg(ids.size()));
     for (auto it = m_detailActions.cbegin(); it != m_detailActions.cend(); ++it)
         it.value()->setVisible(canRunCommand(it.key()));
@@ -1032,6 +1383,8 @@ void LibraryView::refreshInfo()
 
     m_cover->clear();
     m_cover->hide();
+    m_detailCover = {};
+    scheduleCovers();
     m_author->clear();
     m_meta->clear();
     m_source->clear();
@@ -1091,12 +1444,8 @@ void LibraryView::refreshInfo()
         return;
     }
 
-    const BookInfo book = selectedBook();
-    const QPixmap cover = QPixmap::fromImage(QImage(book.coverPath));
-    if (!cover.isNull()) {
-        m_cover->setPixmap(cover.scaled(184, 184, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        m_cover->show();
-    }
+    m_detailCover = coverKey(book, QSize(184, 184));
+    coverReady(m_detailCover);
     m_title->setText(book.title);
     if (!book.schemaVersion) {
         m_source->setText(book.sourceError);

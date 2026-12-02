@@ -45,6 +45,19 @@ class SettingsManager : public QObject
     Q_OBJECT
 
 public:
+    enum Change {
+        Appearance = 0x01,
+        NoteFonts = 0x02,
+        ReadingDefaults = 0x04,
+        ReadingInteraction = 0x08,
+        Autosave = 0x10,
+        Behavior = 0x20,
+        LibraryViewMode = 0x40,
+        ToolSettings = 0x80
+    };
+    Q_DECLARE_FLAGS(Changes, Change)
+    Q_FLAG(Changes)
+
     explicit SettingsManager(QObject *parent = nullptr);
 
     const AppSettings &settings() const { return m_settings; }
@@ -57,6 +70,7 @@ public:
     static bool previewPreferences(const QString &path, QJsonObject *bundle, QStringList *categories, QString *error);
     bool importPreferences(const QJsonObject &bundle, const QStringList &categories, QString *error);
     bool save(QString *errorMessage = nullptr);
+    bool saveToolPresets(const ToolPresets &presets, QString *error);
 
     void setThemeKey(const QString &key);
     void setUiFontSize(int points);
@@ -83,11 +97,15 @@ public:
     const ToolPresets *toolPresets() const { return &m_toolPresets; }
 
 signals:
-    void settingsChanged();
+    void settingsChanged(Changes changes);
 
 private:
+    static Changes changesBetween(const AppSettings &before, const AppSettings &after);
+    void notifyChanges(Changes changes);
     AppSettings m_settings;
     ToolPresets m_toolPresets;
 };
+
+Q_DECLARE_OPERATORS_FOR_FLAGS(SettingsManager::Changes)
 
 } // namespace pano

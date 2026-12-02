@@ -50,7 +50,7 @@ private:
     QWidget *buildNoteTab();
     QWidget *buildShortcutsTab();
     void loadValues();
-    void applyFont();
+    void syncPreviewAppearance();
     void loadPresetEditor(const QString &toolId);
     void storePresetEditor();
     bool flushPresetEdits();
