@@ -50,7 +50,6 @@ signals:
 
 private:
     void setDirty(bool dirty);
-    QString fingerprint() const;
 
     QVector<Bookmark> m_bookmarks;
     QString m_bookDirectory;

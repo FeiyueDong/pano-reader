@@ -61,7 +61,7 @@ bool inRange(const QJsonObject &object, const QString &key, int low, int high)
 bool applyAppearance(const QJsonObject &values, AppSettings *app)
 {
     if (values.keys() != appearance(*app).keys()
-        || !inRange(values, QStringLiteral("ui_font_size"), 8, 24)
+        || !inRange(values, QStringLiteral("ui_font_size"), ThemeManager::MinUiFontSize, ThemeManager::MaxUiFontSize)
         || !inRange(values, QStringLiteral("editor_font_size"), 8, 24)
         || !inRange(values, QStringLiteral("read_font_size"), 8, 28)
         || !inRange(values, QStringLiteral("icon_size"), 14, 32))

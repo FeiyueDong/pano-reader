@@ -91,6 +91,7 @@ DocumentSession::DocumentSession(LibraryManager *manager, const BookInfo &book,
     m_readingTimer->setSingleShot(true);
     m_readingTimer->setInterval(1200);
     connect(m_readingTimer, &QTimer::timeout, this, &DocumentSession::saveReadingState);
+    connect(&m_bookmarkStore, &BookmarkStore::dirtyChanged, this, [this] { emit dirtyChanged(isDirty()); });
 
     m_workspace = new ReaderWorkspace(this);
     view()->setAnnotationImageHandlers(
@@ -201,6 +202,8 @@ bool DocumentSession::loadImpl(VerifiedPdfSource source, QString *errorMessage)
     if (timing)
         timer.start();
     PdfView::InitialViewState initial;
+    if (m_settings)
+        initial.gap = m_settings->settings().pageGap;
     const ReadingState state = m_manager->readingState(m_book.id);
     if (state.valid) {
         pageLayoutModeFromString(state.layoutMode, &initial.layout);
@@ -214,9 +217,7 @@ bool DocumentSession::loadImpl(VerifiedPdfSource source, QString *errorMessage)
         const auto &settings = m_settings->settings();
         pageLayoutModeFromString(settings.defaultLayoutMode, &initial.layout);
         initial.firstPageAlone = settings.firstPageAlone;
-        initial.gap = settings.pageGap;
-        initial.zoomMode = settings.defaultZoomMode == ZoomMode::FitWidth
-            ? ZoomMode::FitWidth : ZoomMode::FitPage;
+        initial.zoomMode = settings.defaultZoomMode;
     }
     m_loading = true;
     if (source.device && (source.device->fileName() != m_book.pdfPath
@@ -244,9 +245,8 @@ bool DocumentSession::loadImpl(VerifiedPdfSource source, QString *errorMessage)
         m_readingProtection.clear();
     view()->setAnnotationsReadOnly(!canEditReadingData());
 
-    QString bookmarkError;
-    if (!m_bookmarkStore.load(bookDirectory(), m_book.id, &bookmarkError))
-        emit statusMessage(bookmarkError);
+    m_bookmarkError.clear();
+    m_bookmarkStore.load(bookDirectory(), m_book.id, &m_bookmarkError);
 
     reading.finish();
     if (m_settings)
@@ -561,9 +561,15 @@ void DocumentSession::scheduleReadingSave()
 
 bool DocumentSession::saveBookmarks(QString *errorMessage)
 {
+    QString error;
     if (m_manager && m_manager->store()->snapshotReadOnly())
-        return false;
-    return m_bookmarkStore.save(errorMessage);
+        error = tr("数据快照期间暂停保存书签。");
+    else if (m_bookmarkStore.save(&error))
+        return true;
+    if (errorMessage)
+        *errorMessage = error;
+    emit saveFailed(error);
+    return false;
 }
 
 ReadingState DocumentSession::readingState() const
@@ -938,7 +944,7 @@ bool DocumentSession::commitNoteDraft(const NoteDraft &draft, QString *noteId,
         m_autosaveTimer->stop();
     if (m_maxTimer)
         m_maxTimer->stop();
-    emit dirtyChanged(false);
+    emit dirtyChanged(isDirty());
     emit readingDataChanged();
     emit statusMessage(QStringLiteral("笔记已保存"));
     // A bookmark failure is independent (R02 partial-failure rule): the note is

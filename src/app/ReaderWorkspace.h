@@ -272,7 +272,6 @@ private:
 
     QLabel *m_detailTitle = nullptr;
     QLabel *m_detailMeta = nullptr;
-    QLabel *m_detailPlaceholder = nullptr;
     QWidget *m_detailFields = nullptr;
     QPushButton *m_formatEditContent = nullptr;
     QPushButton *m_formatTextStyle = nullptr;
@@ -289,7 +288,6 @@ private:
     QPushButton *m_formatFillButton = nullptr;
     QSlider *m_formatOpacity = nullptr;
     QLabel *m_formatOpacityValue = nullptr;
-    QLabel *m_formatHint = nullptr;
     bool m_syncingFormat = false;
 
     QToolButton *m_exitFullscreenButton = nullptr;

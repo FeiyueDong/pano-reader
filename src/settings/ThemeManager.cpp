@@ -45,7 +45,6 @@ QLineEdit, QPlainTextEdit, QTextEdit, QTextBrowser, QComboBox, QSpinBox, QDouble
     padding: 3px 6px; selection-background-color: $SELECTED$; selection-color: $SELECTEDTEXT$; }
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QTextBrowser:focus, QComboBox:focus,
 QSpinBox:focus, QDoubleSpinBox:focus { border-color: $FOCUS$; }
-QComboBox::drop-down { border: 0; width: 20px; }
 QComboBox QAbstractItemView { background: $PANEL$; color: $TEXT$; border: 1px solid $BORDER$;
     selection-background-color: $SELECTED$; selection-color: $SELECTEDTEXT$; outline: 0; }
 QSpinBox::up-button, QDoubleSpinBox::up-button, QSpinBox::down-button,
@@ -64,6 +63,13 @@ QTreeView::item, QListView::item, QListWidget::item { padding: 4px; border-radiu
 QTreeView::item:hover, QListView::item:hover, QListWidget::item:hover { background: $HOVER$; }
 QTreeView::item:selected, QListView::item:selected, QListWidget::item:selected {
     background: $SELECTED$; color: $SELECTEDTEXT$; }
+QListWidget#libraryBooks { background: $WINDOW$; border-radius: $RADIUS$; padding: 4px; }
+QListWidget#libraryBooks::item { background: $PANEL$; border: 1px solid $BORDER$;
+    border-radius: $RADIUS$; margin: 3px; padding: 3px; }
+QListWidget#libraryBooks::item:hover { background: $HOVER$; border-color: $FOCUS$; }
+QListWidget#libraryBooks::item:selected { background: $SELECTED$; color: $SELECTEDTEXT$; }
+QToolButton#libraryFilterToggle:checked, QStatusBar QToolButton:checked {
+    background: $HOVER$; color: $TEXT$; border-color: $FOCUS$; }
 QHeaderView::section { background: $WINDOW$; color: $TEXT$; border: 0;
     border-bottom: 1px solid $BORDER$; padding: 5px; }
 QGroupBox { border: 1px solid $BORDER$; border-radius: $RADIUS$; margin-top: 12px;
@@ -295,7 +301,7 @@ void ThemeManager::setCurrentTheme(ThemeId id, QApplication *application)
 
 void ThemeManager::setUiFontPointSize(int points)
 {
-    m_fontPointSize = qBound(8, points, 18);
+    m_fontPointSize = qBound(MinUiFontSize, points, MaxUiFontSize);
 }
 
 void ThemeManager::applyAppearance(ThemeId id, int fontPointSize, QApplication *application)
@@ -306,7 +312,7 @@ void ThemeManager::applyAppearance(ThemeId id, int fontPointSize, QApplication *
         return;
 
     m_current = id;
-    m_fontPointSize = qBound(8, fontPointSize, 18);
+    setUiFontPointSize(fontPointSize);
     const ThemeColors c = colors(id);
 
     QFont baseFont = application->font();

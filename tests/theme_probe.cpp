@@ -54,29 +54,28 @@ int main(int argc, char **argv)
     const QString bookId = imported.value(0);
     manager.closeLibrary();
 
-    auto *window = new MainWindow;
-    window->resize(1440, 900);
-    window->show();
-    check(window->openLibraryPath(libraryPath, false), "open library");
+    MainWindow window;
+    window.resize(1440, 900);
+    window.show();
+    check(window.openLibraryPath(libraryPath, false), "open library");
     waitFor(300);
-    auto *themes = window->findChild<ThemeManager *>();
-    check(themes != nullptr, "theme manager exists");
-    if (themes) {
-        themes->setCurrentTheme(ThemeId::Warm, qApp);
+    auto *themes = window.findChild<ThemeManager *>();
+    auto *activeSettings = window.findChild<SettingsManager *>();
+    check(themes && activeSettings, "theme and settings managers exist");
+    if (activeSettings) {
+        activeSettings->setThemeKey(QStringLiteral("warm"));
         waitFor(200);
         check(qApp->styleSheet().contains(QStringLiteral("#eee6da")), "warm stylesheet applied");
-        window->grab().save(QStringLiteral("build/probe/theme-warm-library.png"));
-        themes->setCurrentTheme(ThemeId::ModernDark, qApp);
+        window.grab().save(QStringLiteral("build/probe/theme-warm-library.png"));
+        activeSettings->setThemeKey(QStringLiteral("modern-dark"));
         waitFor(200);
         check(qApp->styleSheet().contains(QStringLiteral("#181c22")), "dark stylesheet applied");
-        window->grab().save(QStringLiteral("build/probe/theme-dark-library.png"));
+        window.grab().save(QStringLiteral("build/probe/theme-dark-library.png"));
     }
-    check(window->openBook(bookId), "open book");
+    check(window.openBook(bookId), "open book");
     waitFor(900);
-    window->grab().save(QStringLiteral("build/probe/theme-reader.png"));
-    SettingsManager dialogSettings;
-    dialogSettings.load();
-    SettingsDialog dialog(&dialogSettings, window->findChild<ThemeManager *>(), nullptr);
+    window.grab().save(QStringLiteral("build/probe/theme-reader.png"));
+    SettingsDialog dialog(activeSettings, themes, &window);
     dialog.show();
     waitFor(120);
     dialog.grab().save(QStringLiteral("build/probe/settings-dialog.png"));
@@ -90,7 +89,7 @@ int main(int argc, char **argv)
             dialog.grab().save(QStringLiteral("build/probe/settings-dialog-note.png"));
         }
     }
-    const QString originalTheme = dialogSettings.settings().themeKey;
+    const QString originalTheme = activeSettings->settings().themeKey;
     for (QComboBox *combo : dialog.findChildren<QComboBox *>()) {
         const int warmIndex = combo->findData(QStringLiteral("warm"));
         if (warmIndex >= 0) {
@@ -102,16 +101,12 @@ int main(int argc, char **argv)
     check(qApp->styleSheet().contains(QStringLiteral("#eee6da")), "settings theme preview");
     dialog.reject();
     waitFor(80);
-    check(dialogSettings.settings().themeKey == originalTheme, "settings cancel restores theme key");
-    check(qApp->styleSheet().contains(QStringLiteral("#f3f5f7")), "settings cancel restores appearance");
-    if (themes) {
-        themes->setCurrentTheme(ThemeId::ModernLight, qApp);
-        waitFor(100);
-    }
-    auto *activeSettings = window->findChild<SettingsManager *>();
-    auto *view = window->findChild<PdfView *>();
+    check(activeSettings->settings().themeKey == originalTheme, "settings cancel restores theme key");
+    check(qApp->styleSheet().contains(QStringLiteral("#181c22")), "settings cancel restores dark appearance");
+    activeSettings->setThemeKey(QStringLiteral("modern-light"));
+    auto *view = window.findChild<PdfView *>();
     SettingsManager exported;
-    exported.setUiFontSize(16);
+    exported.setUiFontSize(24);
     exported.setThemeKey(QStringLiteral("warm"));
     exported.setAutosaveSeconds(15);
     exported.setLastLibraryPath(QStringLiteral("/private-not-in-archive"));
@@ -131,7 +126,7 @@ int main(int argc, char **argv)
         const int originalUndo = view->undoStack()->count();
         check(activeSettings->importPreferences(bundle, {QStringLiteral("appearance")}, &error)
                   && activeSettings->settings().themeKey == QStringLiteral("warm")
-                  && activeSettings->settings().uiFontSize == 16
+                  && activeSettings->settings().uiFontSize == 24 && qApp->font().pointSize() == 24
                   && activeSettings->settings().autosaveSeconds == priorSettings.autosaveSeconds
                   && activeSettings->settings().lastLibraryPath == priorSettings.lastLibraryPath
                   && sha256File(activeSettings->workspaceFilePath()) == workspaceHash
@@ -155,8 +150,6 @@ int main(int argc, char **argv)
     } else {
         check(false, "active session available for selective preference validation");
     }
-    delete window;
-    waitFor(100);
     std::printf("theme probe %s (%d failures)\n", failures == 0 ? "passed" : "failed", failures);
     return failures == 0 ? 0 : 1;
 }

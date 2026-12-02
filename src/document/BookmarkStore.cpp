@@ -1,6 +1,7 @@
 #include "BookmarkStore.h"
 
 #include "common/JsonUtils.h"
+#include "storage/LibraryStore.h"
 
 #include <QDir>
 #include <QFile>
@@ -8,8 +9,10 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QTemporaryDir>
 
 #include <algorithm>
+#include <cmath>
 
 namespace pano {
 
@@ -20,14 +23,21 @@ BookmarkStore::BookmarkStore(QObject *parent)
 
 bool BookmarkStore::load(const QString &bookDirectory, const QString &bookId, QString *errorMessage)
 {
-    m_bookDirectory = bookDirectory;
+    m_bookDirectory = QDir(bookDirectory).canonicalPath();
     m_bookId = bookId;
-    m_filePath = QDir(bookDirectory).filePath(QStringLiteral("bookmarks.json"));
+    m_filePath = QDir(m_bookDirectory).filePath(QStringLiteral("bookmarks.json"));
+    m_loaded = false;
     m_bookmarks.clear();
     m_loadedFingerprint.clear();
     m_dirty = false;
 
-    if (!QFileInfo::exists(m_filePath)) {
+    const QFileInfo file(m_filePath);
+    if (m_bookDirectory.isEmpty() || file.isSymLink() || (file.exists() && !file.isFile())) {
+        if (errorMessage)
+            *errorMessage = tr("书签文件路径无效：%1").arg(m_filePath);
+        return false;
+    }
+    if (!file.exists()) {
         m_loaded = true;
         emit bookmarksChanged();
         emit dirtyChanged(false);
@@ -35,7 +45,8 @@ bool BookmarkStore::load(const QString &bookDirectory, const QString &bookId, QS
     }
 
     QJsonObject root;
-    if (!readJsonObject(m_filePath, &root, errorMessage))
+    QByteArray digest;
+    if (!readJsonObject(m_filePath, &root, errorMessage, &digest))
         return false;
     if (root.value(QStringLiteral("format")).toString() != QStringLiteral("pano-bookmarks")
         || root.value(QStringLiteral("schema_version")).toInt() != 1) {
@@ -49,7 +60,10 @@ bool BookmarkStore::load(const QString &bookDirectory, const QString &bookId, QS
         return false;
     }
 
-    const QJsonArray array = root.value(QStringLiteral("bookmarks")).toArray();
+    const auto entries = root.value(QStringLiteral("bookmarks"));
+    if (!LibraryStore::validateBookmarkEntries(entries, errorMessage))
+        return false;
+    const QJsonArray array = entries.toArray();
     for (const QJsonValue &value : array) {
         const QJsonObject object = value.toObject();
         Bookmark bookmark;
@@ -60,37 +74,29 @@ bool BookmarkStore::load(const QString &bookDirectory, const QString &bookId, QS
         bookmark.position = QPointF(position.value(QStringLiteral("x")).toDouble(),
                                     position.value(QStringLiteral("y")).toDouble());
         bookmark.createdAt = object.value(QStringLiteral("created_at")).toString();
-        if (bookmark.id.isEmpty() || bookmark.pageIndex < 0)
-            continue;
         m_bookmarks.append(bookmark);
     }
 
-    m_loadedFingerprint = fingerprint().toUtf8();
+    m_loadedFingerprint = digest;
     m_loaded = true;
     emit bookmarksChanged();
     emit dirtyChanged(false);
     return true;
 }
 
-QString BookmarkStore::fingerprint() const
-{
-    QFile file(m_filePath);
-    if (!file.exists())
-        return QString();
-    QByteArray digest;
-    QString error;
-    if (!sha256File(m_filePath, &digest, &error))
-        return QString();
-    return QString::fromLatin1(digest.toHex());
-}
-
 bool BookmarkStore::save(QString *errorMessage)
 {
-    if (!m_loaded)
+    if (!m_loaded) {
+        if (errorMessage)
+            *errorMessage = tr("书签文件未能完整读取，已暂停保存。");
         return false;
+    }
     if (!m_dirty)
         return true;
-    if (!m_loadedFingerprint.isEmpty() && fingerprint() != QString::fromUtf8(m_loadedFingerprint)) {
+    const QFileInfo file(m_filePath);
+    if (QDir(m_bookDirectory).canonicalPath() != m_bookDirectory || file.isSymLink()
+        || (m_loadedFingerprint.isEmpty() ? file.exists()
+            : !file.isFile() || sha256File(m_filePath) != m_loadedFingerprint)) {
         if (errorMessage)
             *errorMessage = QStringLiteral("书签文件已被外部修改，已停止保存以避免覆盖。");
         return false;
@@ -115,15 +121,36 @@ bool BookmarkStore::save(QString *errorMessage)
     root.insert(QStringLiteral("book_id"), m_bookId);
     root.insert(QStringLiteral("bookmarks"), array);
 
-    if (!writeJsonObjectAtomic(m_filePath, root, errorMessage))
+    QByteArray digest;
+    if (m_loadedFingerprint.isEmpty()) {
+        // Another writer can create the first file between our check and publication.
+        QTemporaryDir stage(QDir(m_bookDirectory).filePath(QStringLiteral(".bookmarks-XXXXXX")));
+        if (!stage.isValid()) {
+            if (errorMessage)
+                *errorMessage = stage.errorString();
+            return false;
+        }
+        const QString staged = stage.filePath(QStringLiteral("bookmarks.json"));
+        if (!writeJsonObjectAtomic(staged, root, errorMessage, &digest))
+            return false;
+        QFile created(staged);
+        if (!created.rename(m_filePath)) {
+            if (errorMessage)
+                *errorMessage = tr("无法创建书签文件：%1").arg(created.errorString());
+            return false;
+        }
+    } else if (!writeJsonObjectAtomic(m_filePath, root, errorMessage, &digest)) {
         return false;
-    m_loadedFingerprint = fingerprint().toUtf8();
+    }
+    m_loadedFingerprint = digest;
     setDirty(false);
     return true;
 }
 
 QString BookmarkStore::addBookmark(const QString &title, int pageIndex, const QPointF &position)
 {
+    if (!m_loaded || pageIndex < 0 || !std::isfinite(position.x()) || !std::isfinite(position.y()))
+        return {};
     Bookmark bookmark;
     bookmark.id = newStableId();
     bookmark.title = title.trimmed().isEmpty()

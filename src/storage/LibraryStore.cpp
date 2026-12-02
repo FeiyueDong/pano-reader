@@ -776,6 +776,31 @@ bool LibraryStore::saveHistory(const LibraryData &data, QString *errorMessage)
     return writeChecked(QDir(m_rootPath).filePath(QStringLiteral("state/history.json")), root, errorMessage);
 }
 
+bool LibraryStore::validateBookmarkEntries(const QJsonValue &entries, QString *errorMessage)
+{
+    if (!entries.isArray()) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("书签列表格式无效。");
+        return false;
+    }
+    QSet<QString> ids;
+    const auto rows = entries.toArray();
+    for (qsizetype i = 0; i < rows.size(); ++i) {
+        const auto row = rows.at(i).toObject();
+        const auto id = row.value(QStringLiteral("id")).toString();
+        const auto position = row.value(QStringLiteral("position")).toObject();
+        if (id.isEmpty() || ids.contains(id) || row.value(QStringLiteral("page_index")).toInt(-1) < 0
+            || !position.value(QStringLiteral("x")).isDouble() || !position.value(QStringLiteral("y")).isDouble()
+            || !row.value(QStringLiteral("title")).isString() || !row.value(QStringLiteral("created_at")).isString()) {
+            if (errorMessage)
+                *errorMessage = QStringLiteral("第 %1 条书签格式无效。").arg(i + 1);
+            return false;
+        }
+        ids.insert(id);
+    }
+    return true;
+}
+
 bool LibraryStore::inspectDocument(const QString &filePath, QJsonObject *raw, BookDocument *document,
                                    QString *error)
 {

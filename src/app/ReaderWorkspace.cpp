@@ -359,6 +359,8 @@ void ReaderWorkspace::buildUi()
     m_rightDock = buildRightDock();
     m_splitter->addWidget(m_leftDock);
     m_splitter->addWidget(m_view);
+    m_view->setMinimumWidth(280);
+    m_splitter->setCollapsible(1, false);
     m_splitter->addWidget(m_rightDock);
     m_splitter->setStretchFactor(0, 0);
     m_splitter->setStretchFactor(1, 1);
@@ -847,7 +849,6 @@ QWidget *ReaderWorkspace::buildLeftDock()
     m_thumbnailList = new QListWidget(m_leftTabs);
     m_thumbnailList->setViewMode(QListView::IconMode);
     m_thumbnailList->setIconSize(QSize(160, 226));
-    m_thumbnailList->setGridSize(QSize(176, 244));
     m_thumbnailList->setResizeMode(QListView::Adjust);
     m_thumbnailList->setMovement(QListView::Static);
     m_thumbnailList->setSpacing(6);
@@ -1128,11 +1129,6 @@ QWidget *ReaderWorkspace::buildDetailPane()
     m_detailMeta->setWordWrap(true);
     layout->addWidget(m_detailMeta);
 
-    m_detailPlaceholder = new QLabel(tr("选择一个标注以调整格式"), page);
-    m_detailPlaceholder->setWordWrap(true);
-    m_detailPlaceholder->setEnabled(false);
-    layout->addWidget(m_detailPlaceholder);
-
     m_detailFields = new QWidget(page);
     auto *form = new QFormLayout(m_detailFields);
     form->setContentsMargins(0, 0, 0, 0);
@@ -1210,10 +1206,6 @@ QWidget *ReaderWorkspace::buildDetailPane()
     form->addRow(tr("混合模式"), m_formatBlend);
     m_formatForm = form;
     layout->addWidget(m_detailFields);
-    m_formatHint = new QLabel(tr("修改只作用于当前选中标注，不改变工具默认样式。"), page);
-    m_formatHint->setWordWrap(true);
-    m_formatHint->setEnabled(false);
-    layout->addWidget(m_formatHint);
     layout->addStretch(1);
 
     connect(m_formatColorButton, &QPushButton::clicked, this, [this] {
@@ -1358,7 +1350,6 @@ void ReaderWorkspace::refreshThumbnails()
         auto *item = new QListWidgetItem(QStringLiteral("%1").arg(page + 1), m_thumbnailList);
         item->setData(Qt::UserRole, page);
         item->setTextAlignment(Qt::AlignHCenter);
-        item->setSizeHint(QSize(176, 244));
         item->setIcon(placeholderIcon);
     }
     if (m_view->currentPage() >= 0 && m_view->currentPage() < m_thumbnailList->count()) {
@@ -1418,7 +1409,6 @@ void ReaderWorkspace::showThumbnail(int page, const QImage &image)
         QSize(160, 226), Qt::KeepAspectRatio, Qt::SmoothTransformation);
     if (QListWidgetItem *item = m_thumbnailList->item(page)) {
         item->setIcon(QIcon(pixmap));
-        item->setSizeHint(QSize(176, 244));
         m_thumbnailList->viewport()->update();
     }
 }
@@ -1720,8 +1710,6 @@ void ReaderWorkspace::updateDetailPanel()
 {
     const Annotation *annotation = currentAnnotation();
     const bool has = annotation != nullptr;
-    if (m_detailPlaceholder)
-        m_detailPlaceholder->setVisible(!has);
     if (m_detailFields)
         m_detailFields->setVisible(has);
     if (!m_detailTitle)
@@ -1735,8 +1723,8 @@ void ReaderWorkspace::updateDetailPanel()
                                .arg(annotationTypeDisplayName(annotation->type))
                                .arg(annotation->pageIndex + 1));
     m_detailMeta->setText(m_session && m_session->hasLinkedNote(annotation->id)
-                              ? tr("已关联笔记；修改仅影响当前标注。")
-                              : tr("修改仅影响当前标注，不改变工具默认样式。"));
+                              ? tr("已关联笔记 · 格式修改仅用于此标注")
+                              : tr("格式修改仅用于此标注"));
 
     const AnnotationStyle &style = annotation->style;
     m_syncingFormat = true;
@@ -3820,6 +3808,13 @@ void ReaderWorkspace::refreshBookmarks()
     m_bookmarkList->clear();
     if (!m_session || !m_session->bookmarks())
         return;
+    m_bookmarkAddButton->setEnabled(m_session->bookmarks()->isLoaded());
+    if (!m_session->bookmarkError().isEmpty()) {
+        auto *message = new QListWidgetItem(m_session->bookmarkError(), m_bookmarkList);
+        message->setFlags(Qt::NoItemFlags);
+        m_bookmarkDeleteButton->setEnabled(false);
+        return;
+    }
     const QVector<Bookmark> &values = m_session->bookmarks()->bookmarks();
     for (const Bookmark &bookmark : values) {
         auto *item = new QListWidgetItem(
@@ -3846,11 +3841,13 @@ bool ReaderWorkspace::addBookmarkAt(int pageIndex, const QPointF &pagePoint)
 {
     if (!m_session || pageIndex < 0)
         return false;
-    m_session->bookmarks()->addBookmark(QString(), pageIndex, pagePoint);
-    if (!m_session->saveBookmarks()) {
-        showStatus(tr("书签保存失败"));
+    if (!m_session->bookmarks()->isLoaded()) {
+        showStatus(m_session->bookmarkError());
         return false;
     }
+    if (m_session->bookmarks()->addBookmark({}, pageIndex, pagePoint).isEmpty()
+        || !m_session->saveBookmarks())
+        return false;
     refreshBookmarks();
     showStatus(tr("已添加书签"));
     return true;
@@ -4090,7 +4087,8 @@ void ReaderWorkspace::updateThumbnailLayout()
     const int available = qMax(176, m_thumbnailList->viewport()->width() - 12);
     const int columns = qMax(1, available / 176);
     const int cellWidth = columns == 1 ? available : available / columns;
-    m_thumbnailList->setGridSize(QSize(cellWidth, 244));
+    m_thumbnailList->setGridSize(QSize(cellWidth,
+        m_thumbnailList->iconSize().height() + m_thumbnailList->fontMetrics().height() + 18));
 }
 
 void ReaderWorkspace::positionFullscreenExit()

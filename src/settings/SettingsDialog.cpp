@@ -97,7 +97,7 @@ QWidget *SettingsDialog::buildAppearanceTab()
     form->addRow(tr("主题"), m_themeCombo);
 
     m_fontSpin = new QSpinBox(box);
-    m_fontSpin->setRange(8, 24);
+    m_fontSpin->setRange(ThemeManager::MinUiFontSize, ThemeManager::MaxUiFontSize);
     m_fontSpin->setSuffix(tr(" pt"));
     connect(m_fontSpin, &QSpinBox::valueChanged, this, &SettingsDialog::applyLiveSettings);
     form->addRow(tr("界面字号"), m_fontSpin);
@@ -580,7 +580,7 @@ void SettingsDialog::syncPreviewAppearance()
     const auto &settings = m_settings->settings();
     ThemeId theme = ThemeId::ModernLight;
     ThemeManager::fromKey(settings.themeKey, &theme);
-    const int points = qBound(8, settings.uiFontSize, 18);
+    const int points = settings.uiFontSize;
     if (m_themes->currentTheme() != theme || qApp->font().pointSize() != points)
         m_themes->applyAppearance(theme, points, qApp);
 }

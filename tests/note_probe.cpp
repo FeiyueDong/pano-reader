@@ -57,9 +57,10 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     const QString sample = argc > 1 ? QString::fromLocal8Bit(argv[1])
                                     : QStringLiteral(PANO_SAMPLE_PDF);
-    const QString root = QStringLiteral("/tmp/pano-note-probe");
-    QDir(root).removeRecursively();
-    QDir().mkpath(root);
+    QTemporaryDir sandbox;
+    if (!sandbox.isValid())
+        return 1;
+    const QString root = sandbox.path();
     qputenv("PANO_CONFIG_DIR", QDir(root).filePath(QStringLiteral("config")).toLocal8Bit());
 
     QString error;

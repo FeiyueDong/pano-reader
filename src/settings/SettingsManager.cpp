@@ -1,4 +1,5 @@
 #include "settings/SettingsManager.h"
+#include "settings/ThemeManager.h"
 
 #include "reader/PageLayout.h"
 #include "common/PerformanceTrace.h"
@@ -91,7 +92,8 @@ void SettingsManager::load()
             const QString theme = root.value(QStringLiteral("theme")).toString();
             if (!theme.isEmpty())
                 m_settings.themeKey = theme;
-            m_settings.uiFontSize = qBound(8, root.value(QStringLiteral("ui_font_size")).toInt(11), 24);
+            m_settings.uiFontSize = qBound(ThemeManager::MinUiFontSize,
+                root.value(QStringLiteral("ui_font_size")).toInt(11), ThemeManager::MaxUiFontSize);
             m_settings.editorFontSize = qBound(8, root.value(QStringLiteral("editor_font_size")).toInt(11), 24);
             m_settings.readFontSize = qBound(8, root.value(QStringLiteral("read_font_size")).toInt(12), 28);
             m_settings.iconSize = qBound(14, root.value(QStringLiteral("icon_size")).toInt(20), 32);
@@ -216,7 +218,7 @@ void SettingsManager::setThemeKey(const QString &key)
 
 void SettingsManager::setUiFontSize(int points)
 {
-    const int bounded = qBound(8, points, 24);
+    const int bounded = qBound(ThemeManager::MinUiFontSize, points, ThemeManager::MaxUiFontSize);
     if (m_settings.uiFontSize == bounded)
         return;
     m_settings.uiFontSize = bounded;

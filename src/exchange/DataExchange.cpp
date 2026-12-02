@@ -188,7 +188,7 @@ bool checkBookmarks(const QString &directory, const QString &id, bool *protected
         || root.value(QStringLiteral("book_id")) != id)
         return fail(error, QStringLiteral("无法确认书签的书籍归属：%1").arg(path));
     if (root.value(QStringLiteral("schema_version")).toInt(-1) != 1
-        || !root.value(QStringLiteral("bookmarks")).isArray()) {
+        || !LibraryStore::validateBookmarkEntries(root.value(QStringLiteral("bookmarks")), nullptr)) {
         warnings->append(QStringLiteral("%1：保留受保护的原始书签文件。").arg(id));
         *protectedReading = true;
     }

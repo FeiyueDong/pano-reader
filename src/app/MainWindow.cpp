@@ -757,7 +757,7 @@ bool MainWindow::saveSession(DocumentSession *session, bool promptOnFailure)
         return false;
     const auto answer = QMessageBox::warning(
         this, tr("保存失败"),
-        tr("无法保存《%1》的标注：\n\n%2\n\n如果继续关闭，未保存的修改会丢失。")
+        tr("无法保存《%1》的修改：\n\n%2\n\n如果继续关闭，未保存的修改会丢失。")
             .arg(session->title(), error),
         QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel);
     return answer == QMessageBox::Discard;
@@ -952,7 +952,8 @@ void MainWindow::showShortcuts()
            "<b>编辑</b><br>Ctrl+Z 撤销 · Ctrl+Shift+Z 重做 · Delete 删除<br>"
            "Ctrl+C 复制选中文本 · Ctrl+E 编辑笔记<br><br>"
            "<b>视图</b><br>Ctrl++ 放大 · Ctrl+- 缩小 · Ctrl+1 适合宽度 · Ctrl+2 适合页面 · "
-           "Ctrl+R 顺时针旋转<br><br><b>文件</b><br>Ctrl+O 导入 PDF · Ctrl+S 保存标注 · Ctrl+W 关闭标签"));
+           "Ctrl+R 顺时针旋转<br>Ctrl+F 搜索书库或查找当前文档<br><br>"
+           "<b>文件</b><br>Ctrl+O 导入 PDF · Ctrl+S 保存标注 · Ctrl+W 关闭标签"));
 }
 
 void MainWindow::showAbout()

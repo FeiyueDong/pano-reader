@@ -770,21 +770,31 @@ void MainWindow::buildStatusBar()
     bar->setSizeGripEnabled(false);
     auto *content = new QWidget(bar);
     auto *row = new QHBoxLayout(content);
-    row->setContentsMargins(2, 0, 2, 0);
-    row->setSpacing(2);
+    row->setContentsMargins(6, 2, 6, 2);
+    row->setSpacing(8);
+    const auto controls = [content, row](QWidget *&group) {
+        group = new QWidget(content);
+        auto *layout = new QHBoxLayout(group);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(2);
+        row->addWidget(group);
+        return layout;
+    };
+    auto *navigation = controls(m_statusNavigation);
     for (auto *action : {m_leftSidebar, m_firstPage, m_prevPage})
-        row->addWidget(statusButton(content, action));
-    auto *page = addPageField(content);
+        navigation->addWidget(statusButton(m_statusNavigation, action));
+    auto *page = addPageField(m_statusNavigation);
     page->setObjectName(QStringLiteral("readerPageEdit"));
-    row->addWidget(page);
-    row->addWidget(m_pageFields.last().total);
+    navigation->addWidget(page);
+    navigation->addWidget(m_pageFields.last().total);
     for (auto *action : {m_nextPage, m_lastPage})
-        row->addWidget(statusButton(content, action));
+        navigation->addWidget(statusButton(m_statusNavigation, action));
 
     m_statusLabel = new QLabel(content);
-    m_statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    row->addWidget(m_statusLabel, 2);
+    m_statusLabel->setProperty("role", "muted");
+    row->addWidget(m_statusLabel);
     m_feedbackLabel = new QLabel(content);
+    m_feedbackLabel->setTextFormat(Qt::PlainText);
     m_feedbackLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     row->addWidget(m_feedbackLabel, 3);
     m_feedbackTimer = new QTimer(this);
@@ -792,14 +802,15 @@ void MainWindow::buildStatusBar()
     m_feedbackTimer->setInterval(5000);
     connect(m_feedbackTimer, &QTimer::timeout, this, [this] { setStatus({}); });
 
+    auto *zoom = controls(m_statusZoom);
     for (auto *action : {m_fitWidthAction, m_fitPageAction, m_zoomOutAction})
-        row->addWidget(statusButton(content, action));
-    m_zoomSlider = new QSlider(Qt::Horizontal, content);
+        zoom->addWidget(statusButton(m_statusZoom, action));
+    m_zoomSlider = new QSlider(Qt::Horizontal, m_statusZoom);
     m_zoomSlider->setObjectName(QStringLiteral("readerZoomSlider"));
     m_zoomSlider->setRange(0, ZoomSliderSteps);
     m_zoomSlider->setMaximumWidth(120);
     m_zoomSlider->setAccessibleName(tr("缩放"));
-    row->addWidget(m_zoomSlider, 2);
+    zoom->addWidget(m_zoomSlider, 1);
     const auto applyZoom = [this](int value) {
         if (auto *session = currentSession())
             session->view()->setZoom(sliderToZoom(value));
@@ -809,10 +820,10 @@ void MainWindow::buildStatusBar()
         if (const auto *session = currentSession(); session && session->view()->zoomMode() != ZoomMode::Fixed)
             applyZoom(value);
     });
-    row->addWidget(statusButton(content, m_zoomInAction));
-    row->addWidget(addZoomField(content));
-    row->addWidget(statusButton(content, m_fullscreenAction));
-    row->addWidget(statusButton(content, m_rightSidebar));
+    zoom->addWidget(statusButton(m_statusZoom, m_zoomInAction));
+    zoom->addWidget(addZoomField(m_statusZoom));
+    zoom->addWidget(statusButton(m_statusZoom, m_fullscreenAction));
+    zoom->addWidget(statusButton(m_statusZoom, m_rightSidebar));
     bar->addPermanentWidget(content, 1);
 }
 
@@ -820,6 +831,8 @@ void MainWindow::updateSessionStatus()
 {
     const auto *session = currentSession();
     const auto *view = session ? session->view() : nullptr;
+    m_statusNavigation->setVisible(view != nullptr);
+    m_statusZoom->setVisible(view != nullptr);
     for (const auto &field : m_pageFields) {
         const QSignalBlocker blocker(field.edit);
         field.edit->setEnabled(view);
@@ -842,9 +855,16 @@ void MainWindow::updateSessionStatus()
     const QSignalBlocker blocker(m_zoomSlider);
     m_zoomSlider->setEnabled(view);
     m_zoomSlider->setValue(view ? zoomToSlider(view->zoom()) : 0);
+    if (view && !session->canEditReadingData()) {
+        m_statusLabel->setText(tr("标注与笔记受保护"));
+        m_statusLabel->setToolTip(session->readingProtection());
+        return;
+    }
     if (view)
         m_statusLabel->setText(tr("%1 · %2").arg(PdfView::toolDisplayName(view->tool()),
                                                 session->isDirty() ? tr("未保存") : tr("已保存")));
+    else if (m_tabs->currentIndex() > 0)
+        m_statusLabel->setText(tr("打开书籍"));
     else
         m_statusLabel->setText(m_manager->isOpen() ? tr("书库") : tr("尚未打开书库"));
     m_statusLabel->setToolTip(m_statusLabel->text());
@@ -857,9 +877,10 @@ void MainWindow::applyRibbonAppearance()
                                                    : SARibbonTheme::RibbonThemeOffice2021Blue;
     auto *bar = ribbonBar();
     setRibbonTheme(base);
-    SA::applyRibbonTheme(this, bar, base);
     const auto c = ThemeManager::colors(theme);
-    setStyleSheet(styleSheet() + QStringLiteral(R"(
+    // SARibbon reapplies its window stylesheet after construction. Keep our
+    // application palette overrides on the Ribbon itself across that update.
+    bar->setStyleSheet(QStringLiteral(R"(
 SARibbonBar, SARibbonTabBar { background: %1; color: %2; }
 SARibbonCategory, SARibbonPanel, SARibbonPanelLabel { background: %3; color: %2; }
 SARibbonPanelLabel { color: %4; }
@@ -870,7 +891,7 @@ SARibbonTabBar::tab:disabled { color: %7; }
 SARibbonToolButton, SARibbonCategoryScrollButton { background: %3; color: %2; }
 SARibbonToolButton:disabled, SARibbonCategoryScrollButton:disabled { color: %7; }
 SARibbonToolButton:hover, SARibbonCategoryScrollButton:hover { background: %5; }
-SARibbonToolButton:checked { background: %5; border-bottom: 2px solid %6; }
+SARibbonToolButton:checked { background: %5; border: 1px solid %6; border-radius: 3px; }
 QWidget#ribbonToolStyle QComboBox, QWidget#ribbonToolStyle QSpinBox,
 QWidget#ribbonToolStyle QDoubleSpinBox, SARibbonPanel QLineEdit { padding: 0px 3px; }
 )").arg(c.window.name(), c.text.name(), c.panel.name(), c.muted.name(),

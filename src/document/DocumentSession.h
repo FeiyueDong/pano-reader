@@ -75,7 +75,7 @@ public:
     void discardUnpublishedAnnotationImage(const QString &relativePath);
     void flush();
 
-    bool isDirty() const { return m_dirty; }
+    bool isDirty() const { return m_dirty || m_bookmarkStore.isDirty(); }
     bool canEditReadingData() const { return m_readingProtection.isEmpty(); }
     QString readingProtection() const { return m_readingProtection; }
     void invalidateAnnotationImage(const QString &relativePath = {});
@@ -88,6 +88,7 @@ public:
     SettingsManager *settings() const { return m_settings; }
     ToolPresets *toolPresets() const;
     BookmarkStore *bookmarks() { return &m_bookmarkStore; }
+    const QString &bookmarkError() const { return m_bookmarkError; }
     bool saveBookmarks(QString *errorMessage = nullptr);
 
     NoteModel *notes() { return &m_notes; }
@@ -190,6 +191,7 @@ private:
     int m_autosaveDelayMs = 2000;
     QByteArray m_annotationsFingerprint;
     BookmarkStore m_bookmarkStore;
+    QString m_bookmarkError;
     NoteModel m_notes;
     NoteTree m_noteTree;
     bool m_restoringReadingData = false;

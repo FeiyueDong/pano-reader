@@ -2,7 +2,10 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QLineEdit>
+#include <QKeyEvent>
 #include <QListWidget>
+#include <QPushButton>
+#include <QToolButton>
 #include <QDoubleSpinBox>
 #include <QDir>
 #include <QEventLoop>
@@ -103,6 +106,29 @@ int main(int argc, char **argv)
     check(window->openLibraryPath(libraryPath, false), "MainWindow open library");
     waitFor(500);
     window->grab().save(QStringLiteral("build/probe/phase1-library.png"));
+    auto *books = window->findChild<QListWidget *>(QStringLiteral("libraryBooks"));
+    auto *query = window->findChild<QLineEdit *>(QStringLiteral("librarySearch"));
+    auto *filter = window->findChild<QToolButton *>(QStringLiteral("libraryFilterToggle"));
+    auto *statusFilter = window->findChild<QComboBox *>(QStringLiteral("libraryStatusFilter"));
+    if (books && query && filter && statusFilter) {
+        books->setFocus();
+        QKeyEvent find(QEvent::KeyPress, Qt::Key_F, Qt::ControlModifier);
+        QApplication::sendEvent(books, &find);
+        check(query->hasFocus(), "find shortcut focuses the library search");
+        filter->click();
+        statusFilter->setCurrentIndex(statusFilter->findData(int(pano::ReadingStatus::Finished)));
+        filter->click();
+        auto *clear = books->viewport()->findChild<QPushButton *>(QStringLiteral("clearEmptyLibraryFilters"));
+        check(books->count() == 0 && !statusFilter->isVisible() && filter->text().contains('1')
+                  && clear && clear->isVisible(), "collapsed filter retains criteria and offers empty-result reset");
+        QApplication::processEvents();
+        window->grab().save(QStringLiteral("build/probe/library-no-matches.png"));
+        if (clear)
+            clear->click();
+        check(books->count() == 1 && statusFilter->currentIndex() == 0, "reset restores the library results");
+    } else {
+        check(false, "library search and filters exist");
+    }
     check(window->openBook(bookId), "MainWindow open book");
     // In an offscreen probe the first paint happens inside grab(), so trigger
     // one discarded paint to start the asynchronous page render, then wait for
@@ -223,11 +249,19 @@ int main(int argc, char **argv)
     verify.closeLibrary();
     {
         pano::MainWindow tabs;
+        auto *preferences = tabs.findChild<pano::SettingsManager *>();
+        preferences->setPageGap(36);
+        preferences->setDefaultReadingLayout(QStringLiteral("continuous_single"), pano::ZoomMode::Fixed, true);
         check(tabs.openLibraryPath(libraryPath) && tabs.openBook(bookId)
                   && tabs.openBook(secondBook.value(0)) && tabs.openBook(bookId),
               "open two tabs and activate the first");
         auto *tabBar = tabs.findChild<QTabWidget *>(QStringLiteral("documentTabs"));
         auto *reader = qobject_cast<pano::ReaderWorkspace *>(tabBar->currentWidget());
+        const auto *fresh = qobject_cast<pano::ReaderWorkspace *>(tabBar->widget(2));
+        check(reader->view()->pageGap() == 36 && fresh && fresh->view()->pageGap() == 36
+                  && fresh->view()->zoomMode() == pano::ZoomMode::Fixed
+                  && qAbs(fresh->view()->zoom() - 1.0) < 0.001,
+              "saved books respect page gap and new books respect fixed default zoom");
         reader->view()->setTool(pano::PdfView::Tool::Rectangle);
         tabs.ribbonBar()->setCurrentIndex(3);
         const auto *colorsPanel = tabs.findChild<QWidget *>(QStringLiteral("ribbonQuickColorsPanel"));

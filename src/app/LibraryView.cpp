@@ -21,6 +21,7 @@
 #include <QGridLayout>
 #include <QScrollArea>
 #include <QSettings>
+#include <QShortcut>
 #include <QTreeWidgetItemIterator>
 #include <QLocale>
 #include <QDir>
@@ -60,11 +61,16 @@ QString humanSize(qint64 bytes)
     return QStringLiteral("%1 MiB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 1);
 }
 
+QSize coverGridSize(const QListWidget *list)
+{
+    return QSize(156, list->iconSize().height() + 32 + 2 * list->fontMetrics().height());
+}
+
 class BookCoverDelegate : public QStyledItemDelegate
 {
 public:
-    using Cover = std::function<QIcon(const QModelIndex &)>;
-    BookCoverDelegate(Cover cover, QObject *parent)
+    using Cover = std::function<const QPixmap *(const QModelIndex &)>;
+    BookCoverDelegate(Cover cover, QListWidget *parent)
         : QStyledItemDelegate(parent), m_cover(std::move(cover))
     {
     }
@@ -73,9 +79,20 @@ protected:
     void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
     {
         QStyledItemDelegate::initStyleOption(option, index);
-        const QIcon icon = m_cover(index);
-        if (!icon.isNull())
-            option->icon = icon;
+        if (const auto *cover = m_cover(index); cover && !cover->isNull()) {
+            option->icon = QIcon(*cover);
+            // The base delegate sized the decoration for the placeholder icon.
+            option->decorationSize = cover->deviceIndependentSize().toSize();
+        }
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        const auto *list = static_cast<const QListWidget *>(parent());
+        if (list->gridSize().isValid())
+            return list->gridSize();
+        const bool shelf = index.data(Qt::UserRole).toString() == QStringLiteral("shelf");
+        return QSize(0, qMax(shelf ? 52 : 66, 2 * option.fontMetrics.height() + 8));
     }
 
 private:
@@ -165,15 +182,17 @@ void LibraryView::buildUi()
 
     auto *center = new QWidget(m_splitter);
     auto *centerLayout = new QVBoxLayout(center);
-    centerLayout->setContentsMargins(0, 0, 0, 0);
+    centerLayout->setContentsMargins(12, 2, 12, 0);
+    centerLayout->setSpacing(8);
     auto *range = new QHBoxLayout;
     m_breadcrumb = new QLabel(center);
     m_breadcrumb->setTextFormat(Qt::RichText);
     m_breadcrumb->setWordWrap(true);
-    m_breadcrumb->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+    m_breadcrumb->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
     connect(m_breadcrumb, &QLabel::linkActivated, this, &LibraryView::onBreadcrumbActivated);
     range->addWidget(m_breadcrumb, 1);
     m_matchCount = new QLabel(center);
+    m_matchCount->setProperty("role", "muted");
     range->addWidget(m_matchCount);
     centerLayout->addLayout(range);
     auto *top = new QHBoxLayout;
@@ -181,6 +200,12 @@ void LibraryView::buildUi()
     m_search->setObjectName(QStringLiteral("librarySearch"));
     m_search->setPlaceholderText(tr("搜索书名、作者、标签或备注…"));
     m_search->setClearButtonEnabled(true);
+    m_search->setAccessibleName(tr("搜索书库"));
+    auto *find = new QShortcut(QKeySequence::Find, this);
+    connect(find, &QShortcut::activated, this, [this] {
+        m_search->setFocus(Qt::ShortcutFocusReason);
+        m_search->selectAll();
+    });
     m_search->setMinimumWidth(110);
     m_searchTimer = new QTimer(this);
     m_searchTimer->setInterval(150);
@@ -198,8 +223,17 @@ void LibraryView::buildUi()
     });
     top->addWidget(m_search, 1);
 
+    m_filterToggle = new QToolButton(center);
+    m_filterToggle->setObjectName(QStringLiteral("libraryFilterToggle"));
+    m_filterToggle->setText(tr("筛选"));
+    m_filterToggle->setIcon(IconManager::instance()->icon(QStringLiteral("sliders-horizontal")));
+    m_filterToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_filterToggle->setCheckable(true);
+    top->addWidget(m_filterToggle);
+
     m_sort = new QComboBox(center);
     m_sort->setObjectName(QStringLiteral("librarySort"));
+    m_sort->setAccessibleName(tr("书籍排序"));
     m_sort->addItem(tr("按书名"), QStringLiteral("title"));
     m_sort->addItem(tr("按作者"), QStringLiteral("author"));
     m_sort->addItem(tr("按导入时间"), QStringLiteral("imported"));
@@ -210,12 +244,7 @@ void LibraryView::buildUi()
     top->addWidget(m_sort);
 
     m_viewToggle = new QToolButton(center);
-    m_viewToggle->setCheckable(true);
-    m_viewToggle->setChecked(m_coverMode);
-    m_viewToggle->setToolTip(tr("切换封面 / 列表视图"));
-    m_viewToggle->setIcon(IconManager::instance()->icon(
-        m_coverMode ? QStringLiteral("layout-grid") : QStringLiteral("list")));
-    connect(m_viewToggle, &QToolButton::toggled, this, &LibraryView::onViewModeToggled);
+    connect(m_viewToggle, &QToolButton::clicked, this, [this] { onViewModeToggled(!m_coverMode); });
     top->addWidget(m_viewToggle);
     centerLayout->addLayout(top);
 
@@ -230,6 +259,10 @@ void LibraryView::buildUi()
     m_statusFilter->setObjectName(QStringLiteral("libraryStatusFilter"));
     m_modeFilter = new QComboBox(filterPane);
     m_sourceFilter = new QComboBox(filterPane);
+    m_tagFilter->setAccessibleName(tr("标签"));
+    m_statusFilter->setAccessibleName(tr("阅读状态"));
+    m_modeFilter->setAccessibleName(tr("存储模式"));
+    m_sourceFilter->setAccessibleName(tr("源文件状态"));
     m_tagFilter->addItem(tr("所有标签"));
     m_statusFilter->addItem(tr("所有阅读状态"));
     for (auto status : {ReadingStatus::Unread, ReadingStatus::Reading, ReadingStatus::Finished})
@@ -246,21 +279,20 @@ void LibraryView::buildUi()
         filters->addWidget(fields[i], i / 2, i % 2);
         connect(fields[i], &QComboBox::currentIndexChanged, this, &LibraryView::refreshBooks);
     }
-    auto *clear = new QPushButton(tr("清除筛选"), filterPane);
-    connect(clear, &QPushButton::clicked, this, &LibraryView::clearFilters);
-    filters->addWidget(clear, 0, 2);
+    m_clearFilters = new QPushButton(tr("清除筛选"), filterPane);
+    connect(m_clearFilters, &QPushButton::clicked, this, &LibraryView::clearFilters);
+    filters->addWidget(m_clearFilters, 0, 2, 2, 1, Qt::AlignVCenter);
+    filters->setColumnStretch(0, 1);
     filters->setColumnStretch(1, 1);
     centerLayout->addWidget(filterPane);
+    filterPane->hide();
+    connect(m_filterToggle, &QToolButton::toggled, filterPane, &QWidget::setVisible);
 
     m_books = new BookListWidget(center);
     m_books->setObjectName(QStringLiteral("libraryBooks"));
-    m_books->setItemDelegate(new BookCoverDelegate([this](const QModelIndex &index) -> QIcon {
+    m_books->setItemDelegate(new BookCoverDelegate([this](const QModelIndex &index) -> const QPixmap * {
         const auto key = m_coverKeys.constFind(index.data(Qt::UserRole + 1).toString());
-        if (key != m_coverKeys.cend()) {
-            if (const QPixmap *pixmap = m_coverCache->pixmap(key.value()); pixmap && !pixmap->isNull())
-                return QIcon(*pixmap);
-        }
-        return {};
+        return key != m_coverKeys.cend() ? m_coverCache->pixmap(key.value()) : nullptr;
     }, m_books));
     m_coverTimer = new QTimer(this);
     m_coverTimer->setSingleShot(true);
@@ -283,6 +315,25 @@ void LibraryView::buildUi()
     m_books->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_books, &QListWidget::customContextMenuRequested, this,
             &LibraryView::showBookContextMenu);
+
+    auto *viewportLayout = new QVBoxLayout(m_books->viewport());
+    m_emptyPane = new QWidget(m_books->viewport());
+    auto *emptyLayout = new QVBoxLayout(m_emptyPane);
+    emptyLayout->setAlignment(Qt::AlignCenter);
+    m_emptyMessage = new QLabel(m_emptyPane);
+    m_emptyMessage->setAlignment(Qt::AlignCenter);
+    m_emptyMessage->setWordWrap(true);
+    m_emptyMessage->setProperty("role", "muted");
+    emptyLayout->addWidget(m_emptyMessage);
+    m_emptyImport = new QPushButton(tr("导入 PDF…"), m_emptyPane);
+    connect(m_emptyImport, &QPushButton::clicked, this, &LibraryView::importBooks);
+    emptyLayout->addWidget(m_emptyImport, 0, Qt::AlignHCenter);
+    m_emptyClear = new QPushButton(tr("清除筛选"), m_emptyPane);
+    m_emptyClear->setObjectName(QStringLiteral("clearEmptyLibraryFilters"));
+    connect(m_emptyClear, &QPushButton::clicked, this, &LibraryView::clearFilters);
+    emptyLayout->addWidget(m_emptyClear, 0, Qt::AlignHCenter);
+    viewportLayout->addWidget(m_emptyPane);
+    m_emptyPane->hide();
 
     m_infoPane = buildInfoPane();
     m_splitter->addWidget(m_navigation);
@@ -310,7 +361,7 @@ QWidget *LibraryView::buildInfoPane()
 {
     auto *pane = new QWidget(this);
     auto *layout = new QVBoxLayout(pane);
-    layout->setContentsMargins(16, 4, 16, 4);
+    layout->setContentsMargins(12, 8, 12, 8);
 
     m_cover = new QLabel(pane);
     m_cover->setObjectName(QStringLiteral("libraryDetailCover"));
@@ -327,6 +378,7 @@ QWidget *LibraryView::buildInfoPane()
     layout->addWidget(m_title);
 
     m_author = new QLabel(pane);
+    m_author->setProperty("role", "muted");
     m_author->setWordWrap(true);
     layout->addWidget(m_author);
 
@@ -362,6 +414,7 @@ QWidget *LibraryView::buildInfoPane()
         m_counts->setText(book.readingDataError.isEmpty()
             ? tr("标注：%1 个\n笔记：%2 个").arg(book.annotationCount).arg(book.noteCount)
             : book.readingDataError);
+        m_counts->show();
     });
     layout->addWidget(m_statsButton);
     for (QLabel *label : {m_title, m_author, m_meta, m_source, m_counts}) {
@@ -576,7 +629,7 @@ void LibraryView::rebuildNavigation()
     all->setIcon(0, IconManager::instance()->icon(QStringLiteral("book-open")));
     auto *recent = new QTreeWidgetItem(m_navigation, {tr("最近阅读")});
     recent->setData(0, Qt::UserRole, QStringLiteral("recent"));
-    recent->setIcon(0, IconManager::instance()->icon(QStringLiteral("bookmark")));
+    recent->setIcon(0, IconManager::instance()->icon(QStringLiteral("clock")));
     auto *favorites = new QTreeWidgetItem(m_navigation, {tr("收藏")});
     favorites->setData(0, Qt::UserRole, QStringLiteral("favorites"));
     favorites->setIcon(0, IconManager::instance()->icon(QStringLiteral("star")));
@@ -926,17 +979,18 @@ void LibraryView::applyViewMode(bool cover)
         return;
     QListWidgetItem *anchor = changed ? topVisibleItem() : nullptr;
     if (m_viewToggle) {
-        QSignalBlocker blocker(m_viewToggle);
-        m_viewToggle->setChecked(cover);
+        const QString label = cover ? tr("切换为列表视图") : tr("切换为封面视图");
+        m_viewToggle->setToolTip(label);
+        m_viewToggle->setAccessibleName(label);
         m_viewToggle->setIcon(IconManager::instance()->icon(
-            cover ? QStringLiteral("layout-grid") : QStringLiteral("list")));
+            cover ? QStringLiteral("list") : QStringLiteral("layout-grid")));
     }
     if (cover) {
         m_books->setViewMode(QListView::IconMode);
         m_books->setFlow(QListView::LeftToRight);
         m_books->setWrapping(true);
         m_books->setIconSize(QSize(126, 168));
-        m_books->setGridSize(QSize(156, 212));
+        m_books->setGridSize(coverGridSize(m_books));
         m_books->setWordWrap(true);
         m_books->setResizeMode(QListView::Adjust);
         m_books->setMovement(QListView::Static);
@@ -972,7 +1026,6 @@ void LibraryView::updateBookItem(QListWidgetItem *item, const BookInfo &book)
     item->setData(Qt::UserRole + 3, int(book.sourceStatus));
     item->setData(Qt::UserRole + 4, int(book.mode));
     item->setData(Qt::UserRole + 5, book.favorite);
-    item->setSizeHint(m_coverMode ? QSize(156, 212) : QSize(0, 66));
     item->setToolTip(QStringLiteral("%1\n%2\n%3").arg(book.title, book.author, book.pdfPath));
 }
 
@@ -980,6 +1033,8 @@ void LibraryView::updatePresentation(bool modeChanged)
 {
     PerformanceTimer timer("library_presentation_update");
     if (!modeChanged) {
+        if (m_coverMode)
+            m_books->setGridSize(coverGridSize(m_books));
         m_books->viewport()->update();
         return;
     }
@@ -987,13 +1042,9 @@ void LibraryView::updatePresentation(bool modeChanged)
     m_coverCache->setRequests({});
     for (int row = 0; row < m_books->count(); ++row) {
         auto *item = m_books->item(row);
-        if (item->data(Qt::UserRole).toString() == QStringLiteral("shelf")) {
-            item->setSizeHint(m_coverMode ? QSize(156, 212) : QSize(0, 52));
-        } else {
-            const auto index = m_bookIndexes.value(item->data(Qt::UserRole + 1).toString(), -1);
-            if (index >= 0)
-                updateBookItem(item, m_bookCache.at(index));
-        }
+        const auto index = m_bookIndexes.value(item->data(Qt::UserRole + 1).toString(), -1);
+        if (index >= 0 && item->data(Qt::UserRole).toString() == QStringLiteral("book"))
+            updateBookItem(item, m_bookCache.at(index));
     }
     scheduleCovers();
 }
@@ -1055,9 +1106,12 @@ void LibraryView::refreshBooks()
 
     QVector<ShelfRecord> folders;
     const QVector<BookInfo> &books = m_bookCache;
-    const bool hasFilters = !query.isEmpty() || m_tagFilter->currentIndex() > 0
-        || m_statusFilter->currentIndex() > 0 || m_modeFilter->currentIndex() > 0
-        || m_sourceFilter->currentIndex() > 0;
+    int filterCount = 0;
+    for (const auto *field : {m_tagFilter, m_statusFilter, m_modeFilter, m_sourceFilter})
+        filterCount += field->currentIndex() > 0;
+    const bool hasFilters = !query.isEmpty() || filterCount > 0;
+    m_filterToggle->setText(filterCount ? tr("筛选 (%1)").arg(filterCount) : tr("筛选"));
+    m_clearFilters->setEnabled(hasFilters);
     QVector<BookInfo> filtered;
     filtered.reserve(books.size());
 
@@ -1146,7 +1200,6 @@ void LibraryView::refreshBooks()
             IconManager::instance()->icon(QStringLiteral("folder")), shelf.name);
         item->setData(Qt::UserRole, QStringLiteral("shelf"));
         item->setData(Qt::UserRole + 1, shelf.id);
-        item->setSizeHint(m_coverMode ? QSize(156, 212) : QSize(0, 52));
         item->setToolTip(tr("打开书架：%1").arg(shelf.name));
         m_books->addItem(item);
     }
@@ -1178,16 +1231,26 @@ void LibraryView::refreshBooks()
         m_books->setCurrentItem(active ? active : firstKept, QItemSelectionModel::NoUpdate);
     if (anchor)
         m_books->scrollToItem(anchor, QAbstractItemView::PositionAtTop);
-    if (m_books->count() == 0) {
-        auto *empty = new QListWidgetItem(
-            hasFilters ? tr("没有匹配的书籍。")
-                : books.isEmpty() ? tr("书库为空。请选择或拖入 PDF。")
-                                  : tr("当前范围内没有书籍。"),
-            m_books);
-        empty->setFlags(Qt::NoItemFlags);
-        empty->setTextAlignment(Qt::AlignCenter);
-        empty->setSizeHint(QSize(0, 120));
+    const bool empty = m_books->count() == 0;
+    if (empty) {
+        QString message;
+        if (hasFilters)
+            message = tr("没有匹配的结果");
+        else {
+            switch (nav.kind) {
+            case Navigation::All: message = tr("拖入 PDF，开始建立你的书库"); break;
+            case Navigation::Recent: message = tr("读过的书会出现在这里"); break;
+            case Navigation::Favorites: message = tr("收藏的书会出现在这里"); break;
+            case Navigation::Trash: message = tr("回收站为空"); break;
+            case Navigation::ShelfRoot: message = tr("尚未创建书架"); break;
+            case Navigation::Shelf: message = tr("此书架为空"); break;
+            }
+        }
+        m_emptyMessage->setText(message);
+        m_emptyClear->setVisible(hasFilters);
+        m_emptyImport->setVisible(!hasFilters && nav.kind == Navigation::All);
     }
+    m_emptyPane->setVisible(empty);
     m_matchingBooks = filtered.size();
     PerformanceTrace::observe("library_matching_books", m_matchingBooks);
     refreshInfo();
@@ -1331,7 +1394,10 @@ void LibraryView::runCommand(Command command)
     case Command::Covers: onViewModeToggled(true); break;
     case Command::List: onViewModeToggled(false); break;
     case Command::Sort: m_sort->showPopup(); break;
-    case Command::Filter: m_tagFilter->setFocus(); m_tagFilter->showPopup(); break;
+    case Command::Filter:
+        m_filterToggle->setChecked(true);
+        m_tagFilter->setFocus();
+        break;
     case Command::ImportPackage: importBookPackages(); break;
     case Command::ExportPackage: exportBookPackages(); break;
     case Command::BackupLibrary: backupLibrary(); break;
@@ -1376,7 +1442,8 @@ void LibraryView::refreshInfo()
         item->setData(Qt::UserRole + 3, int(book.sourceStatus));
         item->setData(Qt::UserRole + 4, int(book.mode));
     }
-    m_matchCount->setText(tr("%1 本书籍 · 已选 %2").arg(m_matchingBooks).arg(ids.size()));
+    m_matchCount->setText(ids.isEmpty() ? tr("%1 本书籍").arg(m_matchingBooks)
+                                        : tr("%1 本书籍 · 已选 %2").arg(m_matchingBooks).arg(ids.size()));
     for (auto it = m_detailActions.cbegin(); it != m_detailActions.cend(); ++it)
         it.value()->setVisible(canRunCommand(it.key()));
     emit commandStateChanged();
@@ -1389,6 +1456,9 @@ void LibraryView::refreshInfo()
     m_meta->clear();
     m_source->clear();
     m_counts->clear();
+    m_counts->hide();
+    m_author->setVisible(ids.size() == 1 && book.schemaVersion);
+    m_source->setVisible(ids.size() == 1);
     m_statsButton->hide();
 
     if (!m_manager || !m_manager->isOpen()) {

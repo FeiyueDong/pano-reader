@@ -26,6 +26,7 @@
 #include <QToolButton>
 #include <QWheelEvent>
 #include <QTimer>
+#include <QTemporaryDir>
 
 #include <cstdio>
 
@@ -33,6 +34,7 @@
 #include "app/MainWindow.h"
 #include "app/PdfSearchController.h"
 #include "app/ReaderWorkspace.h"
+#include "common/JsonUtils.h"
 #include "document/DocumentSession.h"
 #include "library/LibraryManager.h"
 #include "reader/PageLayout.h"
@@ -102,6 +104,33 @@ int main(int argc, char **argv)
           "import sample PDF");
     const QString bookId = imported.value(0);
     manager.closeLibrary();
+
+    {
+        QTemporaryDir directory;
+        pano::BookmarkStore first;
+        pano::BookmarkStore second;
+        check(directory.isValid() && first.load(directory.path(), bookId) && second.load(directory.path(), bookId),
+              "two bookmark views start with the same absent file");
+        first.addBookmark(QStringLiteral("已保存"), 0, {});
+        second.addBookmark(QStringLiteral("待保存"), 1, {});
+        check(first.save(), "publish initial bookmark file");
+        const QByteArray written = pano::sha256File(first.filePath());
+        check(!second.save(&error) && !error.isEmpty() && second.isDirty()
+                  && !written.isEmpty() && pano::sha256File(first.filePath()) == written,
+              "a bookmark file created since load is preserved byte for byte");
+        QJsonObject data;
+        check(pano::readJsonObject(first.filePath(), &data, &error), "read bookmark fixture");
+        auto entries = data.value(QStringLiteral("bookmarks")).toArray();
+        entries.append(QJsonObject{});
+        data.insert(QStringLiteral("bookmarks"), entries);
+        check(pano::writeJsonObjectAtomic(first.filePath(), data, &error), "prepare partial bookmark fixture");
+        const QByteArray malformed = pano::sha256File(first.filePath());
+        check(!first.load(directory.path(), bookId, &error) && !first.isLoaded()
+                  && first.bookmarks().isEmpty() && first.addBookmark({}, 0, {}).isEmpty()
+                  && !first.save(&error) && pano::sha256File(first.filePath()) == malformed,
+              "a malformed row prevents edits and partial bookmark rewrites");
+        error.clear();
+    }
 
     auto *window = new pano::MainWindow;
     window->resize(1440, 900);

@@ -60,6 +60,8 @@ class ThemeManager : public QObject
     Q_OBJECT
 
 public:
+    static constexpr int MinUiFontSize = 8;
+    static constexpr int MaxUiFontSize = 24;
     explicit ThemeManager(QObject *parent = nullptr);
 
     static QVector<ThemeInfo> themes();

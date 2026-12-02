@@ -145,6 +145,8 @@ private:
     QStackedWidget *m_libraryPage = nullptr;
     QWidget *m_welcome = nullptr;
     QLabel *m_statusLabel = nullptr;
+    QWidget *m_statusNavigation = nullptr;
+    QWidget *m_statusZoom = nullptr;
     QVector<DocumentSession *> m_sessions;
     QHash<QString, std::shared_ptr<PendingOpen>> m_pendingOpens;
     QList<QString> m_openQueue;

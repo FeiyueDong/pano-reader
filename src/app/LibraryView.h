@@ -181,9 +181,15 @@ private:
     QComboBox *m_statusFilter = nullptr;
     QComboBox *m_modeFilter = nullptr;
     QComboBox *m_sourceFilter = nullptr;
+    QToolButton *m_filterToggle = nullptr;
+    QPushButton *m_clearFilters = nullptr;
     QLabel *m_matchCount = nullptr;
     int m_matchingBooks = 0;
     QListWidget *m_books = nullptr;
+    QWidget *m_emptyPane = nullptr;
+    QLabel *m_emptyMessage = nullptr;
+    QPushButton *m_emptyImport = nullptr;
+    QPushButton *m_emptyClear = nullptr;
     QSplitter *m_splitter = nullptr;
     QLabel *m_breadcrumb = nullptr;
     QToolButton *m_viewToggle = nullptr;

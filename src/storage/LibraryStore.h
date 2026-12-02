@@ -48,6 +48,7 @@ public:
     static bool decodeReading(const QJsonObject &root, LibraryData *data, QString *errorMessage);
     static bool loadHistoryFile(const QString &path, LibraryData *data, QString *errorMessage);
     static bool decodeHistory(const QJsonObject &root, LibraryData *data, QString *errorMessage);
+    static bool validateBookmarkEntries(const QJsonValue &entries, QString *errorMessage);
     bool readDocument(const QString &bookDirectory, BookDocument *document,
                       QString *errorMessage) const;
     bool writeDocument(const QString &bookDirectory, const BookDocument &document,

@@ -12,7 +12,7 @@
 
 namespace pano {
 
-bool readJsonObject(const QString &path, QJsonObject *object, QString *errorMessage)
+bool readJsonObject(const QString &path, QJsonObject *object, QString *errorMessage, QByteArray *digest)
 {
     if (!object)
         return false;
@@ -28,6 +28,11 @@ bool readJsonObject(const QString &path, QJsonObject *object, QString *errorMess
         return false;
     }
     const QByteArray bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError) {
+        if (errorMessage)
+            *errorMessage = file.errorString();
+        return false;
+    }
     QJsonParseError parseError{};
     const QJsonDocument document = QJsonDocument::fromJson(bytes, &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
@@ -39,10 +44,13 @@ bool readJsonObject(const QString &path, QJsonObject *object, QString *errorMess
         return false;
     }
     *object = document.object();
+    if (digest)
+        *digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
     return true;
 }
 
-bool writeJsonObjectAtomic(const QString &path, const QJsonObject &object, QString *errorMessage)
+bool writeJsonObjectAtomic(const QString &path, const QJsonObject &object, QString *errorMessage,
+                           QByteArray *digest)
 {
     const QFileInfo info(path);
     if (!ensureDirectory(info.absolutePath(), errorMessage))
@@ -68,6 +76,8 @@ bool writeJsonObjectAtomic(const QString &path, const QJsonObject &object, QStri
             *errorMessage = QStringLiteral("提交文件失败：%1").arg(path);
         return false;
     }
+    if (digest)
+        *digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
     return true;
 }
 
