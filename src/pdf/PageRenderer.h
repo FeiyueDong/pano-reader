@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
 #include <QObject>
@@ -35,6 +36,8 @@ public:
     quint64 requestPage(int pageIndex, const QSize &pixelSize);
 
     qint64 cacheBytes() const { return m_cacheBytes; }
+    qsizetype cacheEntryCount() const { return m_cache.size(); }
+    qsizetype pendingCount() const { return m_pendingById.size(); }
     qint64 cacheLimit() const { return m_cacheLimit; }
     void setCacheLimit(qint64 bytes);
 
@@ -60,6 +63,7 @@ private:
     qint64 m_cacheBytes = 0;
     qint64 m_cacheLimit = 128LL * 1024 * 1024;
     QHash<quint64, QString> m_pendingById;
+    QHash<quint64, QElapsedTimer> m_requestTimes;
     QHash<QString, quint64> m_pendingByKey;
 };
 

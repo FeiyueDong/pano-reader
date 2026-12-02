@@ -1,5 +1,7 @@
 #include "note/MarkdownPreview.h"
 
+#include "common/PerformanceTrace.h"
+
 #include "note/MarkdownRenderer.h"
 
 #include <QEvent>
@@ -103,13 +105,16 @@ void MarkdownPreview::setNoteMarkdown(const QString &markdown, const QString &ba
     options.textColor = palette().color(QPalette::Text);
     options.availableWidth = viewport()->width();
     options.dpr = devicePixelRatioF();
-    setRenderedMarkdown(MarkdownRenderer::render(markdown, baseDirectory, options),
-                        markdown, baseDirectory);
+    PerformanceTimer render("markdown_render");
+    const auto rendered = MarkdownRenderer::render(markdown, baseDirectory, options);
+    render.finish();
+    setRenderedMarkdown(rendered, markdown, baseDirectory);
 }
 
 void MarkdownPreview::setRenderedMarkdown(const MarkdownRenderResult &rendered,
                                           const QString &markdown, const QString &baseDirectory)
 {
+    PerformanceTimer layout("markdown_document_update");
     const bool sameContent = (markdown == m_lastMarkdown && baseDirectory == m_baseDirectory);
     const int oldMax = verticalScrollBar()->maximum();
     const qreal oldRatio = oldMax > 0 ? qreal(verticalScrollBar()->value()) / oldMax : 0.0;

@@ -1,5 +1,7 @@
 #include "exchange/PackageArchive.h"
 
+#include "common/PerformanceTrace.h"
+
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -320,6 +322,7 @@ bool PackageArchive::inspect(const QString &archive, QJsonObject *manifest, QStr
 bool PackageArchive::unpack(const QString &archive, const QString &destination, QJsonObject *manifest,
                              const ArchiveControl &control, QString *error)
 {
+    PerformanceTimer extraction(destination.isEmpty() ? "archive_verify_extract" : "archive_restore_extract");
     QFile file(archive);
     Zip zip(file);
     QHash<QString, Member> files;
@@ -369,6 +372,8 @@ bool PackageArchive::unpack(const QString &archive, const QString &destination, 
                 : QStringLiteral("归档成员写入或校验失败：%1（%2）").arg(name, zip.error()));
         completed += entry.offset;
     }
+    PerformanceTrace::observe("archive_extracted_bytes", completed);
+    PerformanceTrace::observe("archive_extracted_members", files.size());
     return mz_zip_reader_end(&zip.handle) || fail(error, QStringLiteral("无法关闭归档读取器。"));
 }
 
@@ -399,6 +404,7 @@ bool PackageArchive::write(const QString &target, QJsonObject manifest,
     if (!temporary.open())
         return fail(error, QStringLiteral("无法创建临时归档：%1").arg(temporary.errorString()));
     QJsonArray list;
+    PerformanceTimer streamWrite("archive_stream_write");
     {
         Zip zip(temporary);
         if (!mz_zip_writer_init_v2(&zip.handle, 0, MZ_ZIP_FLAG_WRITE_ZIP64))
@@ -453,11 +459,16 @@ bool PackageArchive::write(const QString &target, QJsonObject manifest,
             || !mz_zip_writer_end(&zip.handle) || !temporary.flush())
             return fail(error, QStringLiteral("归档清单或 ZIP64 收尾失败：%1").arg(zip.error()));
     }
+    streamWrite.finish();
+    PerformanceTrace::observe("archive_input_bytes", total);
+    PerformanceTrace::observe("archive_input_members", files.size());
+    PerformanceTrace::observe("archive_bytes", temporary.size());
     const QString staged = temporary.fileName();
     temporary.close();
     QJsonObject validated;
     if (!unpack(staged, {}, &validated, control, error) || validated != manifest)
         return false;
+    PerformanceTimer validation("archive_verify_sources");
     for (qsizetype i = 0; i < files.size(); ++i) {
         const auto &input = files.at(i);
         if (!input.filePath.isEmpty()
@@ -467,6 +478,8 @@ bool PackageArchive::write(const QString &target, QJsonObject manifest,
     }
     if (control.beforePublish && !control.beforePublish(error))
         return false;
+    validation.finish();
+    PerformanceTimer publish("archive_publish");
     const QFileInfo latest(target);
     if (control.isCancelled() || latest.exists() || latest.isSymLink()
         || QFileInfo(parent).canonicalFilePath() != parent || !QFile::rename(staged, latest.absoluteFilePath()))

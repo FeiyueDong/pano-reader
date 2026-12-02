@@ -181,6 +181,7 @@ public:
     int eraserRadius() const { return m_eraserRadius; }
 
 signals:
+    void diagnosticPagePainted(int pageIndex);
     void pageChanged(int pageIndex);
     void readingAnchorChanged();
     void zoomChanged(qreal zoom);
@@ -302,7 +303,7 @@ private:
     std::function<AnnotationStyle()> m_imagePreset;
     std::function<bool(QString *)> m_editGuard;
     bool m_annotationsReadOnly = false;
-    void paintPage(QPainter &painter, int pageIndex, const QRectF &pageRectInView, const QTransform &pageToView);
+    bool paintPage(QPainter &painter, int pageIndex, const QRectF &pageRectInView, const QTransform &pageToView);
     void paintSelectionOverlay(QPainter &painter);
     void paintSelectedAnnotationOutline(QPainter &painter);
     void paintEmptyState(QPainter &painter);

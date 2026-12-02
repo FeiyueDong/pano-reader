@@ -1,5 +1,7 @@
 #include "exchange/DataExchange.h"
 
+#include "common/PerformanceTrace.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
@@ -422,6 +424,7 @@ bool DataExchange::exportBook(const ExchangeSnapshot &snapshot, const QString &b
         [&](const BookInfo &book) { return book.id == bookId; });
     if (found == snapshot.books.cend())
         return fail(error, QStringLiteral("快照中没有该书籍。"));
+    PerformanceTimer collect("archive_collect_book");
     QVector<ArchiveInput> files;
     QJsonObject description;
     if (!collectBook(snapshot, *found, QStringLiteral("book"), mode, includeHistory, &files, &description, warnings, error))
@@ -434,6 +437,7 @@ bool DataExchange::exportBook(const ExchangeSnapshot &snapshot, const QString &b
     manifest.insert(QStringLiteral("book_id"), bookId);
     manifest.insert(QStringLiteral("books"), QJsonArray{description});
     manifest.insert(QStringLiteral("warnings"), QJsonArray::fromStringList(*warnings));
+    collect.finish();
     ArchiveControl guarded = control;
     const QString index = QDir(snapshot.root).filePath(IndexFile);
     guarded.beforePublish = [&](QString *reason) {
@@ -698,6 +702,7 @@ bool DataExchange::backupLibrary(const ExchangeSnapshot &snapshot, ExchangeMode 
     if (index.books.size() != snapshot.books.size())
         return fail(error, QStringLiteral("书库索引与快照的书籍范围不一致。"));
 
+    PerformanceTimer collect("archive_collect_library");
     QVector<ArchiveInput> inputs{{IndexFile, source.filePath(IndexFile), {},
         QString::fromLatin1(snapshot.indexFingerprint.toHex())}};
     if (!inspectAuxiliary(source, index, warnings, &inputs, error))
@@ -721,6 +726,7 @@ bool DataExchange::backupLibrary(const ExchangeSnapshot &snapshot, ExchangeMode 
     manifest.insert(QStringLiteral("books"), descriptions);
     manifest.insert(QStringLiteral("warnings"), QJsonArray::fromStringList(*warnings));
 
+    collect.finish();
     ArchiveControl guarded = control;
     guarded.beforePublish = [&](QString *reason) {
         if (!transactionsClear(source))
@@ -781,6 +787,7 @@ bool DataExchange::restoreLibrary(const QString &archive, const QString &destina
         if (warning.isString())
             warnings->append(warning.toString());
     }
+    PerformanceTimer relationships("archive_restore_validate_models");
     if (!stageLibraryContents(newRoot, manifest, warnings, control, error))
         return false;
     warnings->removeDuplicates();
@@ -797,6 +804,8 @@ bool DataExchange::restoreLibrary(const QString &archive, const QString &destina
         if (!writeJsonObjectAtomic(index, raw, error))
             return false;
     }
+    relationships.finish();
+    PerformanceTimer publish("archive_restore_publish");
     QFileInfo latest(destination);
     if (control.isCancelled() || latest.exists() || latest.isSymLink()
         || !canonicalPath(parent) || !QDir().rename(staged.path(), latest.absoluteFilePath()))

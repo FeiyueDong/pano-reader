@@ -1,5 +1,9 @@
 #include "reader/PdfView.h"
 
+#include "common/PerformanceTrace.h"
+
+#include <QScopeGuard>
+
 #include "annotation/AnnotationCommands.h"
 #include "annotation/AnnotationGeometry.h"
 #include "annotation/AnnotationRenderer.h"
@@ -167,6 +171,7 @@ bool PdfView::openFile(const QString &filePath, QString *errorMessage,
     }
 
     m_pageSizes.clear();
+    PerformanceTimer geometry("page_geometry");
     m_pageSizes.reserve(m_document.pageCount());
     for (int i = 0; i < m_document.pageCount(); ++i) {
         QSizeF size = m_document.pagePointSize(i);
@@ -175,6 +180,7 @@ bool PdfView::openFile(const QString &filePath, QString *errorMessage,
         m_pageSizes.append(size);
     }
 
+    geometry.finish();
     m_renderer.setDocument(&m_document);
     m_annotations.clear();
     m_undoStack.clear();
@@ -182,6 +188,7 @@ bool PdfView::openFile(const QString &filePath, QString *errorMessage,
     m_textSelection.reset();
     m_textSelectionPage = -1;
 
+    PerformanceTimer layout("initial_layout");
     m_layout.setViewportSize(viewport()->size());
     m_layout.setRotation(0);
     m_layout.setZoom(1.0);
@@ -192,6 +199,7 @@ bool PdfView::openFile(const QString &filePath, QString *errorMessage,
     m_fitPending = true;
     m_zoomMode = ZoomMode::FitPage;
     fitPage();
+    layout.finish();
 
     emit annotationSelectionChanged(QString());
     emit documentChanged();
@@ -940,7 +948,8 @@ void PdfView::resizeEvent(QResizeEvent *event)
 
 void PdfView::paintEvent(QPaintEvent *event)
 {
-    Q_UNUSED(event);
+    PerformanceTimer paint("viewport_paint");
+    const bool tracing = PerformanceTrace::current();
     QPainter painter(viewport());
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
@@ -955,14 +964,27 @@ void PdfView::paintEvent(QPaintEvent *event)
     const int scrollY = verticalScrollBar()->value();
     const QRectF viewportRect(scrollX, scrollY, viewport()->width(), viewport()->height());
 
+    int visiblePages = 0;
+    int annotationsDrawn = 0;
+    if (tracing) {
+        PerformanceTrace::observe("paint_pages_visited", m_pageSizes.size());
+        PerformanceTrace::observe("paint_annotations_visited", m_annotations.annotations().size());
+    }
+    PerformanceTimer pagePaint("viewport_page_images");
     for (int page = 0; page < m_pageSizes.size(); ++page) {
         const QRectF contentRect = m_layout.pageRect(page);
         if (!contentRect.intersects(viewportRect))
             continue;
         const QRectF pageRectInView = contentRect.translated(-scrollX, -scrollY);
         const QTransform pageToView = pageToViewTransform(page);
-        paintPage(painter, page, pageRectInView, pageToView);
+        const bool drewImage = paintPage(painter, page, pageRectInView, pageToView);
+        if (tracing) {
+            ++visiblePages;
+            if (drewImage && event->region().intersects(pageRectInView.toAlignedRect()))
+                emit diagnosticPagePainted(page);
+        }
     }
+    pagePaint.finish();
 
     for (auto it = m_searchHighlights.constBegin(); it != m_searchHighlights.constEnd(); ++it) {
         const int page = it.key();
@@ -986,6 +1008,7 @@ void PdfView::paintEvent(QPaintEvent *event)
     paintMultiPointPreview(painter);
     paintSelectionOverlay(painter);
 
+    PerformanceTimer annotationPaint("viewport_annotations");
     for (const Annotation &annotation : m_annotations.annotations()) {
         if (annotation.pageIndex < 0 || annotation.pageIndex >= m_pageSizes.size())
             continue;
@@ -999,8 +1022,18 @@ void PdfView::paintEvent(QPaintEvent *event)
             continue;
         const QTransform pageToView = pageToViewTransform(annotation.pageIndex);
         const QRectF pageViewRect = pageRectInView(annotation.pageIndex);
-        AnnotationRenderer::paint(painter, annotation, pageToView, pageViewRect,
-                                  devicePixelRatioF(), imageForAnnotation(annotation));
+        const auto image = imageForAnnotation(annotation);
+        AnnotationRenderer::paint(painter, annotation, pageToView, pageViewRect, devicePixelRatioF(), image);
+        if (tracing) {
+            ++annotationsDrawn;
+            if (!image.isNull()) {
+                const auto target = pageToView.mapRect(annotation.rect).size() * devicePixelRatioF();
+                PerformanceTrace::observe("annotation_image_display_width_px", qRound(target.width()));
+                PerformanceTrace::observe("annotation_image_display_height_px", qRound(target.height()));
+                if (target.width() > image.width() || target.height() > image.height())
+                    PerformanceTrace::count("annotation_image_display_upscales");
+            }
+        }
     }
 
     const bool previewingNewStroke = (m_dragMode == DragMode::DrawShape
@@ -1017,9 +1050,14 @@ void PdfView::paintEvent(QPaintEvent *event)
     }
 
     paintSelectedAnnotationOutline(painter);
+    annotationPaint.finish();
+    if (tracing) {
+        PerformanceTrace::observe("paint_visible_pages", visiblePages);
+        PerformanceTrace::observe("paint_annotations_drawn", annotationsDrawn);
+    }
 }
 
-void PdfView::paintPage(QPainter &painter, int pageIndex, const QRectF &pageViewRect,
+bool PdfView::paintPage(QPainter &painter, int pageIndex, const QRectF &pageViewRect,
                         const QTransform &pageToView)
 {
     painter.save();
@@ -1058,6 +1096,7 @@ void PdfView::paintPage(QPainter &painter, int pageIndex, const QRectF &pageView
     painter.setBrush(Qt::NoBrush);
     painter.drawRect(pageViewRect.adjusted(0.5, 0.5, -0.5, -0.5));
     painter.restore();
+    return !image.isNull();
 }
 
 void PdfView::paintSelectionOverlay(QPainter &painter)
@@ -2024,10 +2063,24 @@ QString PdfView::annotationAt(const QPointF &viewPos, int *handleIndex) const
     const qreal tolerance = qMax(2.0, 6.0 / m_layout.zoom());
 
     const QVector<Annotation> &items = m_annotations.annotations();
+    PerformanceTimer hitTime("annotation_hit_test");
+    const bool tracing = PerformanceTrace::current();
+    int visited = 0;
+    int candidates = 0;
+    const auto record = qScopeGuard([&] {
+        if (tracing) {
+            PerformanceTrace::observe("hit_visited", visited);
+            PerformanceTrace::observe("hit_candidates", candidates);
+        }
+    });
     for (int i = items.size() - 1; i >= 0; --i) {
         const Annotation &annotation = items.at(i);
+        if (tracing)
+            ++visited;
         if (annotation.pageIndex != pageIndex)
             continue;
+        if (tracing)
+            ++candidates;
         if (annotation.type == AnnotationType::NotePoint) {
             if (noteHitAtViewPos(annotation, viewPos))
                 return annotation.id;
@@ -2340,8 +2393,13 @@ QImage PdfView::regionImage() const
     for (const Annotation &annotation : m_annotations.annotations()) {
         if (annotation.pageIndex != m_regionSelectionPage)
             continue;
+        const auto image = imageForAnnotation(annotation);
         AnnotationRenderer::paint(painter, annotation, pageToImage,
-                                  QRectF(QPointF(0, 0), pagePixels), 1.0, imageForAnnotation(annotation));
+                                  QRectF(QPointF(0, 0), pagePixels), 1.0, image);
+        if (!image.isNull() && PerformanceTrace::current()) {
+            PerformanceTrace::observe("annotation_image_region_input_width_px", image.width());
+            PerformanceTrace::observe("annotation_image_region_input_height_px", image.height());
+        }
     }
     painter.end();
     const QRect crop = QRectF(region.left() * scale, region.top() * scale,

@@ -1,4 +1,6 @@
 #include "app/MainWindow.h"
+
+#include "common/PerformanceTrace.h"
 #include "app/NoteEditDialog.h"
 #include "note/MarkdownPreview.h"
 
@@ -536,8 +538,11 @@ bool MainWindow::openBook(const QString &bookId, QString *errorMessage)
 
     BookInfo book;
     book.id = bookId;
+    PerformanceTimer setup("session_workspace_construct");
     auto *session = new DocumentSession(m_manager, book, m_settings, this);
+    setup.finish();
     QString error;
+    PerformanceTimer sessionLoad("session_load");
     if (!session->load(&error)) {
         delete session;
         if (errorMessage)
@@ -550,6 +555,7 @@ bool MainWindow::openBook(const QString &bookId, QString *errorMessage)
         qInfo().noquote() << QStringLiteral("[PANO_TIMING] session loaded pages=%1 ms=%2")
                                  .arg(session->view()->pageCount())
                                  .arg(openTimer.elapsed());
+    sessionLoad.finish();
     session->setUpgradeConfirmation([this, session] {
         return QMessageBox::question(this, tr("升级标注文件"),
             tr("编辑《%1》前需要升级标注协议。PANO 会先保留旧文件备份。"
@@ -557,7 +563,9 @@ bool MainWindow::openBook(const QString &bookId, QString *errorMessage)
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
     });
     session->setAutosaveSeconds(m_settings->settings().autosaveSeconds);
+    PerformanceTimer workspace("workspace_attach");
     attachSession(session);
+    workspace.finish();
     if (!session->canEditReadingData())
         setStatus(tr("原文阅读可用，标注与笔记受保护：%1").arg(session->readingProtection()));
     if (timing)

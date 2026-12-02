@@ -1,5 +1,7 @@
 #include "document/DocumentSession.h"
 
+#include "common/PerformanceTrace.h"
+
 #include <QCryptographicHash>
 #include <QFile>
 #include <QDir>
@@ -196,6 +198,7 @@ bool DocumentSession::load(QString *errorMessage)
         qInfo().noquote() << QStringLiteral("[PANO_TIMING] pdf verified and opened ms=%1 pages=%2")
                                  .arg(timer.elapsed()).arg(view()->pageCount());
 
+    PerformanceTimer reading("reading_load");
     QString protection;
     if (!loadReadingModels(&protection))
         m_readingProtection = protection.isEmpty() ? tr("阅读数据无法验证。") : protection;
@@ -207,6 +210,7 @@ bool DocumentSession::load(QString *errorMessage)
     if (!m_bookmarkStore.load(bookDirectory(), m_book.id, &bookmarkError))
         emit statusMessage(bookmarkError);
 
+    reading.finish();
     if (m_settings)
         view()->setWheelTurnsPage(m_settings->settings().wheelTurnsPage);
 
@@ -282,6 +286,9 @@ bool DocumentSession::loadReadingModels(QString *errorMessage)
         return false;
     }
     m_annotationsFingerprint = fingerprint;
+    PerformanceTimer validate("reading_model_parse_validate");
+    PerformanceTrace::observe("reading_annotations", annotations.size());
+    PerformanceTrace::observe("reading_notes", noteObjects.size());
 
     QVector<Annotation> parsed;
     parsed.reserve(annotations.size());
@@ -366,6 +373,8 @@ bool DocumentSession::loadReadingModels(QString *errorMessage)
         return false;
     }
 
+    validate.finish();
+    PerformanceTimer publish("reading_model_publish");
     view()->annotations()->setAnnotations(parsed);
     m_notes.setNotes(parsedNotes.notes());
     m_noteTree = parsedTree;
@@ -1350,12 +1359,26 @@ QByteArray DocumentSession::annotationImageBytes(const QString &relativePath) co
 
 QImage DocumentSession::annotationImage(const QString &relativePath)
 {
-    if (const auto *cached = m_annotationImages.object(relativePath))
+    if (const auto *cached = m_annotationImages.object(relativePath)) {
+        PerformanceTrace::count("annotation_image_hits");
         return *cached;
-    auto image = AnnotationImage::decode(annotationImageBytes(relativePath), 2048);
+    }
+    PerformanceTrace::count("annotation_image_misses");
+    PerformanceTimer decode("annotation_image_read_decode");
+    const QByteArray bytes = annotationImageBytes(relativePath);
+    auto image = AnnotationImage::decode(bytes, 2048);
+    decode.finish();
     if (image.isNull())
         qWarning().noquote() << tr("图片资源缺失或损坏") << m_book.id << relativePath;
     m_annotationImages.insert(relativePath, new QImage(image), qMax(1, int(image.sizeInBytes() / 1024)));
+    if (PerformanceTrace::current()) {
+        PerformanceTrace::observe("annotation_image_input_bytes", bytes.size());
+        PerformanceTrace::observe("annotation_image_decoded_width_px", image.width());
+        PerformanceTrace::observe("annotation_image_decoded_height_px", image.height());
+        PerformanceTrace::observe("annotation_image_cache_entries", m_annotationImages.size());
+        PerformanceTrace::observe("annotation_image_cache_kib", m_annotationImages.totalCost());
+        PerformanceTrace::observe("annotation_image_cache_limit_kib", m_annotationImages.maxCost());
+    }
     return image;
 }
 
@@ -1399,6 +1422,7 @@ void DocumentSession::invalidateAnnotationImage(const QString &relativePath)
 
 QByteArray DocumentSession::annotationsFingerprint() const
 {
+    PerformanceTimer hash("reading_fingerprint");
     const QString path = QDir(bookDirectory()).filePath(QStringLiteral("annotations.json"));
     return QFileInfo(path).isSymLink() ? QByteArray() : sha256File(path);
 }

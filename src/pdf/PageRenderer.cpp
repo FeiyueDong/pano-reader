@@ -1,4 +1,6 @@
 #include "pdf/PageRenderer.h"
+
+#include "common/PerformanceTrace.h"
 #include "pdf/PdfDocument.h"
 
 #include <QtGlobal>
@@ -24,6 +26,7 @@ void PageRenderer::setDocument(PdfDocument *document)
     m_renderer.setDocument(nullptr);
     m_document = document;
     m_pendingById.clear();
+    m_requestTimes.clear();
     m_pendingByKey.clear();
     m_renderer.setDocument(document ? document->pdf() : nullptr);
     clearCache();
@@ -56,6 +59,7 @@ QImage PageRenderer::cachedImageAnySize(int pageIndex) const
             bestArea = area;
         }
     }
+    PerformanceTrace::count(best.isNull() ? "page_fallback_misses" : "page_fallback_hits");
     return best;
 }
 
@@ -68,8 +72,11 @@ QImage PageRenderer::cachedImage(int pageIndex, const QSize &pixelSize)
 {
     const QString key = cacheKey(pageIndex, pixelSize);
     const auto it = m_cache.constFind(key);
-    if (it == m_cache.constEnd())
+    if (it == m_cache.constEnd()) {
+        PerformanceTrace::count("page_exact_misses");
         return QImage();
+    }
+    PerformanceTrace::count("page_exact_hits");
     touch(key);
     return it.value();
 }
@@ -86,14 +93,26 @@ quint64 PageRenderer::requestPage(int pageIndex, const QSize &pixelSize)
         touch(key);
         return 0;
     }
-    if (m_pendingByKey.contains(key))
+    if (m_pendingByKey.contains(key)) {
+        PerformanceTrace::count("page_requests_coalesced");
         return m_pendingByKey.value(key);
+    }
 
+    QElapsedTimer submitted;
+    if (PerformanceTrace::current())
+        submitted.start();
     const quint64 id = m_renderer.requestPage(pageIndex, pixelSize);
-    if (id == 0)
+    if (id == 0) {
+        PerformanceTrace::count("page_requests_rejected");
         return 0;
+    }
     m_pendingByKey.insert(key, id);
     m_pendingById.insert(id, key);
+    if (submitted.isValid()) {
+        m_requestTimes.insert(id, submitted);
+        PerformanceTrace::count("page_requests_submitted");
+        PerformanceTrace::observe("page_requests_pending", m_pendingById.size());
+    }
     return id;
 }
 
@@ -105,12 +124,20 @@ void PageRenderer::onPageRendered(int pageIndex, QSize imageSize, const QImage &
     const QString key = m_pendingById.value(requestId);
     if (key.isEmpty()) {
         // Result from a previous document or a coalesced duplicate: drop it.
+        PerformanceTrace::count("page_results_untracked");
         return;
     }
     m_pendingById.remove(requestId);
     m_pendingByKey.remove(key);
+    const bool success = !image.isNull() && m_document;
+    if (!m_requestTimes.isEmpty()) {
+        const auto elapsed = m_requestTimes.take(requestId);
+        if (auto *trace = PerformanceTrace::current(); elapsed.isValid() && trace)
+            trace->duration(success ? "page_request_delivery" : "page_request_failure", elapsed.nsecsElapsed());
+    }
 
-    if (image.isNull() || !m_document) {
+    if (!success) {
+        PerformanceTrace::count("page_results_failed");
         emit pageFailed(pageIndex, imageSize, requestId);
         return;
     }
@@ -126,6 +153,10 @@ void PageRenderer::onPageRendered(int pageIndex, QSize imageSize, const QImage &
     }
     touch(key);
     trimCache();
+    if (PerformanceTrace::current()) {
+        PerformanceTrace::observe("page_cache_bytes", m_cacheBytes);
+        PerformanceTrace::observe("page_cache_entries", m_cache.size());
+    }
     emit cacheChanged();
     emit pageReady(pageIndex, imageSize, image, requestId);
 }
@@ -143,6 +174,7 @@ void PageRenderer::dropEntry(const QString &key)
         return;
     m_cacheBytes -= it.value().sizeInBytes();
     m_cache.erase(it);
+    PerformanceTrace::count("page_cache_evictions");
     m_lru.removeAll(key);
 }
 

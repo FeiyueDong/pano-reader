@@ -15,6 +15,7 @@ target("pano-open-timing")
     add_files(path.join(os.projectdir(), "resources", "resources.qrc"))
     add_frameworks("QtCore", "QtGui", "QtWidgets", "QtPdf", "QtSvg", "QtXml")
     add_deps("pano-app")
+    add_defines('PANO_PERFORMANCE_BUILD_MODE="' .. get_config("mode") .. '"')
     add_includedirs(project_src)
     set_encodings("utf-8")
     if qt_prefix then add_rpathdirs(path.join(qt_prefix, "lib")) end

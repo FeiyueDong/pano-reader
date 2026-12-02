@@ -65,6 +65,9 @@ public:
     bool saveNow(QString *errorMessage = nullptr);
     void setUpgradeConfirmation(std::function<bool()> confirm) { m_confirmUpgrade = std::move(confirm); }
     QImage annotationImage(const QString &relativePath);
+    qsizetype annotationImageCacheEntries() const { return m_annotationImages.size(); }
+    qsizetype annotationImageCacheKiB() const { return m_annotationImages.totalCost(); }
+    qsizetype annotationImageCacheLimitKiB() const { return m_annotationImages.maxCost(); }
     QByteArray annotationImageBytes(const QString &relativePath) const;
     QString importAnnotationImage(const QByteArray &bytes, QSize *size, QString *error);
     void discardUnpublishedAnnotationImage(const QString &relativePath);

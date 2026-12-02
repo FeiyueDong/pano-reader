@@ -1,5 +1,7 @@
 #include "app/LibraryView.h"
 
+#include "common/PerformanceTrace.h"
+
 #include <QApplication>
 #include <QComboBox>
 #include <QCheckBox>
@@ -59,6 +61,7 @@ QString humanSize(qint64 bytes)
 
 QIcon coverIcon(const BookInfo &book, const QSize &target, const QPalette &palette, quint64 revision)
 {
+    PerformanceTimer icon("library_cover_icon");
     const QFileInfo cover(book.coverPath);
     const QString key = QStringLiteral("pano:cover:%1:%2:%3:%4:%5:%6")
         .arg(book.coverPath.isEmpty() ? book.id + book.title : book.coverPath)
@@ -386,7 +389,9 @@ void LibraryView::refresh()
         refreshInfo();
         return;
     }
+    PerformanceTimer cache("library_collect_book_info");
     m_bookCache = m_manager->books(true, false);
+    cache.finish();
     rebuildNavigation();
     refreshBooks();
 }
@@ -675,6 +680,8 @@ void LibraryView::refreshBooks()
 {
     if (m_busy || !m_manager || !m_manager->isOpen())
         return;
+    PerformanceTimer refresh("library_refresh_books");
+    PerformanceTimer filtering("library_filter_sort");
     const QStringList keepIds = selectedBookIds();
     const QSet<QString> kept(keepIds.begin(), keepIds.end());
     const QListWidgetItem *current = m_books->currentItem();
@@ -780,6 +787,8 @@ void LibraryView::refreshBooks()
         return a.name.localeAwareCompare(b.name) < 0;
     });
 
+    filtering.finish();
+    PerformanceTimer list("library_list_update");
     QSignalBlocker blocker(m_books);
     m_books->clear();
     for (const ShelfRecord &shelf : folders) {
@@ -837,6 +846,7 @@ void LibraryView::refreshBooks()
         empty->setSizeHint(QSize(0, 120));
     }
     m_matchingBooks = filtered.size();
+    PerformanceTrace::observe("library_matching_books", m_matchingBooks);
     refreshInfo();
 }
 

@@ -1,5 +1,7 @@
 #include "library/LibraryManager.h"
 
+#include "common/PerformanceTrace.h"
+
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
@@ -141,6 +143,7 @@ bool LibraryManager::isManagedReferencePath(const QString &canonicalPath) const
 
 void LibraryManager::refreshSourceStatus(BookInfo *book) const
 {
+    PerformanceTrace::count("library_source_status_checks");
     if (!book->schemaVersion)
         return;
     BookDocument document;

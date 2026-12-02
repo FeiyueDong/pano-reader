@@ -214,10 +214,34 @@ xmake f -c -m debug --qt=/path/to/Qt/6.x.y/gcc_64 --build_tests=y --build_tools=
 xmake -j4
 # 探针源文件位于 tests/
 
-# 性能诊断
-xmake f -c -m debug --qt=/path/to/Qt/6.x.y/gcc_64 --build_tests=n --build_tools=y
+# 性能诊断（先准备与 Release 匹配的 SARibbon）
+xmake f -c -m release --qt=/path/to/Qt/6.x.y/gcc_64 --build_tests=n --build_tools=y
 xmake -j4
 ```
+
+Release 性能测量使用 `pano-open-timing`。它通过离屏视口运行正式路径，使用
+只读输入 PDF、临时书库和独立配置，并输出 JSON。正式程序默认关闭这些诊断。
+
+```bash
+mkdir -p build/performance
+build/linux/x86_64/release/pano-open-timing /path/to/book.pdf \
+  --target 5 --runs 3 --steps 120 --timeout-ms 20000 --output build/performance/book.json
+
+# 生成合成 PDF 并按 P01–P08 运行。需要 Python 3.9 或更高版本。
+python3 tools/run_performance.py build/linux/x86_64/release/pano-open-timing
+```
+
+- `--scenario reader|library|exchange` 选择阅读会话、书库或归档。
+  `--books` 控制映射书籍或标签数，`--annotations`、`--dense` 和 `--notes`
+  控制正式阅读模型规模。目标页以 0 为起点。用 `--help` 查看上限和默认值。
+- 默认结果打印到标准输出。单次指定的输出文件须尚不存在。批量脚本为每次执行创建
+  独立的 `build/performance/<run-id>/`，记录样本、工况、提交、构建和环境信息。
+  输入 PDF 始终只读，结果不保存其路径或正文。失败原因可能含临时路径，提交前需脱敏。
+- 首屏须收到目标页有效图像并实际参与视口绘制。超时会返回失败并保留已测阶段，
+  缺失值记为 null。渲染请求计时涵盖 Qt 排队至 PANO 收到结果。离屏绘制耗时不用于
+  推算桌面 FPS。系统页缓存未清理。详细口径见 [性能诊断开发记录](docs/development/log/phase4.2.1-results.md)。
+- `pano-pdf-timing` 继续用于 Qt PDF 的同步加载、页几何和首页渲染对照。
+  `PANO_OPEN_TIMING=1` 仍可开启正式应用已有的文本打开日志。
 
 ```bash
 # Phase 0 PDF Demo（targets 以 pano-demo- 开头）

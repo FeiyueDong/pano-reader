@@ -1,5 +1,7 @@
 #include "storage/LibraryStore.h"
 
+#include "common/PerformanceTrace.h"
+
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -298,10 +300,12 @@ bool LibraryStore::open(const QString &rootPath, LibraryData *data, QString *err
 
     LibraryData loaded;
     loaded.rootPath = absoluteRoot;
+    PerformanceTimer index("library_index_read_parse");
     if (!loadLibraryFile(libraryPath, &loaded, errorMessage)) {
         releaseLock();
         return false;
     }
+    index.finish();
     const QString shelvesPath = root.filePath(QStringLiteral("shelves/shelves.json"));
     const QString readingPath = root.filePath(QStringLiteral("state/reading.json"));
     const QString historyPath = root.filePath(QStringLiteral("state/history.json"));
@@ -790,6 +794,7 @@ bool LibraryStore::readDocument(const QString &bookDirectory, BookDocument *docu
         return false;
     }
     QJsonObject root;
+    PerformanceTrace::count("library_document_reads");
     return readManifest(QDir(directory).filePath(QStringLiteral("document.json")),
                         &root, document, errorMessage);
 }
@@ -934,9 +939,13 @@ bool LibraryStore::readReadingData(const QString &bookDirectory, const QString &
     }
     if (!QFileInfo::exists(path))
         return true;
+    PerformanceTimer parse("reading_json_read_parse");
+    if (PerformanceTrace::current())
+        PerformanceTrace::observe("reading_json_bytes", QFileInfo(path).size());
     QJsonObject root;
     if (!readJsonObject(path, &root, errorMessage))
         return false;
+    parse.finish();
     const int version = root.value(QStringLiteral("schema_version")).toInt(-1);
     if (root.value(QStringLiteral("format")).toString() != QLatin1String("pano-annotations")
         || (version != 3 && version != 4)) {
@@ -1006,7 +1015,14 @@ bool LibraryStore::writeReadingData(const QString &bookDirectory, const QString 
             *errorMessage = QStringLiteral("annotations.json 不能是符号链接。");
         return false;
     }
-    return writeJsonObjectAtomic(path, root, errorMessage);
+    PerformanceTimer write("reading_json_serialize_commit");
+    const bool saved = writeJsonObjectAtomic(path, root, errorMessage);
+    if (saved) {
+        PerformanceTrace::count("reading_json_writes");
+        if (PerformanceTrace::current())
+            PerformanceTrace::observe("reading_json_written_bytes", QFileInfo(path).size());
+    }
+    return saved;
 }
 
 QString LibraryStore::absoluteBookDirectory(const QString &bookDirectory) const

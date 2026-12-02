@@ -1,5 +1,7 @@
 #include "pdf/PdfDocument.h"
 
+#include "common/PerformanceTrace.h"
+
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
@@ -57,6 +59,7 @@ bool PdfDocument::load(const QString &filePath, QString *errorMessage,
     if (!m_source.open(QIODevice::ReadOnly))
         return fail(tr("无法读取文件：%1").arg(m_source.errorString()));
 
+    PerformanceTimer sourceTimer("source_hash");
     QCryptographicHash hash(QCryptographicHash::Sha256);
     if (!hash.addData(&m_source) || !m_source.seek(0))
         return fail(tr("读取文件用于校验时失败。"));
@@ -65,14 +68,18 @@ bool PdfDocument::load(const QString &filePath, QString *errorMessage,
     if (!expectedSha256.isEmpty() && sha256.compare(expectedSha256, Qt::CaseInsensitive) != 0)
         return fail(tr("源文件内容已变化（SHA-256 不匹配）。为避免错误绑定，本次不打开。"));
 
+    sourceTimer.finish();
+
     // Load the file handle used for validation, so a replacement at the same
     // path cannot be opened between validation and parsing.
+    PerformanceTimer loadTimer("pdf_load");
     m_pdf.load(&m_source);
     if (m_pdf.error() != QPdfDocument::Error::None)
         return fail(pdfErrorText(m_pdf.error()));
     if (m_pdf.pageCount() <= 0)
         return fail(tr("PDF 中没有可显示的页面。"));
 
+    loadTimer.finish();
     m_sha256 = sha256;
     m_fileSize = m_source.size();
     m_filePath = info.absoluteFilePath();
