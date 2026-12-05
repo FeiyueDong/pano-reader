@@ -19,8 +19,11 @@
 #include <QMenu>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPdfWriter>
 #include <QScrollBar>
 #include <QListWidget>
+#include <QSplitter>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QToolButton>
@@ -753,6 +756,68 @@ int main(int argc, char **argv)
         QApplication::sendEvent(window, &escape);
         waitFor(120);
         check(!window->isFullScreen(), "second Esc exits fullscreen");
+    }
+
+    {
+        QTemporaryDir fixture;
+        const QString pdf = fixture.filePath(QStringLiteral("thumbnail-scroll.pdf"));
+        constexpr int pages = 36;
+        {
+            QPdfWriter writer(pdf);
+            QPainter painter(&writer);
+            for (int page = 0; page < pages && painter.isActive(); ++page) {
+                if (page > 0 && !writer.newPage())
+                    break;
+                painter.drawText(QPoint(400, 400), QString::number(page + 1));
+            }
+        }
+
+        auto *library = window->findChild<pano::LibraryManager *>();
+        QStringList ids;
+        const bool opened = fixture.isValid() && library
+            && library->importBooks({pdf}, pano::ImportMode::Copy, false, &ids, nullptr, &error)
+            && ids.size() == 1 && window->openBook(ids.first(), &error);
+        check(opened, "open a multipage document for thumbnail scrolling");
+        if (opened) {
+            auto *documentTabs = window->findChild<QTabWidget *>(QStringLiteral("documentTabs"));
+            auto *reader = qobject_cast<pano::ReaderWorkspace *>(documentTabs->currentWidget());
+            auto *splitter = qobject_cast<QSplitter *>(reader->view()->parentWidget());
+            QListWidget *thumbnails = nullptr;
+            for (auto *tabs : reader->findChildren<QTabWidget *>()) {
+                const int tab = tabs->indexOf(tabs->findChild<QListWidget *>(
+                    QStringLiteral("readerThumbnails")));
+                if (tab >= 0) {
+                    thumbnails = qobject_cast<QListWidget *>(tabs->widget(tab));
+                    tabs->setCurrentIndex(tab);
+                    break;
+                }
+            }
+            waitFor(100);
+            splitter->widget(0)->setMinimumWidth(420);
+            splitter->setSizes({430, 620, 300});
+            waitFor(350);
+            auto *last = thumbnails ? thumbnails->item(pages - 1) : nullptr;
+            if (last) {
+                const auto placeholder = last->icon().cacheKey();
+                const auto left = thumbnails->visualItemRect(thumbnails->item(0));
+                const auto right = thumbnails->visualItemRect(thumbnails->item(1));
+                if (left.top() != right.top()) {
+                    std::printf("  thumbnail viewport=%d, cell=%d, first item tops=%d,%d\n",
+                                thumbnails->viewport()->width(), thumbnails->gridSize().width(),
+                                left.top(), right.top());
+                }
+                check(left.top() == right.top() && left.left() < right.left(),
+                      "the thumbnail fixture uses multiple columns");
+                auto *scrollbar = thumbnails->verticalScrollBar();
+                scrollbar->setValue(scrollbar->maximum());
+                for (int i = 0; i < 80 && last->icon().cacheKey() == placeholder; ++i)
+                    waitFor(25);
+                check(last->icon().cacheKey() != placeholder && reader->view()->currentPage() == 0,
+                      "scrolling the thumbnail grid renders the last page without navigating the PDF");
+            } else {
+                check(false, "the thumbnail list contains all fixture pages");
+            }
+        }
     }
 
     std::printf("%s (%d failures)\n", failures == 0 ? "phase2 probe passed" : "phase2 probe failed",

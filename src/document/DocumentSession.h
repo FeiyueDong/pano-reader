@@ -129,6 +129,8 @@ public:
     void discardDraftAssets(const QStringList &relativePaths);
 
     ReadingState readingState() const;
+    const QString &readingPositionSaveError() const { return m_readingPositionSaveError; }
+    QStringList readingSaveWarnings() const;
     void setZoomMode(ZoomMode mode);
     void setAutosaveSeconds(int seconds);
     ZoomMode zoomMode() const { return m_zoomMode; }
@@ -139,6 +141,7 @@ signals:
     void titleChanged(const QString &title);
     void statusMessage(const QString &message);
     void saveFailed(const QString &message);
+    void readingSaveWarningsChanged();
     void readingDataChanged();
 
 private slots:
@@ -160,7 +163,6 @@ private:
                                const NoteTree &tree, QString *errorMessage) const;
     void restoreReadingModels(const QVector<Annotation> &annotations, const QVector<Note> &notes,
                               const NoteTree &tree);
-    void captureReadingState();
     void saveReadingState();
     QByteArray annotationsFingerprint() const;
     bool saveReadingData(const QJsonArray &annotations, const QJsonArray &notes,
@@ -169,6 +171,8 @@ private:
     bool validateContentGeometry(const Annotation &annotation, QString *error) const;
 
     QString m_readingProtection;
+    QString m_readingPositionSaveError;
+    QString m_historySaveError;
     int m_annotationSchema = 0;
     QString m_schemaBackup;
     std::function<bool()> m_confirmUpgrade;

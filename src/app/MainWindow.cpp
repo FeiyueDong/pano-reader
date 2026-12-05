@@ -578,8 +578,7 @@ void MainWindow::attachSession(DocumentSession *session, QWidget *loadingTab)
         {
             const QSignalBlocker blocker(m_tabs);
             m_tabs->removeTab(index);
-            const int added = m_tabs->insertTab(index, session->workspace(), session->title());
-            m_tabs->setTabToolTip(added, session->book().pdfPath);
+            m_tabs->insertTab(index, session->workspace(), session->title());
             m_tabs->setCurrentWidget(selected == loadingTab ? session->workspace() : selected);
         }
         if (selected == loadingTab)
@@ -595,7 +594,6 @@ void MainWindow::attachSession(DocumentSession *session, QWidget *loadingTab)
 void MainWindow::addReaderTab(DocumentSession *session)
 {
     const int index = m_tabs->addTab(session->workspace(), session->title());
-    m_tabs->setTabToolTip(index, session->book().pdfPath);
     m_tabs->setCurrentIndex(index);
 }
 
@@ -616,6 +614,11 @@ void MainWindow::connectSession(DocumentSession *session)
     connect(session, &DocumentSession::saveFailed, this, [this, session](const QString &message) {
         if (session == currentSession())
             setStatus(message);
+    });
+    connect(session, &DocumentSession::readingSaveWarningsChanged, this, [this, session] {
+        updateTabTitle(session);
+        if (session == currentSession())
+            updateSessionStatus();
     });
     connect(session->workspace(), &ReaderWorkspace::statusMessage, this,
             [this, session](const QString &message) {
@@ -748,16 +751,20 @@ bool MainWindow::saveSession(DocumentSession *session, bool promptOnFailure)
         return true;
     // Save commands only persist formal data. A note draft is owned by the
     // editor and is handled by prepareToClose() on destructive lifecycle paths.
-    if (!session->isDirty())
+    if (!session->isDirty() && m_manager->store()->snapshotReadOnly())
         return true;
     QString error;
-    if (session->saveNow(&error))
-        return true;
+    const bool saved = session->saveNow(&error);
+    if (saved) {
+        if (session->readingPositionSaveError().isEmpty())
+            return true;
+        error = tr("阅读位置保存失败：%1").arg(session->readingPositionSaveError());
+    }
     if (!promptOnFailure)
         return false;
     const auto answer = QMessageBox::warning(
         this, tr("保存失败"),
-        tr("无法保存《%1》的修改：\n\n%2\n\n如果继续关闭，未保存的修改会丢失。")
+        tr("无法保存《%1》：\n\n%2\n\n如果继续关闭，本次未写入的修改会丢失。")
             .arg(session->title(), error),
         QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel);
     return answer == QMessageBox::Discard;
@@ -902,6 +909,9 @@ void MainWindow::updateTabTitle(DocumentSession *session)
     m_tabs->setTabText(index, session->isDirty()
                                  ? tr("%1 *").arg(session->title())
                                  : session->title());
+    QStringList details{session->book().pdfPath};
+    details.append(session->readingSaveWarnings());
+    m_tabs->setTabToolTip(index, details.join(QLatin1Char('\n')));
 }
 
 void MainWindow::updateWindowTitle()

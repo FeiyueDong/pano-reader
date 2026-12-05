@@ -133,7 +133,7 @@ public:
     bool updateReadingState(const QString &bookId, const ReadingState &state,
                             QString *errorMessage);
     ReadingState readingState(const QString &bookId) const;
-    void recordHistory(const QString &bookId);
+    bool recordHistory(const QString &bookId, QString *errorMessage = nullptr);
 
 signals:
     void libraryChanged();

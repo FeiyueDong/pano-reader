@@ -12,6 +12,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonObject>
+#include <QLabel>
+#include <QMessageBox>
 #include <QTimer>
 #include <QTabWidget>
 #include <SARibbonBar.h>
@@ -400,6 +402,66 @@ int main(int argc, char **argv)
         if (replaced) {
             QFile::remove(source.pdfPath);
             check(QFile::rename(original, source.pdfPath), "restore the temporary PDF copy");
+        }
+    }
+
+    {
+        const QDir library(libraryPath);
+        const QString historyPath = library.filePath(QStringLiteral("state/history.json"));
+        const QByteArray damaged("{ damaged");
+        QFile history(historyPath);
+        check(history.open(QIODevice::WriteOnly) && history.write(damaged) == damaged.size(),
+              "prepare a protected history file");
+        history.close();
+
+        pano::MainWindow window;
+        check(window.openLibraryPath(libraryPath) && window.openBook(bookId, &error),
+              "history protection still allows reading the book");
+        auto *session = window.findChild<pano::DocumentSession *>();
+        const auto *status = window.findChild<QLabel *>(QStringLiteral("readerSessionStatus"));
+        check(status && status->toolTip().contains(QStringLiteral("最近阅读记录保存失败"))
+                  && history.open(QIODevice::ReadOnly) && history.readAll() == damaged,
+              "the first status update shows the history failure and preserves the file");
+        history.close();
+        if (session && status) {
+            QFile position(library.filePath(QStringLiteral("state/reading.json")));
+            QByteArray original;
+            if (position.open(QIODevice::ReadOnly)) {
+                original = position.readAll();
+                position.close();
+            }
+            check(!original.isEmpty() && position.open(QIODevice::Append) && position.write("\n") == 1,
+                  "simulate an external reading position change");
+            position.close();
+            session->view()->setZoom(1.25);
+            waitFor(1400);
+            check(status->toolTip().contains(QStringLiteral("阅读位置保存失败"))
+                      && status->toolTip().contains(QStringLiteral("最近阅读记录保存失败"))
+                      && position.open(QIODevice::ReadOnly) && position.readAll() == original + '\n',
+                  "autosave reports both files without overwriting the external change");
+            position.close();
+            bool closeWarned = false;
+            QTimer cancelClose;
+            cancelClose.setSingleShot(true);
+            QObject::connect(&cancelClose, &QTimer::timeout, &window, [&] {
+                if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                    closeWarned = dialog->text().contains(QStringLiteral("阅读位置保存失败"));
+                    dialog->reject();
+                }
+            });
+            cancelClose.start(0);
+            QMetaObject::invokeMethod(&window, "closeCurrentTab");
+            cancelClose.stop();
+            const bool stillOpen = window.findChild<pano::DocumentSession *>() == session;
+            check(closeWarned && stillOpen,
+                  "closing with an unsaved reading position allows returning to the document");
+            check(position.open(QIODevice::WriteOnly) && position.write(original) == original.size(),
+                  "restore the original reading position file");
+            position.close();
+            check(stillOpen && session->saveNow(&error)
+                      && !status->toolTip().contains(QStringLiteral("阅读位置保存失败"))
+                      && status->toolTip().contains(QStringLiteral("最近阅读记录保存失败")),
+                  "retry clears the position failure and retains the independent history warning");
         }
     }
 

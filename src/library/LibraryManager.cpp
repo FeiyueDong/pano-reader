@@ -899,8 +899,11 @@ bool LibraryManager::removeBookFromShelf(const QString &shelfId, const QString &
 bool LibraryManager::updateReadingState(const QString &bookId, const ReadingState &state,
                                         QString *errorMessage)
 {
-    if (!m_data.book(bookId))
+    if (!m_data.book(bookId)) {
+        if (errorMessage)
+            *errorMessage = tr("书籍记录不存在。");
         return false;
+    }
     ReadingState updated = state;
     updated.valid = true;
     updated.updatedAt = utcNowIso();
@@ -917,16 +920,20 @@ ReadingState LibraryManager::readingState(const QString &bookId) const
     return m_data.reading.value(bookId);
 }
 
-void LibraryManager::recordHistory(const QString &bookId)
+bool LibraryManager::recordHistory(const QString &bookId, QString *errorMessage)
 {
-    if (!m_data.book(bookId))
-        return;
+    if (!m_data.book(bookId)) {
+        if (errorMessage)
+            *errorMessage = tr("书籍记录不存在。");
+        return false;
+    }
     LibraryData candidate = m_data;
     candidate.history.insert(bookId, QDateTime::currentDateTimeUtc());
-    if (!m_store->saveHistory(candidate, nullptr))
-        return;
+    if (!m_store->saveHistory(candidate, errorMessage))
+        return false;
     m_data.history = std::move(candidate.history);
     emit bookChanged(bookId, BookChange::History);
+    return true;
 }
 
 QString LibraryManager::absoluteSourcePath(const BookRecord &record, const BookDocument &document,

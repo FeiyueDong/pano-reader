@@ -265,7 +265,10 @@ bool DocumentSession::loadImpl(VerifiedPdfSource source, QString *errorMessage)
     // rebuilding the note tree must never mark the freshly opened session dirty
     // or write back to annotations.json.
     emit readingDataChanged();
-    m_manager->recordHistory(m_book.id);
+    m_historySaveError.clear();
+    if (!m_manager->recordHistory(m_book.id, &m_historySaveError)
+        && m_historySaveError.isEmpty())
+        m_historySaveError = tr("无法更新书库文件。");
     emit statusMessage(canEditReadingData() ? tr("已打开：%1").arg(m_book.title)
         : tr("原文阅读可用，标注与笔记受保护：%1").arg(m_readingProtection));
     return true;
@@ -591,13 +594,14 @@ ReadingState DocumentSession::readingState() const
     return state;
 }
 
-void DocumentSession::captureReadingState()
+QStringList DocumentSession::readingSaveWarnings() const
 {
-    if (!m_manager || !m_manager->isOpen())
-        return;
-    ReadingState state = readingState();
-    if (state.valid)
-        m_manager->updateReadingState(m_book.id, state, nullptr);
+    QStringList warnings;
+    if (!m_readingPositionSaveError.isEmpty())
+        warnings.append(tr("阅读位置保存失败：%1").arg(m_readingPositionSaveError));
+    if (!m_historySaveError.isEmpty())
+        warnings.append(tr("最近阅读记录保存失败：%1").arg(m_historySaveError));
+    return warnings;
 }
 
 void DocumentSession::saveReadingState()
@@ -608,7 +612,16 @@ void DocumentSession::saveReadingState()
     }
     if (!m_manager || !m_manager->isOpen())
         return;
-    captureReadingState();
+    const ReadingState state = readingState();
+    if (!state.valid)
+        return;
+    QString error;
+    if (!m_manager->updateReadingState(m_book.id, state, &error) && error.isEmpty())
+        error = tr("无法更新书库文件。");
+    if (error != m_readingPositionSaveError) {
+        m_readingPositionSaveError = error;
+        emit readingSaveWarningsChanged();
+    }
 }
 
 void DocumentSession::setZoomMode(ZoomMode mode)

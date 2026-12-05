@@ -318,6 +318,7 @@ ReaderWorkspace::ReaderWorkspace(DocumentSession *session, QWidget *parent)
     m_thumbRefreshTimer->setInterval(250);
     connect(m_thumbRefreshTimer, &QTimer::timeout, this, [this] { requestNearbyThumbnails(); });
     if (m_thumbnailList) {
+        m_thumbnailList->viewport()->installEventFilter(this);
         connect(m_thumbnailList->verticalScrollBar(), &QScrollBar::valueChanged,
                 m_thumbRefreshTimer, [this] { m_thumbRefreshTimer->start(); });
     }
@@ -847,7 +848,10 @@ QWidget *ReaderWorkspace::buildLeftDock()
     m_leftTabs->addTab(outlinePage, tr("目录"));
 
     m_thumbnailList = new QListWidget(m_leftTabs);
+    m_thumbnailList->setObjectName(QStringLiteral("readerThumbnails"));
     m_thumbnailList->setViewMode(QListView::IconMode);
+    m_thumbnailList->setFlow(QListView::LeftToRight);
+    m_thumbnailList->setWrapping(true);
     m_thumbnailList->setIconSize(QSize(160, 226));
     m_thumbnailList->setResizeMode(QListView::Adjust);
     m_thumbnailList->setMovement(QListView::Static);
@@ -1328,7 +1332,6 @@ void ReaderWorkspace::refreshOutline()
 
 void ReaderWorkspace::refreshThumbnails()
 {
-    updateThumbnailLayout();
     if (!m_thumbnailList)
         return;
     const QSignalBlocker blocker(m_thumbnailList);
@@ -1418,40 +1421,53 @@ void ReaderWorkspace::requestNearbyThumbnails(bool requested)
     if ((!m_firstPageReady && !requested) || !m_view->hasDocument() || !m_thumbnailList || !m_leftTabs
         || m_leftTabs->currentWidget() != m_thumbnailList || !m_thumbnailList->isVisible())
         return;
+    updateThumbnailLayout();
     if (m_thumbnailPending) {
         m_thumbnailPending = false;
         refreshThumbnails();
     }
     const QRect viewportRect = m_thumbnailList->viewport()->rect();
-    QSet<int> pages;
-    int minVisible = m_thumbnailList->count();
-    int maxVisible = -1;
-    for (int row = 0; row < m_thumbnailList->count(); ++row) {
-        const QRect rect = m_thumbnailList->visualItemRect(m_thumbnailList->item(row));
-        if (rect.intersects(viewportRect)) {
-            pages.insert(row);
-            minVisible = qMin(minVisible, row);
-            maxVisible = qMax(maxVisible, row);
-        }
+    const int count = m_thumbnailList->count();
+    int first = 0;
+    int end = count;
+    // With a left-to-right grid, item tops are sorted by grid row. Include
+    // a cell above the viewport so partially visible items are also checked.
+    const int searchTop = viewportRect.top() - m_thumbnailList->gridSize().height();
+    while (first < end) {
+        const int middle = first + (end - first) / 2;
+        if (m_thumbnailList->visualItemRect(m_thumbnailList->item(middle)).top() < searchTop)
+            first = middle + 1;
+        else
+            end = middle;
     }
-    if (minVisible <= maxVisible) {
-        for (int page = qMax(0, minVisible - 2); page <= minVisible - 1; ++page)
-            pages.insert(page);
-        for (int page = maxVisible + 1;
-             page <= qMin(m_thumbnailList->count() - 1, maxVisible + 2); ++page)
-            pages.insert(page);
+
+    QVector<int> pages;
+    for (int row = first; row < count; ++row) {
+        const QRect rect = m_thumbnailList->visualItemRect(m_thumbnailList->item(row));
+        if (rect.top() > viewportRect.bottom())
+            break;
+        if (rect.intersects(viewportRect))
+            pages.append(row);
+    }
+    if (!pages.isEmpty()) {
+        const int firstVisible = pages.first();
+        const int lastVisible = pages.last();
+        for (int page = qMax(0, firstVisible - 2); page < firstVisible; ++page)
+            pages.append(page);
+        for (int page = lastVisible + 1; page <= qMin(count - 1, lastVisible + 2); ++page)
+            pages.append(page);
     }
     const int current = m_view->currentPage();
-    for (int page = qMax(0, current - 1);
-         page <= qMin(m_thumbnailList->count() - 1, current + 1); ++page)
-        pages.insert(page);
+    for (int page = qMax(0, current - 1); page <= qMin(count - 1, current + 1); ++page) {
+        if (!pages.contains(page))
+            pages.append(page);
+    }
 
     int issued = 0;
     for (int page : pages) {
         if (issued >= 32)
             break;
-        if (page < 0 || page >= m_thumbnailList->count()
-            || m_thumbGenerated.contains(page) || m_thumbFailed.contains(page)
+        if (m_thumbGenerated.contains(page) || m_thumbFailed.contains(page)
             || m_thumbRequests.contains(page))
             continue;
         const QSize pixelSize = thumbnailRequestSize(page);
@@ -4077,7 +4093,13 @@ void ReaderWorkspace::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
     positionFullscreenExit();
-    updateThumbnailLayout();
+}
+
+bool ReaderWorkspace::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::Resize && watched == m_thumbnailList->viewport())
+        m_thumbRefreshTimer->start();
+    return QWidget::eventFilter(watched, event);
 }
 
 void ReaderWorkspace::updateThumbnailLayout()
@@ -4087,8 +4109,10 @@ void ReaderWorkspace::updateThumbnailLayout()
     const int available = qMax(176, m_thumbnailList->viewport()->width() - 12);
     const int columns = qMax(1, available / 176);
     const int cellWidth = columns == 1 ? available : available / columns;
-    m_thumbnailList->setGridSize(QSize(cellWidth,
-        m_thumbnailList->iconSize().height() + m_thumbnailList->fontMetrics().height() + 18));
+    const QSize grid(cellWidth,
+        m_thumbnailList->iconSize().height() + m_thumbnailList->fontMetrics().height() + 18);
+    if (m_thumbnailList->gridSize() != grid)
+        m_thumbnailList->setGridSize(grid);
 }
 
 void ReaderWorkspace::positionFullscreenExit()

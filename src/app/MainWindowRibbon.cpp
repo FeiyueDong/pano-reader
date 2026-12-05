@@ -791,6 +791,7 @@ void MainWindow::buildStatusBar()
         navigation->addWidget(statusButton(m_statusNavigation, action));
 
     m_statusLabel = new QLabel(content);
+    m_statusLabel->setObjectName(QStringLiteral("readerSessionStatus"));
     m_statusLabel->setProperty("role", "muted");
     row->addWidget(m_statusLabel);
     m_feedbackLabel = new QLabel(content);
@@ -855,6 +856,17 @@ void MainWindow::updateSessionStatus()
     const QSignalBlocker blocker(m_zoomSlider);
     m_zoomSlider->setEnabled(view);
     m_zoomSlider->setValue(view ? zoomToSlider(view->zoom()) : 0);
+    const QStringList warnings = session ? session->readingSaveWarnings() : QStringList{};
+    if (!warnings.isEmpty()) {
+        m_statusLabel->setText(tr("阅读记录保存失败"));
+        QStringList details = warnings;
+        if (!session->canEditReadingData())
+            details.append(tr("标注与笔记受保护：%1").arg(session->readingProtection()));
+        else if (session->isDirty())
+            details.append(tr("标注、笔记或书签尚未保存。"));
+        m_statusLabel->setToolTip(details.join(QLatin1Char('\n')));
+        return;
+    }
     if (view && !session->canEditReadingData()) {
         m_statusLabel->setText(tr("标注与笔记受保护"));
         m_statusLabel->setToolTip(session->readingProtection());
