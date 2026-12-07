@@ -143,7 +143,8 @@ xmake f -c -m debug --qt="$qt" \
 xmake -j4
 ```
 
-Windows MSVC x64 使用下列命令准备 SARibbon Release 库。
+Windows MSVC x64 使用下列命令准备 SARibbon Release 库。CMake 会选择本机的
+Visual Studio 生成器；使用 Visual Studio 2026 时需要 CMake 4.2 或更新版本。
 
 ```powershell
 $qt = 'C:\Qt\6.x.y\msvc2022_64'
@@ -173,7 +174,7 @@ Windows 上没有对应的发行版包，MD4C 与 JKQT 都需要用 MSVC 准备�
 JKQTMathText / JKQTCommon（下载固定版本的 JKQtPlotter，只编译项目需要的两个静态库）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\fetch-jkqt-windows.ps1
+powershell -ExecutionPolicy Bypass -File scripts\fetch-jkqt-windows.ps1 -QtDir $qt
 ```
 
 脚本从 `.xmake\windows\x64\xmake.conf` 读取 `--qt` 配置（也可用 `-QtDir` 显式指定），
@@ -201,7 +202,7 @@ powershell -ExecutionPolicy Bypass -File scripts\fetch-md4c-windows.ps1
 Windows 上的配置与构建（PowerShell，先执行过上面的 SARibbon、MD4C 与 JKQT 脚本）：
 
 ```powershell
-xmake f -c -p windows -a x64 -m release --qt=C:\Qt\6.x.y\msvc2022_64 `
+xmake f -c -p windows -a x64 -m release --qt="$qt" `
   --build_tests=n --build_tools=n --build_demo=n --build_markdown_demo=n --build_ribbon_demo=n
 xmake -j4
 ```
@@ -274,8 +275,18 @@ Ribbon 技术验证 Demo 由 `--build_ribbon_demo=y` 单独启用，构建目标
 ./build/linux/x86_64/debug/pano-reader /path/to/library
 ```
 
-首次启动进入欢迎页，可新建书库或打开已有书库。也可以直接把 PDF 拖到窗口或书库页
-导入。
+Windows 上可从仓库根目录运行 `xmake run pano-reader`，由 xmake 加载已配置的 Qt SDK。
+
+首次启动进入欢迎页，可新建书库或打开已有书库。成功打开的书库会出现在“我的书库”及
+“文件”和“书库”页的“打开书库”下拉菜单。可以设为默认、修改本机显示名称、重新定位或
+从列表移除。移除入口只清理本机条目和标签记录。也可以直接把 PDF 拖到窗口或书库页导入。
+
+在“设置 → 数据与存储”中选择启动时打开上次书库、指定默认书库或显示书库选择页。恢复
+阅读标签可独立开关，各书库分别记住标签顺序和活动书籍。命令行传入的目录优先。启动目标
+离线时可从选择页重新定位，重新定位会核对已登记的书库身份。
+
+“笔记 → 阅读报告”可查看整书、当前分组或当前笔记的连续报告。“导出阅读报告”生成含
+资源的 ZIP。独立笔记、按分组组织的 Markdown 目录和结构化 JSON 使用各自的导出命令。
 
 示例 PDF：`examples/sample-paper.pdf`（源文件 `examples/sample-paper.tex`）。
 
@@ -288,8 +299,8 @@ Ribbon 技术验证 Demo 由 `--build_ribbon_demo=y` 单独启用，构建目标
   新设备匹配原文。备份包含回收站和已验证的协议原始副本。
 - 在“数据维护”中检查整个书库或所选书籍，查看异常位置和存储统计。完整检查会读取源 PDF
   和正式资源，可取消。原文校验通过而阅读数据异常时，阅读器保留原文阅读并保护异常原件。
-- 在“文件 → 偏好交换”中导入或导出 `.panoconfig`，可分别选择外观、行为或工具。当前
-  书库路径与书内数据不属于软件偏好。
+- 在“文件”页直接选择“导入配置”或“导出配置”。`.panoconfig` 可按类别交换外观、行为和
+  工具预设。常用书库、默认入口、路径、标签和正式书库数据都保存在各自原有的位置。
 - 跨设备顺序使用书库。关闭原设备上的会话并完成文件复制后再打开新目录。归档会拒绝
   不可移植的路径或不安全成员。两种归档及软件偏好的字段见 [数据交换格式](docs/specification/data-exchange-formats.md)。
 
@@ -398,7 +409,7 @@ Ribbon 属性组布局、缩略图缓存与全屏退出；报告探针覆盖深�
 
 ## 已知限制
 
-- 只在 Linux 上验证；Windows/高 DPI 未实际构建验收。
+- Windows x64 Release 已通过 MSVC 构建和离屏启动检查。Windows 桌面交互与高 DPI 仍待验收。
 - 搜索只针对 PDF 文本层；扫描 PDF 无可搜索文本。文字选择限制在单页；不支持 OCR 或
   PDF 导出；双栏论文跨栏选区仍建议人工复核。
 - 从书库打开 PDF 时，加载标签在后台校验完整 SHA-256，主线程随后建立阅读会话。文件设备跨线程

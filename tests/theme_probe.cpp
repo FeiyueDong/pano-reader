@@ -8,8 +8,13 @@
 #include <QTabWidget>
 #include <cstdio>
 #include <QUndoStack>
+#include <SARibbonBar.h>
+#include <SARibbonCategory.h>
+#include <SARibbonPanel.h>
+#include <SARibbonToolButton.h>
 
 #include "app/MainWindow.h"
+#include "common/PerformanceTrace.h"
 #include "common/JsonUtils.h"
 #include "reader/PdfView.h"
 #include "library/LibraryManager.h"
@@ -54,15 +59,61 @@ int main(int argc, char **argv)
     const QString bookId = imported.value(0);
     manager.closeLibrary();
 
+    {
+        SettingsManager initial;
+        initial.setIconSize(32);
+        check(initial.save(&error), "save startup appearance fixture");
+    }
+
     MainWindow window;
     window.resize(1440, 900);
     window.show();
+    waitFor(50);
+    auto *activeSettings = window.findChild<SettingsManager *>();
+    if (activeSettings) {
+        auto *bar = window.ribbonBar();
+        const auto *panel = bar->categoryByIndex(0)->panelByName(QStringLiteral("会话"));
+        const auto buttons = panel ? panel->ribbonToolButtons() : QList<SARibbonToolButton *>{};
+        QList<QRect> coldRows;
+        bool fits = buttons.size() == 3;
+        for (const auto *button : buttons) {
+            fits &= button->height() >= button->iconSize().height() + 2 * button->spacing()
+                && (coldRows.isEmpty() || !coldRows.last().intersects(button->geometry()));
+            coldRows.append(button->geometry());
+        }
+        const int originalFont = activeSettings->settings().uiFontSize;
+        const int coldFont = bar->font().pointSize();
+        const int coldHeight = bar->height();
+        activeSettings->setUiFontSize(originalFont + 3);
+        waitFor(50);
+        activeSettings->setUiFontSize(originalFont);
+        waitFor(50);
+        QList<QRect> restoredRows;
+        for (const auto *button : buttons)
+            restoredRows.append(button->geometry());
+        check(fits && coldFont == originalFont && coldHeight == bar->height() && coldRows == restoredRows,
+              "cold Ribbon uses the configured font and fits icons in the same rows as after a font change");
+        activeSettings->setIconSize(AppSettings().iconSize);
+    }
     check(window.openLibraryPath(libraryPath, false), "open library");
     waitFor(300);
     auto *themes = window.findChild<ThemeManager *>();
-    auto *activeSettings = window.findChild<SettingsManager *>();
     check(themes && activeSettings, "theme and settings managers exist");
     if (activeSettings) {
+        const auto before = activeSettings->settings();
+        {
+            PerformanceTrace trace;
+            activeSettings->setAutosaveSeconds(before.autosaveSeconds + 1);
+            activeSettings->setLibraryCoverView(!before.libraryCoverView);
+            waitFor(50);
+            const auto counts = trace.result().value(QStringLiteral("counts")).toObject();
+            check(counts.value(QStringLiteral("application_appearance_updates")).toInt() == 0
+                      && counts.value(QStringLiteral("ribbon_layout_updates")).toInt() == 0
+                      && counts.value(QStringLiteral("library_data_refreshes")).toInt() == 0,
+                  "ordinary settings do not refresh appearance, Ribbon geometry or library data");
+        }
+        activeSettings->setAutosaveSeconds(before.autosaveSeconds);
+        activeSettings->setLibraryCoverView(before.libraryCoverView);
         activeSettings->setThemeKey(QStringLiteral("warm"));
         waitFor(200);
         check(qApp->styleSheet().contains(QStringLiteral("#eee6da")), "warm stylesheet applied");
@@ -109,7 +160,10 @@ int main(int argc, char **argv)
     exported.setUiFontSize(24);
     exported.setThemeKey(QStringLiteral("warm"));
     exported.setAutosaveSeconds(15);
-    exported.setLastLibraryPath(QStringLiteral("/private-not-in-archive"));
+    const auto *currentEntry = activeSettings->libraryEntry(activeSettings->lastLibraryId());
+    if (currentEntry)
+        exported.rememberLibrary(libraryPath, currentEntry->libraryId, QStringLiteral("private-not-in-archive"));
+    exported.setLibraryStartup(LibraryStartup::Choose);
     exported.toolPresets()->setQuickColor(QStringLiteral("text_box"), 1, QColor(QStringLiteral("#214375")));
     const QString exchange = QDir(root).absoluteFilePath(QStringLiteral("test.panoconfig"));
     QJsonObject bundle;
@@ -121,6 +175,7 @@ int main(int argc, char **argv)
         std::printf("  details: %s\n", qPrintable(error));
     if (activeSettings && view && !bundle.isEmpty()) {
         const auto workspaceHash = sha256File(activeSettings->workspaceFilePath());
+        const QString lastEntry = activeSettings->lastLibraryId();
         const auto priorSettings = activeSettings->settings();
         const int page = view->currentPage();
         const int originalUndo = view->undoStack()->count();
@@ -128,10 +183,15 @@ int main(int argc, char **argv)
                   && activeSettings->settings().themeKey == QStringLiteral("warm")
                   && activeSettings->settings().uiFontSize == 24 && qApp->font().pointSize() == 24
                   && activeSettings->settings().autosaveSeconds == priorSettings.autosaveSeconds
-                  && activeSettings->settings().lastLibraryPath == priorSettings.lastLibraryPath
+                  && activeSettings->lastLibraryId() == lastEntry
                   && sha256File(activeSettings->workspaceFilePath()) == workspaceHash
                   && page == view->currentPage() && view->undoStack()->count() == originalUndo,
               "selective appearance import preserves session, workspace and unselected preferences");
+        check(activeSettings->importPreferences(bundle, {QStringLiteral("behavior")}, &error)
+                  && activeSettings->settings().libraryStartup == LibraryStartup::Choose
+                  && activeSettings->lastLibraryId() == lastEntry
+                  && sha256File(activeSettings->workspaceFilePath()) == workspaceHash,
+              "legacy startup preference selects the welcome page without exchanging library entries");
         check(activeSettings->importPreferences(bundle, {QStringLiteral("tools")}, &error)
                   && activeSettings->toolPresets()->quickColors(QStringLiteral("text_box")).at(1)
                       == QColor(QStringLiteral("#214375")).name(QColor::HexArgb),

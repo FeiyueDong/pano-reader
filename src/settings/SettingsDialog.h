@@ -34,13 +34,13 @@ public:
 
 signals:
     void annotationDefaultsChanged(const AnnotationStyle &style);
+    void manageLibrariesRequested();
 
 private slots:
     void applyLiveSettings();
     void commitSettings();
     void rejectSettings();
     void restoreAppliedSettings();
-    void chooseLibraryFolder();
 
 private:
     QWidget *buildAppearanceTab();
@@ -64,9 +64,8 @@ private:
     QSpinBox *m_readFontSpin = nullptr;
     QComboBox *m_iconSizeCombo = nullptr;
     QComboBox *m_editorModeCombo = nullptr;
-    QLabel *m_libraryPath = nullptr;
+    QComboBox *m_startupMode = nullptr;
     QCheckBox *m_restoreTabs = nullptr;
-    QCheckBox *m_restoreLibrary = nullptr;
     QSpinBox *m_autosaveSpin = nullptr;
     QComboBox *m_layoutCombo = nullptr;
     QComboBox *m_defaultZoomCombo = nullptr;

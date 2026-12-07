@@ -40,6 +40,7 @@ class NoteReviewWindow;
 class MarkdownPreview;
 class PageRenderer;
 class PdfSearchController;
+struct NoteDocumentRange;
 
 // Document workspace: PDF canvas, sidebars, transient tools and note editor.
 class ReaderWorkspace : public QWidget
@@ -82,7 +83,8 @@ public:
     bool canNavigateForward() const { return m_historyIndex >= 0 && m_historyIndex + 1 < m_history.size(); }
     enum class NoteCommand {
         NewNote, NewGroup, Edit, Rename, Move, Up, Down, Delete, Link, Unlink, Locate,
-        Review, Markdown, BookMarkdown, Json
+        Browse, Find, Preview, Review, ReviewBook, ReviewGroup, ReviewNote, ReportZip,
+        Markdown, BookMarkdown, Json
     };
     QSet<QString> draftAssets() const;
     bool canRunNoteCommand(NoteCommand command) const;
@@ -163,6 +165,10 @@ private:
     void syncQuickColors();
     void editQuickColors();
     void exportSelectedMarkdown();
+    NoteDocumentRange selectedReportRange() const;
+    QString reportRangeName(const NoteDocumentRange &range) const;
+    void openNoteReview(const NoteDocumentRange &range);
+    void chooseReportZip();
     void chooseBookMarkdown();
     void chooseBookJson();
     void linkSelectedNote();

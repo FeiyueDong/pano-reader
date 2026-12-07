@@ -24,7 +24,7 @@ public:
     ~LibraryStore() override;
 
     bool create(const QString &rootPath, LibraryData *data, QString *errorMessage);
-    bool open(const QString &rootPath, LibraryData *data, QString *errorMessage);
+    bool open(const QString &rootPath, LibraryData *data, QString *errorMessage, const QString &expectedId = {});
     void close();
 
     bool isOpen() const { return m_open; }

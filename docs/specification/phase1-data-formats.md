@@ -405,12 +405,12 @@ Windows 路径保存为正斜杠形式。系统打开仅由明确交互触发。
 
 本机配置不放进书库，避免随书库同步或分享：
 
-- `general.json`：`format: pano-settings-general`，包含主题键、界面字号、编辑器字号、阅读字号、图标大小、笔记默认编辑视图、恢复上次书库、
+- `general.json`：`format: pano-settings-general`，包含主题键、界面字号、编辑器字号、阅读字号、图标大小、笔记默认编辑视图、书库启动方式、
   恢复打开标签、自动保存秒数、默认导入方式、书库封面/列表视图、默认布局、默认缩放
   模式、首页单独、页间距和滚轮翻页。`wheel_turns_page` 新安装默认 `true`，用户显式保存的
   `false` 必须保持不变；滚轮翻页只影响非连续布局。
-- `workspace.json`：`format: pano-settings-workspace`，包含上次书库路径、上次书籍 ID、
-  打开书籍 ID 列表、书库三栏和阅读器左右栏的宽度与可见性。
+- `workspace.json`：`format: pano-settings-workspace`，schema 2。记录默认书库、上次成功打开
+  的书库、各入口的阅读标签以及书库三栏、阅读器左右栏与 Ribbon 折叠状态。
 - `tools.json`：`format: pano-tool-presets`，按工具保存新标注预设和橡皮半径；不属于书库，不随
   书库分享。字段与该工具的 `AnnotationStyle` 一致（含 `line_style` 与
   `stroke_enabled`），缺省工具使用内置默认值。
@@ -433,6 +433,24 @@ Windows 路径保存为正斜杠形式。系统打开仅由明确交互触发。
 
 覆盖路径只改变本机解析结果，不写回 `document.json`，因此共享书库时不会把本机绝对
 路径带给其他设备。
+
+### 8.1 书库启动与工作区迁移
+
+`general.json` 的 `startup_mode` 为 `last_library`、`default_library` 或 `choose_library`。
+未保存该字段时，旧 `restore_last_library` 的 `true` 使用上次书库，`false` 显示选择页。
+`restore_open_tabs` 单独决定启动及切换时是否加载阅读标签。`general.json` 维持 schema 1，
+并写出兼容的 `restore_last_library` 布尔值。
+
+`workspace.json` 的 `last_library`、`default_library` 指向 `libraries` 内的本机 `entry_id`，
+空字符串表示未设置。每条入口包含 `entry_id`、`library_id`、`path`、`display_name`、
+`last_book_id`、`open_books` 和可选 `last_used`。按实际绝对目录去重，Windows 比较忽略大小写，
+同一 Library ID 的不同目录仍可有独立入口。`library_id` 来自经核对的真实清单。
+
+旧 schema 1 的 `last_library` 路径、`last_book_id` 和 `open_books` 在内存中合并为一个入口，
+首次成功打开后记录核实的 Library ID。写入 schema 2 前，程序在同一配置目录保存并校验
+`workspace.json.schema1-<UUID>.bak`。无法解析、未知版本或检测到外部变化时保护原文件。
+旧版 PANO 需要使用备份恢复旧工作区，迁移后新增的入口与标签不会随旧备份回退。
+本机工作区的迁移与书库、阅读和归档协议相互独立。
 
 工具预设示例：
 
@@ -499,9 +517,11 @@ Windows 路径保存为正斜杠形式。系统打开仅由明确交互触发。
   归属标记，不进入 ZIP、不进入用户笔记，也不能被当作报告正文。整书固定报告只接受
   `kind=book`；分组/单篇临时报告使用 `kind=review`。没有标记的旧 `export/report/`
   视为未知目录，发布前拒绝覆盖，必须由用户先备份或移除。
-- ZIP 默认文件名 `<书或范围>_阅读笔记.zip`，包内只有一个安全顶层目录（`<名称>_阅读笔记/`），
+- ZIP 默认文件名 `<书或范围>_阅读报告.zip`，包内只有一个安全顶层目录（`<名称>_阅读笔记/`），
   其中包含 `report.md` 与 `assets/`。条目必须为 UTF-8 相对路径，禁止绝对路径、`..`、
   符号链接、重复条目和覆盖已有目标；ZIP 先写临时文件再发布。
+- Ribbon 和报告窗口都从当前已提交的书、分组或笔记生成 ZIP，使用独立的报告临时目录，
+  导出完成后清理。整书报告查看与刷新继续发布到正式报告目录。
 
 ## 11. 兼容性与阶段边界
 

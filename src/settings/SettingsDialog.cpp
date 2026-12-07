@@ -6,11 +6,9 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
-#include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDoubleSpinBox>
-#include <QFileInfo>
 #include <QFont>
 #include <QFormLayout>
 #include <QSignalBlocker>
@@ -23,7 +21,6 @@
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTableWidget>
-#include <QUrl>
 #include <QVBoxLayout>
 
 #include "settings/SettingsManager.h"
@@ -136,14 +133,27 @@ QWidget *SettingsDialog::buildDataTab()
     auto *layout = new QVBoxLayout(widget);
     auto *box = new QGroupBox(tr("书库"), widget);
     auto *form = new QFormLayout(box);
-    m_libraryPath = new QLabel(box);
-    m_libraryPath->setWordWrap(true);
-    m_libraryPath->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    form->addRow(tr("当前位置"), m_libraryPath);
-
-    auto *openFolder = new QPushButton(tr("打开书库目录"), box);
-    connect(openFolder, &QPushButton::clicked, this, &SettingsDialog::chooseLibraryFolder);
-    form->addRow(QString(), openFolder);
+    m_startupMode = new QComboBox(box);
+    m_startupMode->addItem(tr("上次使用的书库"), int(LibraryStartup::Last));
+    m_startupMode->addItem(tr("指定默认书库"), int(LibraryStartup::Default));
+    m_startupMode->addItem(tr("书库选择页"), int(LibraryStartup::Choose));
+    form->addRow(tr("启动时打开"), m_startupMode);
+    auto *defaultName = new QLabel(box);
+    defaultName->setTextFormat(Qt::PlainText);
+    defaultName->setWordWrap(true);
+    const auto showDefault = [this, defaultName] {
+        const auto *entry = m_settings ? m_settings->libraryEntry(m_settings->defaultLibraryId()) : nullptr;
+        defaultName->setText(entry ? entry->name : tr("尚未设置"));
+        defaultName->setToolTip(entry ? entry->path : QString());
+    };
+    connect(m_settings, &SettingsManager::libraryEntriesChanged, defaultName, showDefault);
+    showDefault();
+    form->addRow(tr("默认书库"), defaultName);
+    auto *manage = new QPushButton(tr("管理我的书库…"), box);
+    connect(manage, &QPushButton::clicked, this, &SettingsDialog::manageLibrariesRequested);
+    form->addRow(QString(), manage);
+    m_restoreTabs = new QCheckBox(tr("恢复上次打开的阅读标签"), box);
+    form->addRow(m_restoreTabs);
 
     m_importModeCombo = new QComboBox(box);
     m_importModeCombo->addItem(tr("复制到书库"), static_cast<int>(ImportMode::Copy));
@@ -167,11 +177,6 @@ QWidget *SettingsDialog::buildReadingTab()
     auto *layout = new QVBoxLayout(widget);
     auto *box = new QGroupBox(tr("启动与保存"), widget);
     auto *form = new QFormLayout(box);
-
-    m_restoreLibrary = new QCheckBox(tr("启动时恢复上次打开的书库"), box);
-    form->addRow(m_restoreLibrary);
-    m_restoreTabs = new QCheckBox(tr("恢复上次打开的阅读标签"), box);
-    form->addRow(m_restoreTabs);
 
     m_autosaveSpin = new QSpinBox(box);
     m_autosaveSpin->setRange(1, 30);
@@ -411,9 +416,7 @@ void SettingsDialog::loadValues()
         const int idx = m_editorModeCombo->findData(settings.defaultEditorMode);
         m_editorModeCombo->setCurrentIndex(idx >= 0 ? idx : 1);
     }
-    m_libraryPath->setText(settings.lastLibraryPath.isEmpty() ? tr("（未打开书库）")
-                                                               : settings.lastLibraryPath);
-    m_restoreLibrary->setChecked(settings.restoreLastLibrary);
+    m_startupMode->setCurrentIndex(m_startupMode->findData(int(settings.libraryStartup)));
     m_restoreTabs->setChecked(settings.restoreOpenTabs);
     m_autosaveSpin->setValue(settings.autosaveSeconds);
     if (m_layoutCombo) {
@@ -553,7 +556,7 @@ void SettingsDialog::commitSettings()
     if (!m_settings || m_loading)
         return;
     applyLiveSettings();
-    m_settings->setRestoreLastLibrary(m_restoreLibrary->isChecked());
+    m_settings->setLibraryStartup(LibraryStartup(m_startupMode->currentData().toInt()));
     m_settings->setRestoreOpenTabs(m_restoreTabs->isChecked());
     m_settings->setAutosaveSeconds(m_autosaveSpin->value());
     if (m_layoutCombo) {
@@ -568,9 +571,6 @@ void SettingsDialog::commitSettings()
     if (m_importModeCombo)
         m_settings->setDefaultImportMode(
             static_cast<ImportMode>(m_importModeCombo->currentData().toInt()));
-    m_settings->setLastLibraryPath(m_libraryPath->text() == tr("（未打开书库）")
-                                       ? QString()
-                                       : m_libraryPath->text());
 }
 
 void SettingsDialog::syncPreviewAppearance()
@@ -605,11 +605,10 @@ void SettingsDialog::restoreAppliedSettings()
         m_settings->setReadFontSize(m_appliedSettings.readFontSize);
         m_settings->setIconSize(m_appliedSettings.iconSize);
         m_settings->setDefaultEditorMode(m_appliedSettings.defaultEditorMode);
-        m_settings->setRestoreLastLibrary(m_appliedSettings.restoreLastLibrary);
+        m_settings->setLibraryStartup(m_appliedSettings.libraryStartup);
         m_settings->setRestoreOpenTabs(m_appliedSettings.restoreOpenTabs);
         m_settings->setAutosaveSeconds(m_appliedSettings.autosaveSeconds);
         m_settings->setDefaultImportMode(m_appliedSettings.defaultImportMode);
-        m_settings->setLastLibraryPath(m_appliedSettings.lastLibraryPath);
         m_settings->setDefaultReadingLayout(m_appliedSettings.defaultLayoutMode,
                                             m_appliedSettings.defaultZoomMode,
                                             m_appliedSettings.firstPageAlone);
@@ -617,16 +616,6 @@ void SettingsDialog::restoreAppliedSettings()
         m_settings->setWheelTurnsPage(m_appliedSettings.wheelTurnsPage);
     }
     syncPreviewAppearance();
-}
-
-void SettingsDialog::chooseLibraryFolder()
-{
-    if (!m_settings)
-        return;
-    const QString path = m_settings->settings().lastLibraryPath;
-    if (path.isEmpty() || !QFileInfo::exists(path))
-        return;
-    QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 }
 
 AnnotationStyle SettingsDialog::annotationStyle() const

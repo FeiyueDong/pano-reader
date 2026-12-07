@@ -1,5 +1,8 @@
 #include "app/MainWindow.h"
 
+#include <QScreen>
+#include <QWindow>
+
 #include "common/PerformanceTrace.h"
 #include "app/NoteEditDialog.h"
 #include "note/MarkdownPreview.h"
@@ -18,13 +21,14 @@
 #include <QMimeData>
 #include <QUrl>
 #include <QSettings>
+#include <QScopedValueRollback>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSysInfo>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QTimer>
 #include <SARibbonBar.h>
 #include <SARibbonStackedWidget.h>
@@ -34,7 +38,6 @@
 #include <QPushButton>
 #include <QTextEdit>
 #include <QStackedWidget>
-#include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
@@ -87,6 +90,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_settings = new SettingsManager(this);
     m_themes = new ThemeManager(this);
     m_settings->load();
+    applyBaseAppearance();
     m_openDispatch = new QTimer(this);
     m_openDispatch->setSingleShot(true);
     connect(m_openDispatch, &QTimer::timeout, this, &MainWindow::advanceOpenQueue);
@@ -113,6 +117,7 @@ MainWindow::MainWindow(QWidget *parent)
     buildActions();
     buildRibbon();
     buildStatusBar();
+    applyRibbonAppearance();
     const auto applySettings = [this](SettingsManager::Changes changes) {
         const auto &settings = m_settings->settings();
         if (changes.testFlag(SettingsManager::Behavior))
@@ -149,7 +154,7 @@ MainWindow::MainWindow(QWidget *parent)
                 updateActions();
         }
     };
-    applySettings(SettingsManager::Appearance | SettingsManager::NoteFonts | SettingsManager::Behavior);
+    applySettings(SettingsManager::NoteFonts | SettingsManager::Behavior);
     connect(m_libraryView, &LibraryView::commandStateChanged, this, &MainWindow::updateActions);
 
     connect(m_manager, &LibraryManager::libraryChanged, this, &MainWindow::updateLibraryTab);
@@ -268,6 +273,17 @@ QWidget *MainWindow::buildWelcomePage()
     connect(openButton, &QPushButton::clicked, this, &MainWindow::openLibrary);
     layout->addWidget(openButton, 0, Qt::AlignCenter);
 
+    auto *entries = buildLibraryEntries(page);
+    entries->setMinimumWidth(400);
+    entries->setMaximumWidth(760);
+    entries->setMaximumHeight(250);
+    layout->addWidget(entries, 0, Qt::AlignHCenter);
+    m_workspaceDiagnostic = new QLabel(page);
+    m_workspaceDiagnostic->setTextFormat(Qt::PlainText);
+    m_workspaceDiagnostic->setWordWrap(true);
+    m_workspaceDiagnostic->hide();
+    layout->addWidget(m_workspaceDiagnostic);
+
     layout->addSpacing(16);
     auto *hint = new QLabel(tr("书库数据保存在你选择的目录中；PANO 不依赖账号或网络。"), page);
     hint->setWordWrap(true);
@@ -281,6 +297,10 @@ void MainWindow::buildActions()
     m_newLibraryAction = new QAction(tr("新建书库…"), this);
     connect(m_newLibraryAction, &QAction::triggered, this, &MainWindow::newLibrary);
     m_openLibraryAction = new QAction(tr("打开书库…"), this);
+    m_openLibraryMenu = new QMenu(this);
+    m_openLibraryMenu->setToolTipsVisible(true);
+    m_openLibraryAction->setMenu(m_openLibraryMenu);
+    connect(m_openLibraryMenu, &QMenu::aboutToShow, this, &MainWindow::populateLibraryMenu);
     connect(m_openLibraryAction, &QAction::triggered, this, &MainWindow::openLibrary);
 
     m_importAction = new QAction(tr("导入 PDF…"), this);
@@ -438,12 +458,7 @@ void MainWindow::applyThemeFromSettings()
         anchors.append({session, page, point});
     }
 
-    ThemeId id = ThemeId::ModernLight;
-    if (!ThemeManager::fromKey(m_settings->settings().themeKey, &id))
-        id = ThemeId::ModernLight;
-    const int uiPt = m_settings->settings().uiFontSize;
-    qApp->setProperty("panoIconSize", m_settings->settings().iconSize);
-    m_themes->applyAppearance(id, uiPt, qApp);
+    applyBaseAppearance();
     applyRibbonAppearance();
     const QList<QWidget *> widgets = qApp->allWidgets();
     const QSize iconSize(m_settings->settings().iconSize, m_settings->settings().iconSize);
@@ -458,83 +473,45 @@ void MainWindow::applyThemeFromSettings()
     }
 }
 
-void MainWindow::newLibrary()
+void MainWindow::applyBaseAppearance()
 {
-    const QString documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    const QString directory = QFileDialog::getExistingDirectory(
-        this, tr("选择新书库目录"), documents.isEmpty() ? QDir::homePath() : documents,
-        QFileDialog::ShowDirsOnly);
-    if (directory.isEmpty())
+    const auto &settings = m_settings->settings();
+    ThemeId id = ThemeId::ModernLight;
+    ThemeManager::fromKey(settings.themeKey, &id);
+    qApp->setProperty("panoIconSize", settings.iconSize);
+    m_themes->applyAppearance(id, settings.uiFontSize, qApp);
+    // The Ribbon's QMenuBar is constructed with the Windows menu font before PANO loads its settings.
+    ribbonBar()->setFont(qApp->font());
+}
+
+void MainWindow::showEvent(QShowEvent *event)
+{
+    SARibbonMainWindow::showEvent(event);
+    if (m_ribbonShown)
         return;
-    openLibraryPath(directory, true);
+    m_ribbonShown = true;
+    ensurePolished();
+    scheduleRibbonLayout();
+    if (auto *window = windowHandle()) {
+        const auto trackScreen = [this](QScreen *screen) {
+            disconnect(m_screenDpiChanged);
+            if (screen) {
+                m_screenDpiChanged = connect(screen, &QScreen::logicalDotsPerInchChanged,
+                                             this, &MainWindow::scheduleRibbonLayout);
+            }
+            scheduleRibbonLayout();
+        };
+        connect(window, &QWindow::screenChanged, this, trackScreen);
+        trackScreen(window->screen());
+    }
 }
 
-void MainWindow::openLibrary()
+bool MainWindow::event(QEvent *event)
 {
-    const QString directory = QFileDialog::getExistingDirectory(
-        this, tr("打开书库"), m_settings->settings().lastLibraryPath, QFileDialog::ShowDirsOnly);
-    if (!directory.isEmpty())
-        openLibraryPath(directory, false);
-}
-
-bool MainWindow::openLibraryPath(const QString &path, bool createIfMissing)
-{
-    if (m_libraryView->isBusy())
-        return false;
-    const QString absolutePath = QFileInfo(path).absoluteFilePath();
-    const QString previousPath = m_manager->isOpen() ? m_manager->rootPath() : QString();
-    const bool reopening = !createIfMissing && !previousPath.isEmpty()
-                           && QFileInfo(absolutePath).canonicalFilePath() == previousPath;
-    if (createIfMissing) {
-        const QFileInfo info(absolutePath);
-        if (info.exists() && (!info.isDir()
-                              || !QDir(absolutePath).entryList(QDir::NoDotAndDotDot | QDir::AllEntries).isEmpty())) {
-            showError(tr("新建书库失败"), tr("所选目录必须是空目录或不存在的目录。"));
-            return false;
-        }
-    } else if (!reopening) {
-        // Validate and lock the target before touching the current sessions.
-        // A bad path or a locked library must not close the open library.
-        LibraryStore probeStore;
-        LibraryData probeData;
-        QString probeError;
-        if (!probeStore.open(absolutePath, &probeData, &probeError)) {
-            showError(tr("打开书库失败"), probeError);
-            return false;
-        }
-    }
-
-    if (!closeAllSessions(true))
-        return false;
-    QString error;
-    const bool ok = createIfMissing ? m_manager->createLibrary(absolutePath, &error)
-                                    : m_manager->openLibrary(absolutePath, &error);
-    if (!ok) {
-        if (!previousPath.isEmpty() && !reopening) {
-            QString ignored;
-            if (m_manager->openLibrary(previousPath, &ignored))
-                restoreLastSession();
-        }
-        showError(createIfMissing ? tr("新建书库失败") : tr("打开书库失败"), error);
-        return false;
-    }
-    if (!previousPath.isEmpty() && !reopening) {
-        m_settings->setLastBookId(QString());
-        m_settings->setLastOpenBooks(QStringList());
-    }
-    m_settings->setLastLibraryPath(m_manager->rootPath());
-    if (reopening)
-        restoreLastSession();
-    QString saveError;
-    m_settings->save(&saveError);
-    updateActions();
-    const QStringList diagnostics = m_manager->diagnostics();
-    if (diagnostics.isEmpty()) {
-        setStatus(tr("书库已打开：%1").arg(m_manager->rootPath()));
-    } else {
-        setStatus(tr("书库已打开，有 %1 项诊断信息可查看。").arg(diagnostics.size()));
-    }
-    return true;
+    const bool handled = SARibbonMainWindow::event(event);
+    if (m_ribbonShown && event->type() == QEvent::DevicePixelRatioChange)
+        scheduleRibbonLayout();
+    return handled;
 }
 
 void MainWindow::importIntoLibrary()
@@ -669,21 +646,23 @@ void MainWindow::detachSession(DocumentSession *session)
     delete session;
 }
 
-void MainWindow::updateOpenTabs()
+bool MainWindow::updateOpenTabs()
 {
-    if (!m_settings || restoringBooks())
-        return;
+    const auto *entry = m_settings->libraryEntry(m_activeLibraryEntry);
+    if (!entry)
+        return true;
+    if (restoringBooks())
+        return persistWorkspace();
     QStringList books;
     for (int index = 1; index < m_tabs->count(); ++index) {
         const auto *workspace = qobject_cast<ReaderWorkspace *>(m_tabs->widget(index));
         if (workspace)
             books.append(workspace->session()->bookId());
     }
-    m_settings->setLastOpenBooks(books);
-    if (!books.contains(m_settings->settings().lastBookId))
-        m_settings->setLastBookId(books.isEmpty() ? QString() : books.last());
-    QString error;
-    m_settings->save(&error);
+    const auto *session = currentSession();
+    const QString active = session ? session->bookId() : entry->lastBookId;
+    m_settings->setLibraryTabs(m_activeLibraryEntry, books, active);
+    return persistWorkspace();
 }
 
 DocumentSession *MainWindow::currentSession() const
@@ -707,14 +686,17 @@ void MainWindow::onTabChanged(int index)
     bindWorkspace(currentWorkspace());
     if (previous && previous != m_activeWorkspace)
         previous->session()->flush();
-    if (m_activeWorkspace)
-        m_settings->setLastBookId(m_activeWorkspace->session()->bookId());
-    else if (QWidget *current = m_tabs->currentWidget()) {
-        const QString loading = current->property("panoLoadingBookId").toString();
-        if (!loading.isEmpty() && m_openQueue.removeOne(loading))
-            m_openQueue.prepend(loading);
+    if (!m_activeWorkspace) {
+        QWidget *current = m_tabs->currentWidget();
+        if (current) {
+            const QString loading = current->property("panoLoadingBookId").toString();
+            if (!loading.isEmpty() && m_openQueue.removeOne(loading))
+                m_openQueue.prepend(loading);
+        }
     }
     setStatus({});
+    if (m_activeWorkspace)
+        updateOpenTabs();
     updateActions();
     updateWindowTitle();
 }
@@ -745,7 +727,7 @@ void MainWindow::closeCurrentTab()
     onTabCloseRequested(m_tabs->currentIndex());
 }
 
-bool MainWindow::saveSession(DocumentSession *session, bool promptOnFailure)
+bool MainWindow::saveSession(DocumentSession *session, bool promptOnFailure, bool requireSaved)
 {
     if (!session)
         return true;
@@ -762,6 +744,10 @@ bool MainWindow::saveSession(DocumentSession *session, bool promptOnFailure)
     }
     if (!promptOnFailure)
         return false;
+    if (requireSaved) {
+        showError(tr("保存失败"), tr("无法安全关闭《%1》：%2").arg(session->title(), error));
+        return false;
+    }
     const auto answer = QMessageBox::warning(
         this, tr("保存失败"),
         tr("无法保存《%1》：\n\n%2\n\n如果继续关闭，本次未写入的修改会丢失。")
@@ -801,17 +787,25 @@ bool MainWindow::closeSessionForBook(const QString &bookId)
     return true;
 }
 
-bool MainWindow::closeAllSessions(bool prompt)
+bool MainWindow::closeAllSessions(bool prompt, bool requireSaved)
 {
     const QVector<DocumentSession *> sessions = m_sessions;
     for (DocumentSession *session : sessions) {
         if (!session->workspace()->prepareToClose())
             return false;
-        if (!saveSession(session, prompt))
+        if (!saveSession(session, prompt, requireSaved))
             return false;
     }
-    if (!sessions.isEmpty())
-        updateOpenTabs();
+    if (!sessions.isEmpty() && !updateOpenTabs()) {
+        if (requireSaved) {
+            showError(tr("无法切换书库"), m_workspaceSaveError);
+            return false;
+        }
+        if (QMessageBox::warning(this, tr("无法保存本机工作区"),
+                tr("%1\n\n是否关闭窗口并保留磁盘上的原配置？").arg(m_workspaceSaveError),
+                QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Discard)
+            return false;
+    }
     cancelPendingOpens();
     if (sessions.isEmpty())
         return true;
@@ -917,8 +911,10 @@ void MainWindow::updateTabTitle(DocumentSession *session)
 void MainWindow::updateWindowTitle()
 {
     QString title = tr("PANO");
-    if (m_manager && m_manager->isOpen())
-        title += QStringLiteral(" — %1").arg(libraryDisplayName(m_manager->rootPath()));
+    if (m_manager && m_manager->isOpen()) {
+        const auto *entry = m_settings->libraryEntry(m_activeLibraryEntry);
+        title += QStringLiteral(" — %1").arg(entry ? entry->name : libraryDisplayName(m_manager->rootPath()));
+    }
     DocumentSession *session = currentSession();
     if (session)
         title += QStringLiteral(" — %1[*]").arg(session->title());
@@ -948,6 +944,7 @@ void MainWindow::showPreferences()
     if (auto *workspace = currentWorkspace())
         workspace->flushPendingStyle();
     SettingsDialog dialog(m_settings, m_themes, this);
+    connect(&dialog, &SettingsDialog::manageLibrariesRequested, this, &MainWindow::manageLibraries);
     if (dialog.exec() != QDialog::Accepted)
         return;
     setStatus(tr("设置已保存。"));
@@ -982,6 +979,10 @@ void MainWindow::showDiagnostics()
     lines << tr("PANO %1").arg(QApplication::applicationVersion());
     lines << tr("Qt：%1").arg(QString::fromLatin1(qVersion()));
     lines << tr("平台：%1").arg(QSysInfo::prettyProductName());
+    lines << tr("本机配置目录：%1").arg(m_settings->configDirectory());
+    lines.append(m_settings->diagnostics());
+    if (!m_workspaceSaveError.isEmpty())
+        lines << m_workspaceSaveError;
     if (m_manager->isOpen()) {
         lines << tr("书库：%1").arg(m_manager->rootPath());
         lines << tr("书库 ID：%1").arg(m_manager->libraryId());
@@ -1027,6 +1028,7 @@ void MainWindow::toggleFullscreen()
         ribbonBar()->show();
         statusBar()->show();
         m_tabs->tabBar()->show();
+        scheduleRibbonLayout();
     }
 }
 
@@ -1061,12 +1063,21 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    if (m_libraryView->isBusy() || !closeAllSessions(true)) {
+    if (m_changingLibrary || m_libraryView->isBusy()) {
         event->ignore();
         return;
     }
-    QString error;
-    m_settings->save(&error);
+    const QScopedValueRollback closing(m_changingLibrary, true);
+    if (m_sessions.isEmpty() && !persistWorkspace() && QMessageBox::warning(this, tr("无法保存本机工作区"),
+            tr("%1\n\n是否关闭窗口并保留磁盘上的原配置？").arg(m_workspaceSaveError),
+            QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Discard) {
+        event->ignore();
+        return;
+    }
+    if (!closeAllSessions(true)) {
+        event->ignore();
+        return;
+    }
     QSettings settings;
     if (m_fullscreen && !m_savedGeometry.isEmpty()) {
         settings.setValue(QStringLiteral("window/geometry"), m_savedGeometry);

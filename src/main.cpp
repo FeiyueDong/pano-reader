@@ -1,11 +1,8 @@
 #include <QApplication>
 #include <QCommandLineParser>
-#include <QDir>
-#include <QFileInfo>
 #include <QTimer>
 
 #include "app/MainWindow.h"
-#include "settings/SettingsManager.h"
 
 int main(int argc, char **argv)
 {
@@ -28,21 +25,8 @@ int main(int argc, char **argv)
     pano::MainWindow window;
     window.show();
 
-    const QStringList positional = parser.positionalArguments();
-    QTimer::singleShot(0, &window, [&window, positional]() {
-        if (!positional.isEmpty()) {
-            const QString path = QFileInfo(positional.first()).absoluteFilePath();
-            if (QFileInfo(path).isDir() && window.openLibraryPath(path, false))
-                window.restoreLastSession();
-            return;
-        }
-        auto *settings = window.findChild<pano::SettingsManager *>();
-        if (settings && settings->settings().restoreLastLibrary) {
-            const QString last = settings->settings().lastLibraryPath;
-            if (!last.isEmpty() && QFileInfo(last).isDir())
-                window.openLibraryPath(last, false);
-            window.restoreLastSession();
-        }
+    QTimer::singleShot(0, &window, [&window, path = parser.positionalArguments().value(0)] {
+        window.restoreStartup(path);
     });
 
     return application.exec();

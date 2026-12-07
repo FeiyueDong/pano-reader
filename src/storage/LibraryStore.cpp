@@ -267,7 +267,8 @@ bool LibraryStore::create(const QString &rootPath, LibraryData *data, QString *e
     return true;
 }
 
-bool LibraryStore::open(const QString &rootPath, LibraryData *data, QString *errorMessage)
+bool LibraryStore::open(const QString &rootPath, LibraryData *data, QString *errorMessage,
+                        const QString &expectedId)
 {
     close();
     if (!data)
@@ -302,6 +303,12 @@ bool LibraryStore::open(const QString &rootPath, LibraryData *data, QString *err
     loaded.rootPath = absoluteRoot;
     PerformanceTimer index("library_index_read_parse");
     if (!loadLibraryFile(libraryPath, &loaded, errorMessage)) {
+        releaseLock();
+        return false;
+    }
+    if (!expectedId.isEmpty() && loaded.id != expectedId) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("书库身份已变化：%1").arg(absoluteRoot);
         releaseLock();
         return false;
     }

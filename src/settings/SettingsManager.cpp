@@ -13,6 +13,16 @@
 
 namespace pano {
 
+QString libraryStartupName(LibraryStartup mode)
+{
+    switch (mode) {
+    case LibraryStartup::Default: return QStringLiteral("default_library");
+    case LibraryStartup::Choose: return QStringLiteral("choose_library");
+    case LibraryStartup::Last: return QStringLiteral("last_library");
+    }
+    return {};
+}
+
 SettingsManager::SettingsManager(QObject *parent)
     : QObject(parent)
 {
@@ -38,7 +48,7 @@ SettingsManager::Changes SettingsManager::changesBetween(const AppSettings &befo
     if (before.autosaveSeconds != after.autosaveSeconds)
         changes |= Autosave;
     if (before.defaultEditorMode != after.defaultEditorMode || before.restoreOpenTabs != after.restoreOpenTabs
-        || before.restoreLastLibrary != after.restoreLastLibrary || before.defaultImportMode != after.defaultImportMode)
+        || before.libraryStartup != after.libraryStartup || before.defaultImportMode != after.defaultImportMode)
         changes |= Behavior;
     if (before.libraryCoverView != after.libraryCoverView)
         changes |= LibraryViewMode;
@@ -83,12 +93,16 @@ void SettingsManager::load()
 {
     const AppSettings previous = m_settings;
     m_settings = AppSettings();
+    m_generalLoadError.clear();
+    m_generalRoot = {};
+    m_generalDigest.clear();
     QString error;
     QFileInfo general(generalFilePath());
-    if (general.exists()) {
-        QJsonObject root;
-        if (readJsonObject(general.absoluteFilePath(), &root, &error)
-            && root.value(QStringLiteral("schema_version")).toInt(-1) == 1) {
+    if (general.exists() || general.isSymLink()) {
+        const auto &root = m_generalRoot;
+        if (!general.isSymLink() && readJsonObject(general.absoluteFilePath(), &m_generalRoot, &error, &m_generalDigest)
+            && root.value(QStringLiteral("schema_version")).toInt(-1) == 1
+            && root.value(QStringLiteral("format")).toString() == QStringLiteral("pano-settings-general")) {
             const QString theme = root.value(QStringLiteral("theme")).toString();
             if (!theme.isEmpty())
                 m_settings.themeKey = theme;
@@ -98,8 +112,18 @@ void SettingsManager::load()
             m_settings.readFontSize = qBound(8, root.value(QStringLiteral("read_font_size")).toInt(12), 28);
             m_settings.iconSize = qBound(14, root.value(QStringLiteral("icon_size")).toInt(20), 32);
             m_settings.defaultEditorMode = qBound(0, root.value(QStringLiteral("default_editor_mode")).toInt(1), 2);
-            m_settings.restoreLastLibrary =
-                root.value(QStringLiteral("restore_last_library")).toBool(true);
+            const auto startup = root.value(QStringLiteral("startup_mode"));
+            if (startup.isUndefined()) {
+                m_settings.libraryStartup = root.value(QStringLiteral("restore_last_library")).toBool(true)
+                    ? LibraryStartup::Last : LibraryStartup::Choose;
+            } else if (startup == libraryStartupName(LibraryStartup::Default)) {
+                m_settings.libraryStartup = LibraryStartup::Default;
+            } else if (startup == libraryStartupName(LibraryStartup::Choose)) {
+                m_settings.libraryStartup = LibraryStartup::Choose;
+            } else if (startup != libraryStartupName(LibraryStartup::Last)) {
+                m_settings.libraryStartup = LibraryStartup::Choose;
+                m_generalLoadError = tr("无法识别启动模式，已保护配置：%1").arg(generalFilePath());
+            }
             m_settings.restoreOpenTabs = root.value(QStringLiteral("restore_open_tabs")).toBool(true);
             m_settings.autosaveSeconds =
                 qBound(1, root.value(QStringLiteral("autosave_seconds")).toInt(2), 30);
@@ -122,50 +146,40 @@ void SettingsManager::load()
             m_settings.pageGap = qBound(8, root.value(QStringLiteral("page_gap")).toInt(16), 64);
             m_settings.wheelTurnsPage =
                 root.value(QStringLiteral("wheel_turns_page")).toBool(true);
+        } else {
+            m_settings.libraryStartup = LibraryStartup::Choose;
+            m_generalLoadError = tr("无法读取通用配置，已保护原件：%1。%2").arg(generalFilePath(), error);
         }
     }
 
-    QFileInfo workspace(workspaceFilePath());
-    if (workspace.exists()) {
-        QJsonObject root;
-        if (readJsonObject(workspace.absoluteFilePath(), &root, &error)
-            && root.value(QStringLiteral("schema_version")).toInt(-1) == 1) {
-            m_settings.lastLibraryPath = root.value(QStringLiteral("last_library")).toString();
-            m_settings.lastBookId = root.value(QStringLiteral("last_book_id")).toString();
-            m_settings.libraryNavVisible =
-                root.value(QStringLiteral("library_nav_visible")).toBool(true);
-            m_settings.libraryInfoVisible =
-                root.value(QStringLiteral("library_info_visible")).toBool(true);
-            m_settings.libraryNavWidth =
-                qBound(160, root.value(QStringLiteral("library_nav_width")).toInt(230), 420);
-            m_settings.libraryInfoWidth =
-                qBound(240, root.value(QStringLiteral("library_info_width")).toInt(340), 560);
-            m_settings.ribbonCollapsed = root.value(QStringLiteral("ribbon_collapsed")).toBool(false);
-            m_settings.readerLeftVisible =
-                root.value(QStringLiteral("reader_left_visible")).toBool(true);
-            m_settings.readerRightVisible =
-                root.value(QStringLiteral("reader_right_visible")).toBool(true);
-            m_settings.readerLeftWidth =
-                qBound(160, root.value(QStringLiteral("reader_left_width")).toInt(240), 420);
-            m_settings.readerRightWidth =
-                qBound(260, root.value(QStringLiteral("reader_right_width")).toInt(340), 560);
-            m_settings.lastOpenBooks.clear();
-            for (const QJsonValue &value : root.value(QStringLiteral("open_books")).toArray()) {
-                const QString id = value.toString();
-                if (!id.isEmpty() && !m_settings.lastOpenBooks.contains(id))
-                    m_settings.lastOpenBooks.append(id);
-            }
-        }
-    }
+    loadWorkspace();
     notifyChanges(changesBetween(previous, m_settings));
+}
+
+bool SettingsManager::generalFileUnchanged(QString *error) const
+{
+    if (!m_generalLoadError.isEmpty()) {
+        if (error)
+            *error = m_generalLoadError;
+        return false;
+    }
+    const QFileInfo file(generalFilePath());
+    if (file.isSymLink() || (m_generalDigest.isEmpty() ? file.exists() : sha256File(generalFilePath()) != m_generalDigest)) {
+        if (error)
+            *error = tr("通用配置已在外部更改，无法保存：%1").arg(generalFilePath());
+        return false;
+    }
+    return true;
 }
 
 bool SettingsManager::save(QString *errorMessage)
 {
+    if (!generalFileUnchanged(errorMessage))
+        return false;
     if (!ensureDirectory(configDirectory(), errorMessage))
         return false;
 
-    QJsonObject general;
+    QJsonObject general = m_generalRoot;
     general.insert(QStringLiteral("format"), QStringLiteral("pano-settings-general"));
     general.insert(QStringLiteral("schema_version"), 1);
     general.insert(QStringLiteral("theme"), m_settings.themeKey);
@@ -174,7 +188,8 @@ bool SettingsManager::save(QString *errorMessage)
     general.insert(QStringLiteral("read_font_size"), m_settings.readFontSize);
     general.insert(QStringLiteral("icon_size"), m_settings.iconSize);
     general.insert(QStringLiteral("default_editor_mode"), m_settings.defaultEditorMode);
-    general.insert(QStringLiteral("restore_last_library"), m_settings.restoreLastLibrary);
+    general.insert(QStringLiteral("startup_mode"), libraryStartupName(m_settings.libraryStartup));
+    general.insert(QStringLiteral("restore_last_library"), m_settings.libraryStartup != LibraryStartup::Choose);
     general.insert(QStringLiteral("restore_open_tabs"), m_settings.restoreOpenTabs);
     general.insert(QStringLiteral("autosave_seconds"), m_settings.autosaveSeconds);
     general.insert(QStringLiteral("default_import_mode"), importModeToString(m_settings.defaultImportMode));
@@ -185,27 +200,11 @@ bool SettingsManager::save(QString *errorMessage)
     general.insert(QStringLiteral("page_gap"), m_settings.pageGap);
     general.insert(QStringLiteral("wheel_turns_page"), m_settings.wheelTurnsPage);
 
-    QJsonObject workspace;
-    workspace.insert(QStringLiteral("format"), QStringLiteral("pano-settings-workspace"));
-    workspace.insert(QStringLiteral("schema_version"), 1);
-    workspace.insert(QStringLiteral("last_library"), m_settings.lastLibraryPath);
-    workspace.insert(QStringLiteral("last_book_id"), m_settings.lastBookId);
-    QJsonArray openBooks;
-    for (const QString &bookId : m_settings.lastOpenBooks)
-        openBooks.append(bookId);
-    workspace.insert(QStringLiteral("open_books"), openBooks);
-    workspace.insert(QStringLiteral("library_nav_visible"), m_settings.libraryNavVisible);
-    workspace.insert(QStringLiteral("library_info_visible"), m_settings.libraryInfoVisible);
-    workspace.insert(QStringLiteral("library_nav_width"), m_settings.libraryNavWidth);
-    workspace.insert(QStringLiteral("library_info_width"), m_settings.libraryInfoWidth);
-    workspace.insert(QStringLiteral("ribbon_collapsed"), m_settings.ribbonCollapsed);
-    workspace.insert(QStringLiteral("reader_left_visible"), m_settings.readerLeftVisible);
-    workspace.insert(QStringLiteral("reader_right_visible"), m_settings.readerRightVisible);
-    workspace.insert(QStringLiteral("reader_left_width"), m_settings.readerLeftWidth);
-    workspace.insert(QStringLiteral("reader_right_width"), m_settings.readerRightWidth);
-
-    return writeJsonObjectAtomic(generalFilePath(), general, errorMessage)
-        && writeJsonObjectAtomic(workspaceFilePath(), workspace, errorMessage);
+    if (!saveWorkspace(errorMessage) || !generalFileUnchanged(errorMessage)
+        || !writeJsonObjectAtomic(generalFilePath(), general, errorMessage, &m_generalDigest))
+        return false;
+    m_generalRoot = std::move(general);
+    return true;
 }
 
 void SettingsManager::setThemeKey(const QString &key)
@@ -261,11 +260,11 @@ void SettingsManager::setDefaultEditorMode(int mode)
     notifyChanges(Behavior);
 }
 
-void SettingsManager::setRestoreLastLibrary(bool restore)
+void SettingsManager::setLibraryStartup(LibraryStartup mode)
 {
-    if (m_settings.restoreLastLibrary == restore)
+    if (m_settings.libraryStartup == mode)
         return;
-    m_settings.restoreLastLibrary = restore;
+    m_settings.libraryStartup = mode;
     notifyChanges(Behavior);
 }
 
@@ -284,21 +283,6 @@ void SettingsManager::setAutosaveSeconds(int seconds)
         return;
     m_settings.autosaveSeconds = bounded;
     notifyChanges(Autosave);
-}
-
-void SettingsManager::setLastLibraryPath(const QString &path)
-{
-    m_settings.lastLibraryPath = path;
-}
-
-void SettingsManager::setLastBookId(const QString &bookId)
-{
-    m_settings.lastBookId = bookId;
-}
-
-void SettingsManager::setLastOpenBooks(const QStringList &bookIds)
-{
-    m_settings.lastOpenBooks = bookIds;
 }
 
 void SettingsManager::setDefaultImportMode(ImportMode mode)

@@ -34,6 +34,10 @@ public:
     bool setRange(const NoteDocumentRange &range, const QString &rangeName);
     void markStale();
     bool refreshReport(bool userInitiated = true);
+    static bool writeReportZip(DocumentSession *session, const NoteDocumentRange &range,
+                               const QString &name, const QString &target, QString *error);
+    static QString chooseReportZip(QWidget *parent, DocumentSession *session,
+                                   const NoteDocumentRange &range, const QString &name);
 
 signals:
     void statusMessage(const QString &message);
@@ -43,8 +47,6 @@ protected:
 
 private:
     void buildUi();
-    QString bookTitle() const;
-    QString zipRootName() const;
     void populateToc(const NoteDocumentResult &result);
     void applySearch();
     void stepSearch(bool forward);

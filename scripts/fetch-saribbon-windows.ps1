@@ -44,9 +44,15 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha) {
 $work = Join-Path $deps ("source-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory $work | Out-Null
 try {
-    tar.exe -xzf $archive -C $work
-    if ($LASTEXITCODE -ne 0) { throw "Unable to extract $archive" }
-    cmake -S "$work\SARibbon-$version" -B "$work\build" -G "Visual Studio 17 2022" -A x64 `
+    # CMake's extractor handles the Unicode filenames in the upstream archive.
+    Push-Location -LiteralPath $work
+    try {
+        cmake -E tar xzf $archive
+        if ($LASTEXITCODE -ne 0) { throw "Unable to extract $archive" }
+    } finally {
+        Pop-Location
+    }
+    cmake -S "$work\SARibbon-$version" -B "$work\build" -A x64 `
         "-DCMAKE_PREFIX_PATH=$qt" "-DCMAKE_INSTALL_PREFIX=$install" -DCMAKE_INSTALL_LIBDIR=lib `
         '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>DLL' `
         -DSARIBBON_BUILD_STATIC_LIBS=ON -DSARIBBON_BUILD_EXAMPLES=OFF `

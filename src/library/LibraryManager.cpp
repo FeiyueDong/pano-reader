@@ -107,10 +107,10 @@ bool LibraryManager::createLibrary(const QString &rootPath, QString *errorMessag
     return true;
 }
 
-bool LibraryManager::openLibrary(const QString &rootPath, QString *errorMessage)
+bool LibraryManager::openLibrary(const QString &rootPath, QString *errorMessage, const QString &expectedId)
 {
     LibraryData data;
-    if (!m_store->open(rootPath, &data, errorMessage))
+    if (!m_store->open(rootPath, &data, errorMessage, expectedId))
         return false;
     m_verification.clear();
     m_data = data;

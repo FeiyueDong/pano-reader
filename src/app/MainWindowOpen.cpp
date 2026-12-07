@@ -199,6 +199,10 @@ void MainWindow::advanceOpenQueue()
 {
     if (m_openWorker)
         return;
+    if (m_changingLibrary) {
+        m_openDispatch->start(50);
+        return;
+    }
     if (m_waitingOpen) {
         if (m_libraryView->isBusy() || m_manager->store()->snapshotReadOnly()) {
             m_openDispatch->start(50);
@@ -260,7 +264,7 @@ void MainWindow::finishOpenWorker(const std::shared_ptr<PendingOpen> &request)
     delete std::exchange(m_openWorker, nullptr);
     if (m_pendingOpens.value(request->id) != request || request->cancelled) {
         request->source = {};
-    } else if (m_libraryView->isBusy() || m_manager->store()->snapshotReadOnly()) {
+    } else if (m_changingLibrary || m_libraryView->isBusy() || m_manager->store()->snapshotReadOnly()) {
         request->message->setText(tr("等待书库操作完成…"));
         m_waitingOpen = request;
     } else {
@@ -335,13 +339,13 @@ bool MainWindow::cancelPendingOpen(const QString &bookId, bool saveWorkspace)
     if (!request->failed)
         emit bookOpenFinished(bookId, OpenOutcome::Cancelled, {});
     if (saveWorkspace && request->restoring && !request->failed) {
-        QStringList saved = m_settings->settings().lastOpenBooks;
-        saved.removeAll(bookId);
-        m_settings->setLastOpenBooks(saved);
-        if (m_settings->settings().lastBookId == bookId)
-            m_settings->setLastBookId(saved.isEmpty() ? QString() : saved.constLast());
+        if (const auto *entry = m_settings->libraryEntry(m_activeLibraryEntry)) {
+            QStringList saved = entry->openBooks;
+            saved.removeAll(bookId);
+            m_settings->setLibraryTabs(m_activeLibraryEntry, saved, entry->lastBookId);
+        }
         if (restoringBooks())
-            m_settings->save();
+            persistWorkspace();
         else
             updateOpenTabs();
     }
@@ -375,13 +379,15 @@ bool MainWindow::restoringBooks() const
         [](const auto &request) { return request->restoring && !request->failed; });
 }
 
-void MainWindow::restoreLastSession()
+void MainWindow::restoreLastSession(bool afterFailedSwitch)
 {
-    if (!m_manager->isOpen())
+    if (!m_manager->isOpen() || (!afterFailedSwitch && !m_settings->settings().restoreOpenTabs))
         return;
-    const auto &settings = m_settings->settings();
-    const QString activeBook = settings.lastBookId;
-    QStringList books = settings.restoreOpenTabs ? settings.lastOpenBooks : QStringList();
+    const auto *entry = m_settings->libraryEntry(m_activeLibraryEntry);
+    if (!entry || entry->libraryId != m_manager->libraryId() || !m_sessions.isEmpty() || !m_pendingOpens.isEmpty())
+        return;
+    const QString activeBook = entry->lastBookId;
+    QStringList books = entry->openBooks;
     if (books.isEmpty() && !activeBook.isEmpty())
         books.append(activeBook);
     QString activate;

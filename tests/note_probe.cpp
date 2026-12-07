@@ -32,6 +32,7 @@
 #include "note/NoteTree.h"
 #include "reader/PdfView.h"
 #include "app/NoteReviewWindow.h"
+#include "common/JsonUtils.h"
 #include "app/ReaderWorkspace.h"
 #include "settings/SettingsManager.h"
 
@@ -606,6 +607,14 @@ int main(int argc, char **argv)
         check(review.isStale(), "review marks stale after formal change");
         check(review.refreshReport(false), "review refreshes stale report");
         check(!review.isStale(), "review clears stale state after refresh");
+        const pano::NoteDocumentRange noteRange{pano::NoteDocumentRangeKind::Note, linkedId};
+        const QString zip = QDir(root).filePath(QStringLiteral("single-report.zip"));
+        const QByteArray wholeBook = pano::sha256File(reportPath);
+        check(pano::NoteReviewWindow::writeReportZip(&session, noteRange, QStringLiteral("关联笔记"), zip, &error)
+                  && QFileInfo(zip).size() > 0 && review.range().id == groupA
+                  && pano::sha256File(reportPath) == wholeBook
+                  && !pano::NoteReviewWindow::writeReportZip(&session, noteRange, QStringLiteral("关联笔记"), zip, &error),
+              "direct note report ZIP preserves the displayed range and published book report and rejects overwrite");
         review.close();
     }
 

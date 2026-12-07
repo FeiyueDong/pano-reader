@@ -60,6 +60,7 @@ QTreeWidget, QTreeView, QListWidget, QListView, QTableWidget {
     background: $PANEL$; alternate-background-color: $WINDOW$; color: $TEXT$;
     border: 1px solid $BORDER$; outline: 0; }
 QTreeView::item, QListView::item, QListWidget::item { padding: 4px; border-radius: $RADIUS$; }
+QTreeView#readerOutline::item, QTreeWidget#noteTree::item { padding: 4px 1px; }
 QTreeView::item:hover, QListView::item:hover, QListWidget::item:hover { background: $HOVER$; }
 QTreeView::item:selected, QListView::item:selected, QListWidget::item:selected {
     background: $SELECTED$; color: $SELECTEDTEXT$; }

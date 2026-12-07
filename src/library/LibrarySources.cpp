@@ -291,8 +291,9 @@ bool LibraryManager::copyVerifiedSource(const QString &source, const QString &ta
     if (!m_store->checkLibraryWrite(error))
         return false;
     if (!safeParent(target) || QFileInfo(target).exists() || QFileInfo(target).isSymLink()
-        || !QFile::rename(stagedPath, target))
+        || !stage.rename(target))
         return fail(error, QStringLiteral("无法发布内部 PDF：%1").arg(target));
+    stage.setAutoRemove(false);
     return true;
 }
 

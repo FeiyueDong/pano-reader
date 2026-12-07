@@ -7,7 +7,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
-#include <QSettings>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStackedWidget>
@@ -16,10 +15,13 @@
 #include <QToolButton>
 
 #include <SARibbonBar.h>
+#include <SARibbonBarLayout.h>
 #include <SARibbonButtonGroupWidget.h>
 #include <SARibbonCategory.h>
 #include <SARibbonCategoryLayout.h>
 #include <SARibbonPanel.h>
+#include <SARibbonPanelLayout.h>
+#include <SARibbonStackedWidget.h>
 #include <SARibbonTabBar.h>
 #include <SARibbonThemeManager.h>
 #include <SARibbonToolButton.h>
@@ -30,6 +32,7 @@
 #include "app/IconManager.h"
 #include "app/LibraryView.h"
 #include "app/ReaderWorkspace.h"
+#include "common/PerformanceTrace.h"
 #include "document/DocumentSession.h"
 #include "library/LibraryManager.h"
 #include "settings/SettingsManager.h"
@@ -186,23 +189,25 @@ void MainWindow::buildRibbon()
     auto *file = bar->addCategoryPage(tr("文件"));
     auto *libraries = file->addPanel(tr("书库与文件"));
     libraries->addLargeAction(m_newLibraryAction);
-    libraries->addLargeAction(m_openLibraryAction);
+    libraries->addLargeAction(m_openLibraryAction, QToolButton::MenuButtonPopup);
     libraries->addLargeAction(m_importAction);
     auto *session = file->addPanel(tr("会话"));
     addSmallActions(session, {m_saveAction, m_closeTabAction, m_quitAction});
-    auto *help = file->addPanel(tr("设置与帮助"));
-    help->addLargeAction(m_settingsAction);
+    auto *preferences = file->addPanel(tr("软件配置"));
+    preferences->addLargeAction(m_settingsAction);
+    auto *import = ribbonAction(tr("导入配置"), QStringLiteral("folder-open"), false,
+                                [this] { importPreferences(); });
+    auto *exportAction = ribbonAction(tr("导出配置"), QStringLiteral("download"), false,
+                                      [this] { exportPreferences(); });
+    const QString preferencesTip = tr(".panoconfig 包含外观、行为和工具预设，可按类别交换。");
+    import->setToolTip(preferencesTip);
+    exportAction->setToolTip(preferencesTip);
+    addSmallActions(preferences, {import, exportAction});
+    auto *help = file->addPanel(tr("帮助"));
     addSmallActions(help, {m_shortcutsAction, m_diagnosticsAction, m_aboutAction});
 
-    auto *preferences = ribbonAction(tr("偏好交换"), QStringLiteral("settings"), false, [] {});
-    auto *preferencesMenu = new QMenu(help);
-    preferencesMenu->addAction(tr("导出软件偏好…"), this, &MainWindow::exportPreferences);
-    preferencesMenu->addAction(tr("导入软件偏好…"), this, &MainWindow::importPreferences);
-    preferences->setMenu(preferencesMenu);
-    help->addSmallAction(preferences, QToolButton::InstantPopup);
-
     buildLibraryRibbon(bar->addCategoryPage(tr("书库")));
-    libraries->addSmallAction(m_libraryActions.value(int(LibraryView::Command::RestoreBackup)));
+    libraries->addLargeAction(m_libraryActions.value(int(LibraryView::Command::RestoreBackup)));
     buildReadingRibbon(bar->addCategoryPage(tr("阅读")));
     buildMarkupRibbon(bar->addCategoryPage(tr("标注")));
     buildNotesRibbon(bar->addCategoryPage(tr("笔记")));
@@ -220,23 +225,25 @@ void MainWindow::buildRibbon()
     m_ribbonFold->setCheckable(true);
     quick->addAction(m_ribbonFold);
     connect(bar, &SARibbonBar::ribbonModeChanged, this, [this, bar] {
+        scheduleRibbonLayout();
         const bool collapsed = bar->isMinimumMode();
         m_ribbonFold->setChecked(collapsed);
         m_ribbonFold->setText(collapsed ? tr("展开 Ribbon") : tr("折叠 Ribbon"));
         m_ribbonFold->setToolTip(m_ribbonFold->text());
         if (!m_restoringRibbonMode && collapsed != m_settings->settings().ribbonCollapsed) {
             m_settings->setRibbonCollapsed(collapsed);
-            QString error;
-            if (!m_settings->save(&error))
-                setStatus(error);
+            persistWorkspace();
         }
     });
     bar->setMinimumMode(m_settings->settings().ribbonCollapsed);
     m_restoringRibbonMode = false;
-    connect(bar, &SARibbonBar::currentRibbonTabChanged, this, [this](int index) {
+    connect(bar, &SARibbonBar::currentRibbonTabChanged, this, [this, bar](int index) {
         if (m_ribbonScene == Reading && index >= Reading && index <= Notes)
             m_lastReaderRibbon = index;
+        if (auto *category = bar->categoryByIndex(index))
+            category->updateItemGeometry();
     });
+    connect(bar, &SARibbonBar::panelLayoutModeChanged, this, &MainWindow::scheduleRibbonLayout);
 }
 
 void MainWindow::buildLibraryRibbon(SARibbonCategory *library)
@@ -272,18 +279,8 @@ void MainWindow::buildLibraryRibbon(SARibbonCategory *library)
     };
     auto *management = library->addPanel(tr("书库管理"));
     management->addLargeAction(m_newLibraryAction);
-    management->addLargeAction(m_openLibraryAction);
-    m_closeLibraryAction = ribbonAction(tr("关闭书库"), QStringLiteral("x"), false, [this] {
-        if (!m_manager->isOpen() || m_libraryView->isBusy() || !closeAllSessions(true))
-            return;
-        m_manager->closeLibrary();
-        m_settings->setLastLibraryPath({});
-        m_settings->setLastBookId({});
-        m_settings->setLastOpenBooks({});
-        QString error;
-        if (!m_settings->save(&error))
-            setStatus(error);
-    });
+    management->addLargeAction(m_openLibraryAction, QToolButton::MenuButtonPopup);
+    m_closeLibraryAction = ribbonAction(tr("关闭书库"), QStringLiteral("x"), false, [this] { closeLibrary(); });
     management->addSmallAction(m_closeLibraryAction);
     management->addSmallAction(command(L::Information, "information", tr("书库信息"), "info"));
 
@@ -481,36 +478,9 @@ void MainWindow::buildMarkupRibbon(SARibbonCategory *page)
                            toolAction(Tool::Underline),
                            toolAction(Tool::StrikeOut), toolAction(Tool::Squiggly)});
     auto *draw = page->addPanel(tr("绘图"));
-    const QList<QAction *> arrows{toolAction(Tool::ArrowSingle), toolAction(Tool::ArrowDouble)};
-    m_lastArrowTool = arrows.first();
-    const QString key = QStringLiteral("reader/toolGroup/line");
-    const QString stored = QSettings().value(key).toString();
-    auto *arrowMenu = new QMenu(this);
-    for (auto *action : arrows) {
-        arrowMenu->addAction(action);
-        if (action->objectName() == QStringLiteral("tool_") + stored)
-            m_lastArrowTool = action;
-        connect(action, &QAction::triggered, this, [this, key, action] {
-            m_lastArrowTool = action;
-            QSettings().setValue(key, action->objectName().sliced(5));
-            updateRibbonState();
-        });
-    }
-    m_arrowTool = ribbonAction(tr("箭头"), QStringLiteral("arrow-up-right"), true, [this] {
-        if (auto *workspace = currentWorkspace()) {
-            QAction *action = toolAction(workspace->view()->tool());
-            (m_arrowTool->menu()->actions().contains(action) ? action : m_lastArrowTool)->trigger();
-        }
-    });
-    m_arrowTool->setMenu(arrowMenu);
-    m_arrowTool->setCheckable(true);
-    m_arrowTool->setObjectName(QStringLiteral("ribbonArrowTool"));
-    draw->addLargeAction(m_arrowTool, QToolButton::MenuButtonPopup);
-    if (auto *button = draw->actionToRibbonToolButton(m_arrowTool))
-        button->setObjectName(QStringLiteral("toolGroup_line"));
     addSmallActions(draw, {toolAction(Tool::Line), toolAction(Tool::Polyline),
-                           toolAction(Tool::Rectangle), toolAction(Tool::Ellipse),
-                           toolAction(Tool::Polygon)});
+                           toolAction(Tool::Rectangle), toolAction(Tool::ArrowSingle),
+                           toolAction(Tool::ArrowDouble), toolAction(Tool::Ellipse), toolAction(Tool::Polygon)});
 
     auto *brush = page->addPanel(tr("画笔"));
     addSmallActions(brush, {toolAction(Tool::Pencil), toolAction(Tool::Highlighter),
@@ -562,24 +532,31 @@ void MainWindow::buildNotesRibbon(SARibbonCategory *page)
     };
     auto *manage = page->addPanel(tr("笔记管理"));
     noteAction(manage, N::NewNote, tr("新建笔记"), QStringLiteral("file-plus"));
-    noteAction(manage, N::NewGroup, tr("新建分组"), QStringLiteral("folder-plus"));
-    noteAction(manage, N::Edit, tr("编辑"), QStringLiteral("pen-line"));
+    noteAction(manage, N::Edit, tr("编辑笔记"), QStringLiteral("pen-line"));
     noteAction(manage, N::Rename, tr("重命名"), QStringLiteral("pen-line"));
     noteAction(manage, N::Delete, tr("删除"), QStringLiteral("trash-2"));
     auto *structure = page->addPanel(tr("结构组织"));
+    noteAction(structure, N::NewGroup, tr("新建分组"), QStringLiteral("folder-plus"));
     noteAction(structure, N::Move, tr("移动到…"), QStringLiteral("folder-input"));
     noteAction(structure, N::Up, tr("上移"), QStringLiteral("arrow-up"));
     noteAction(structure, N::Down, tr("下移"), QStringLiteral("arrow-down"));
-    auto *link = page->addPanel(tr("关联定位"));
-    noteAction(link, N::Link, tr("关联到已有标注"), QStringLiteral("link"));
+    auto *link = page->addPanel(tr("关联与定位"));
+    noteAction(link, N::Link, tr("关联标注"), QStringLiteral("link"));
     noteAction(link, N::Unlink, tr("解除关联"), QStringLiteral("unlink"));
     noteAction(link, N::Locate, tr("定位原文"), QStringLiteral("scan"));
+    auto *browse = page->addPanel(tr("笔记浏览"));
+    noteAction(browse, N::Browse, tr("笔记树"), QStringLiteral("list"));
+    noteAction(browse, N::Find, tr("查找笔记"), QStringLiteral("search"));
+    noteAction(browse, N::Preview, tr("笔记预览"), QStringLiteral("file-text"));
     auto *report = page->addPanel(tr("阅读报告"));
-    noteAction(report, N::Review, tr("阅读笔记 / 导出 ZIP"), QStringLiteral("book-open"));
+    noteAction(report, N::ReviewBook, tr("整书阅读"), QStringLiteral("book-open"));
+    noteAction(report, N::ReviewGroup, tr("当前分组"), QStringLiteral("folder"));
+    noteAction(report, N::ReviewNote, tr("当前笔记"), QStringLiteral("sticky-note"));
     auto *exportPanel = page->addPanel(tr("导出"));
-    noteAction(exportPanel, N::Markdown, tr("当前笔记 Markdown"), QStringLiteral("file-text"));
-    noteAction(exportPanel, N::BookMarkdown, tr("整书 Markdown"), QStringLiteral("download"));
-    noteAction(exportPanel, N::Json, tr("笔记数据 JSON"), QStringLiteral("download"));
+    noteAction(exportPanel, N::ReportZip, tr("导出阅读报告"), QStringLiteral("download"));
+    noteAction(exportPanel, N::Markdown, tr("导出当前笔记"), QStringLiteral("file-text"));
+    noteAction(exportPanel, N::BookMarkdown, tr("导出笔记树"), QStringLiteral("folder"));
+    noteAction(exportPanel, N::Json, tr("导出 JSON"), QStringLiteral("download"));
 }
 
 void MainWindow::bindWorkspace(ReaderWorkspace *workspace)
@@ -638,7 +615,9 @@ void MainWindow::updateRibbonState()
         m_ribbonScene = scene;
         // Tab enabling may change QTabBar's current index while its signals are blocked.
         // Raise the corresponding category explicitly to synchronize its stack.
-        bar->setCurrentIndex(view ? m_lastReaderRibbon : scene);
+        const int index = view ? m_lastReaderRibbon : scene;
+        bar->setCurrentIndex(index);
+        bar->categoryByIndex(index)->updateItemGeometry();
     }
     for (auto it = m_libraryActions.cbegin(); it != m_libraryActions.cend(); ++it) {
         const auto command = LibraryView::Command(it.key());
@@ -679,14 +658,6 @@ void MainWindow::updateRibbonState()
             layout->doLayout();
         }
     }
-
-    const auto selectedTool = view ? view->tool() : Tool::Select;
-    const bool arrow = selectedTool == Tool::ArrowSingle || selectedTool == Tool::ArrowDouble;
-    auto *shownArrow = arrow ? toolAction(selectedTool) : m_lastArrowTool;
-    m_arrowTool->setChecked(arrow);
-    m_arrowTool->setText(shownArrow->text());
-    m_arrowTool->setToolTip(tr("%1（箭头菜单可切换）").arg(shownArrow->text()));
-    m_arrowTool->setIcon(shownArrow->icon());
 
     m_back->setEnabled(workspace && workspace->canNavigateBack());
     m_forward->setEnabled(workspace && workspace->canNavigateForward());
@@ -888,7 +859,8 @@ void MainWindow::applyRibbonAppearance()
     const auto base = theme == ThemeId::ModernDark ? SARibbonTheme::RibbonThemeDark
                                                    : SARibbonTheme::RibbonThemeOffice2021Blue;
     auto *bar = ribbonBar();
-    setRibbonTheme(base);
+    if (ribbonTheme() != base)
+        setRibbonTheme(base);
     const auto c = ThemeManager::colors(theme);
     // SARibbon reapplies its window stylesheet after construction. Keep our
     // application palette overrides on the Ribbon itself across that update.
@@ -901,6 +873,7 @@ SARibbonTabBar::tab:hover:!selected { background: %5; color: %2; }
 SARibbonTabBar::tab:selected { background: %3; color: %2; border-bottom: 2px solid %6; }
 SARibbonTabBar::tab:disabled { color: %7; }
 SARibbonToolButton, SARibbonCategoryScrollButton { background: %3; color: %2; }
+SARibbonToolButton { padding: 0; min-width: 0; min-height: 0; border: 1px solid transparent; }
 SARibbonToolButton:disabled, SARibbonCategoryScrollButton:disabled { color: %7; }
 SARibbonToolButton:hover, SARibbonCategoryScrollButton:hover { background: %5; }
 SARibbonToolButton:checked { background: %5; border: 1px solid %6; border-radius: 3px; }
@@ -914,16 +887,94 @@ QWidget#ribbonToolStyle QDoubleSpinBox, SARibbonPanel QLineEdit { padding: 0px 3
         if (!name.isEmpty())
             action->setIcon(IconManager::instance()->icon(name, icon));
     }
-    if (m_arrowTool)
-        updateRibbonState();
-    bar->setPanelToolButtonIconSize(QSize(icon, icon), QSize(icon + 10, icon + 10));
-    const int height = fontMetrics().height();
-    bar->setTabBarHeight(qMax(30, height + 10));
-    bar->setPanelTitleHeight(qMax(20, height + 4));
+    if (m_ribbonShown)
+        scheduleRibbonLayout();
+    else
+        refreshRibbonLayout();
+}
+
+void MainWindow::scheduleRibbonLayout()
+{
+    if (!m_ribbonShown || m_ribbonLayoutPending)
+        return;
+    m_ribbonLayoutPending = true;
+    QTimer::singleShot(0, this, [this] {
+        m_ribbonLayoutPending = false;
+        refreshRibbonLayout();
+    });
+}
+
+void MainWindow::refreshRibbonLayout()
+{
+    PerformanceTrace::count("ribbon_layout_updates");
+    auto *bar = ribbonBar();
+    bar->ensurePolished();
+    const int icon = m_settings->settings().iconSize;
+    const QSize small(icon, icon), large(icon + 10, icon + 10);
+    if (bar->panelToolButtonIconSize() != qMakePair(small, large))
+        bar->setPanelToolButtonIconSize(small, large);
+    const int height = bar->ribbonTabBar()->fontMetrics().height();
+    bar->setTabBarHeight(qMax(30, height + 10), false);
+    const int titleHeight = qMax(20, height + 4);
+    if (bar->panelTitleHeight() != titleHeight)
+        bar->setPanelTitleHeight(titleHeight);
     for (const auto &field : m_pageFields)
         field.edit->setFixedWidth(field.edit->fontMetrics().horizontalAdvance(QStringLiteral("000000")) + 14);
     for (auto *edit : m_zoomFields)
         edit->setFixedWidth(edit->fontMetrics().horizontalAdvance(QStringLiteral("0000.0%")) + 14);
+
+    const int rows = bar->isThreeRowStyle() ? 3 : (bar->isSingleRowStyle() ? 1 : 2);
+    // Preserve SARibbon's font-based height when it already fits the controls.
+    const double textLines = rows == 1 ? 2.0 : rows * 1.6;
+    int categoryHeight = static_cast<int>(bar->fontMetrics().lineSpacing() * textLines)
+        + (rows == 1 ? 0 : titleHeight);
+    constexpr int rowSpacing = 1; // SARibbonPanelLayout's vertical gap between rows.
+    for (auto *category : bar->categoryPages()) {
+        category->ensurePolished();
+        const auto categoryMargins = category->layout()->contentsMargins();
+        for (auto *panel : category->panelList()) {
+            panel->ensurePolished();
+            auto *layout = panel->panelLayout();
+            int rowHeight = 0;
+            for (auto *action : panel->actions()) {
+                const auto *item = layout->panelItem(action);
+                if (!item || !item->widget() || action->isSeparator()
+                    || (rows > 1 && item->rowProportion == SARibbonPanelItem::Large))
+                    continue;
+                auto *widget = item->widget();
+                widget->ensurePolished();
+                int contentHeight;
+                if (auto *button = qobject_cast<SARibbonToolButton *>(widget)) {
+                    // The small-button size hint uses its current rectangle for text height.
+                    const int text = button->text().isEmpty() ? 0 : button->fontMetrics().lineSpacing();
+                    const int icon = button->icon().isNull() ? 0 : button->iconSize().height();
+                    contentHeight = qMax(text, icon) + 2 * button->spacing();
+                } else {
+                    contentHeight = widget->sizeHint().height();
+                }
+                rowHeight = qMax(rowHeight, qMax(contentHeight, widget->minimumHeight()));
+            }
+            if (rowHeight > 0) {
+                const auto panelMargins = layout->contentsMargins();
+                const int title = layout->isEnableShowPanelTitle()
+                    ? qMax(0, layout->panelTitleHeight()) + layout->panelTitleSpace() : 0;
+                categoryHeight = qMax(categoryHeight, categoryMargins.top() + categoryMargins.bottom()
+                    + panelMargins.top() + panelMargins.bottom() + title
+                    + rows * rowHeight + (rows - 1) * rowSpacing);
+            }
+            panel->resetToolButtonSize();
+            layout->invalidate();
+        }
+        category->layout()->invalidate();
+    }
+
+    auto *layout = qobject_cast<SARibbonBarLayout *>(bar->layout());
+    layout->setCategoryHeight(categoryHeight);
+    bar->updateRibbonGeometry();
+    // Apply the stack geometry even if the outer Ribbon height has not changed.
+    layout->invalidate();
+    layout->activate();
+    bar->ribbonStackedWidget()->layoutRequestInnerWidgets();
 }
 
 } // namespace pano

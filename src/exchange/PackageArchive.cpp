@@ -482,8 +482,9 @@ bool PackageArchive::write(const QString &target, QJsonObject manifest,
     PerformanceTimer publish("archive_publish");
     const QFileInfo latest(target);
     if (control.isCancelled() || latest.exists() || latest.isSymLink()
-        || QFileInfo(parent).canonicalFilePath() != parent || !QFile::rename(staged, latest.absoluteFilePath()))
+        || QFileInfo(parent).canonicalFilePath() != parent || !temporary.rename(latest.absoluteFilePath()))
         return fail(error, QStringLiteral("归档未发布：目标已存在、取消或重命名失败。"));
+    temporary.setAutoRemove(false);
     return true;
 }
 

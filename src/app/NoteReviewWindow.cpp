@@ -6,6 +6,7 @@
 #include "note/NoteDocumentExporter.h"
 
 #include <QCloseEvent>
+#include <QDebug>
 #include <QDir>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -18,6 +19,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPointer>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QStatusBar>
@@ -36,6 +38,22 @@ QString safeFileStem(QString name)
         name = QStringLiteral("阅读笔记");
     return name.left(80);
 }
+
+NoteDocumentResult buildReport(DocumentSession *session, const NoteDocumentRange &range)
+{
+    if (!session || !session->canEditReadingData()) {
+        NoteDocumentResult result;
+        result.error = QObject::tr("当前会话无法读取完整的笔记数据。");
+        return result;
+    }
+    QHash<QString, int> pages;
+    for (const Note &note : session->notes()->notes()) {
+        if (const auto *annotation = session->annotationForNote(note.id))
+            pages.insert(note.id, annotation->pageIndex);
+    }
+    return NoteDocumentBuilder::build(session->noteTree(), *session->notes(), range,
+                                      NoteDocumentOptions(), session->title(), pages);
+}
 } // namespace
 
 NoteReviewWindow::NoteReviewWindow(DocumentSession *session, const NoteDocumentRange &range,
@@ -43,7 +61,7 @@ NoteReviewWindow::NoteReviewWindow(DocumentSession *session, const NoteDocumentR
     : QMainWindow(parent), m_session(session), m_range(range), m_rangeName(rangeName)
 {
     setAttribute(Qt::WA_DeleteOnClose);
-    setWindowTitle(tr("阅读笔记 · %1").arg(rangeName));
+    setWindowTitle(tr("阅读报告 · %1").arg(rangeName));
     resize(900, 760);
     buildUi();
     if (m_session) {
@@ -60,7 +78,7 @@ NoteReviewWindow::~NoteReviewWindow()
 
 void NoteReviewWindow::buildUi()
 {
-    auto *toolbar = addToolBar(tr("阅读笔记"));
+    auto *toolbar = addToolBar(tr("阅读报告"));
     toolbar->setMovable(false);
     toolbar->setFloatable(false);
 
@@ -145,16 +163,6 @@ void NoteReviewWindow::buildUi()
     connect(m_searchEdit, &QLineEdit::returnPressed, this, [this] { stepSearch(true); });
 }
 
-QString NoteReviewWindow::bookTitle() const
-{
-    return m_session ? m_session->title() : QString();
-}
-
-QString NoteReviewWindow::zipRootName() const
-{
-    return safeFileStem(m_range.kind == NoteDocumentRangeKind::Book ? bookTitle() : m_rangeName);
-}
-
 void NoteReviewWindow::populateToc(const NoteDocumentResult &result)
 {
     m_toc->clear();
@@ -178,18 +186,9 @@ bool NoteReviewWindow::setRange(const NoteDocumentRange &range, const QString &r
         activateWindow();
         return true;
     }
-    QHash<QString, int> pages;
-    const QVector<Note> notes = m_session->notes()->notes();
-    for (const Note &note : notes) {
-        const auto *annotation = m_session->annotationForNote(note.id);
-        if (annotation)
-            pages.insert(note.id, annotation->pageIndex);
-    }
-    const NoteDocumentResult candidate = NoteDocumentBuilder::build(
-        m_session->noteTree(), *m_session->notes(), range, NoteDocumentOptions(),
-        bookTitle(), pages);
+    const NoteDocumentResult candidate = buildReport(m_session, range);
     if (!candidate.ok) {
-        QMessageBox::warning(this, tr("阅读笔记"), candidate.error);
+        QMessageBox::warning(this, tr("阅读报告"), candidate.error);
         return false;
     }
     QString directory;
@@ -198,13 +197,13 @@ bool NoteReviewWindow::setRange(const NoteDocumentRange &range, const QString &r
     if (range.kind == NoteDocumentRangeKind::Book) {
         if (!NoteDocumentExporter::publishReport(m_session->bookDirectory(), candidate.markdown,
                                                  &directory, &error)) {
-            QMessageBox::warning(this, tr("阅读笔记"), error);
+            QMessageBox::warning(this, tr("阅读报告"), error);
             return false;
         }
     } else {
         if (!NoteDocumentExporter::createTemporaryReport(m_session->bookDirectory(),
                                                          candidate.markdown, &temporary, &error)) {
-            QMessageBox::warning(this, tr("阅读笔记"), error);
+            QMessageBox::warning(this, tr("阅读报告"), error);
             return false;
         }
         directory = temporary;
@@ -219,7 +218,7 @@ bool NoteReviewWindow::setRange(const NoteDocumentRange &range, const QString &r
     m_stale = false;
     m_preview->setNoteMarkdown(m_markdown, m_reportDirectory);
     populateToc(m_result);
-    setWindowTitle(tr("阅读笔记 · %1%2").arg(m_rangeName,
+    setWindowTitle(tr("阅读报告 · %1%2").arg(m_rangeName,
                                              m_temporaryDirectory.isEmpty() ? QString()
                                                                             : tr("（临时）")));
     m_preview->verticalScrollBar()->setValue(0);
@@ -241,22 +240,13 @@ bool NoteReviewWindow::refreshReport(bool userInitiated)
                                   ? m_toc->currentItem()->data(Qt::UserRole).toString()
                                   : QString();
 
-    QHash<QString, int> pages;
-    const QVector<Note> notes = m_session->notes()->notes();
-    for (const Note &note : notes) {
-        const auto *annotation = m_session->annotationForNote(note.id);
-        if (annotation)
-            pages.insert(note.id, annotation->pageIndex);
-    }
-    const NoteDocumentResult candidate = NoteDocumentBuilder::build(
-        m_session->noteTree(), *m_session->notes(), m_range, NoteDocumentOptions(),
-        bookTitle(), pages);
+    const NoteDocumentResult candidate = buildReport(m_session, m_range);
     if (!candidate.ok) {
         m_refreshing = false;
         m_stale = true;
         updateStatus(tr("生成失败：%1").arg(candidate.error));
         if (userInitiated)
-            QMessageBox::warning(this, tr("阅读笔记"), candidate.error);
+            QMessageBox::warning(this, tr("阅读报告"), candidate.error);
         return false;
     }
 
@@ -270,7 +260,7 @@ bool NoteReviewWindow::refreshReport(bool userInitiated)
             m_stale = true;
             updateStatus(tr("发布失败：%1").arg(error));
             if (userInitiated)
-                QMessageBox::warning(this, tr("阅读笔记"), error);
+                QMessageBox::warning(this, tr("阅读报告"), error);
             return false;
         }
     } else {
@@ -280,7 +270,7 @@ bool NoteReviewWindow::refreshReport(bool userInitiated)
             m_stale = true;
             updateStatus(tr("生成临时报告失败：%1").arg(error));
             if (userInitiated)
-                QMessageBox::warning(this, tr("阅读笔记"), error);
+                QMessageBox::warning(this, tr("阅读报告"), error);
             return false;
         }
         directory = temporary;
@@ -298,7 +288,7 @@ bool NoteReviewWindow::refreshReport(bool userInitiated)
     populateToc(m_result);
     m_stale = false;
     m_refreshing = false;
-    setWindowTitle(tr("阅读笔记 · %1%2").arg(m_rangeName,
+    setWindowTitle(tr("阅读报告 · %1%2").arg(m_rangeName,
                                              m_temporaryDirectory.isEmpty() ? QString()
                                                                             : tr("（临时）")));
     if (!oldAnchor.isEmpty())
@@ -322,7 +312,7 @@ void NoteReviewWindow::markStale()
     if (m_stale)
         return;
     m_stale = true;
-    setWindowTitle(tr("阅读笔记 · %1 *").arg(m_rangeName));
+    setWindowTitle(tr("阅读报告 · %1 *").arg(m_rangeName));
     updateStatus(tr("笔记已变化，报告需刷新"));
 }
 
@@ -384,28 +374,57 @@ void NoteReviewWindow::scrollToTocItem(QListWidgetItem *item)
 
 void NoteReviewWindow::exportZip()
 {
-    if (!m_session)
-        return;
-    if (m_stale && !refreshReport(true))
-        return;
-    const QString defaultName = zipRootName() + QStringLiteral("_阅读笔记.zip");
-    QString target = QFileDialog::getSaveFileName(this, tr("导出阅读笔记 ZIP"),
+    const QString target = chooseReportZip(this, m_session, m_range, m_rangeName);
+    if (!target.isEmpty()) {
+        emit statusMessage(tr("已导出阅读报告：%1").arg(target));
+        if (!m_stale)
+            updateStatus(tr("已导出 %1").arg(QFileInfo(target).fileName()));
+    }
+}
+
+bool NoteReviewWindow::writeReportZip(DocumentSession *session, const NoteDocumentRange &range,
+                                      const QString &name, const QString &target, QString *error)
+{
+    const auto report = buildReport(session, range);
+    if (!report.ok) {
+        if (error)
+            *error = report.error;
+        return false;
+    }
+    const QString bookDirectory = session->bookDirectory();
+    QString temporary;
+    if (!NoteDocumentExporter::createTemporaryReport(bookDirectory, report.markdown, &temporary, error))
+        return false;
+    const bool written = NoteDocumentExporter::writeZip(temporary, target, safeFileStem(name), error);
+    QString cleanupError;
+    if (!NoteDocumentExporter::removeTemporaryReport(bookDirectory, temporary, &cleanupError))
+        qWarning().noquote() << cleanupError;
+    return written;
+}
+
+QString NoteReviewWindow::chooseReportZip(QWidget *parent, DocumentSession *session,
+                                          const NoteDocumentRange &range, const QString &name)
+{
+    const QPointer<DocumentSession> source(session);
+    if (!source || !source->canEditReadingData())
+        return {};
+    const QString defaultName = safeFileStem(name) + QStringLiteral("_阅读报告.zip");
+    QString target = QFileDialog::getSaveFileName(parent, tr("导出阅读报告 ZIP"),
                                                   QDir(QStandardPaths::writableLocation(
                                                            QStandardPaths::DocumentsLocation))
                                                       .filePath(defaultName),
-                                                  tr("ZIP 压缩包 (*.zip)"));
-    if (target.isEmpty())
-        return;
+                                                  tr("ZIP 压缩包 (*.zip)"), nullptr,
+                                                  QFileDialog::DontConfirmOverwrite);
+    if (target.isEmpty() || !source)
+        return {};
     if (!target.endsWith(QStringLiteral(".zip"), Qt::CaseInsensitive))
         target += QStringLiteral(".zip");
-    // Existence and destination checks are owned by NoteDocumentExporter.
     QString error;
-    if (!NoteDocumentExporter::writeZip(m_reportDirectory, target, zipRootName(), &error)) {
-        QMessageBox::warning(this, tr("导出阅读笔记"), error);
-        return;
+    if (!writeReportZip(source, range, name, target, &error)) {
+        QMessageBox::warning(parent, tr("导出阅读报告"), error);
+        return {};
     }
-    emit statusMessage(tr("已导出阅读笔记：%1").arg(target));
-    updateStatus(tr("已导出 %1").arg(QFileInfo(target).fileName()));
+    return target;
 }
 
 void NoteReviewWindow::cleanupTemporaryReport()

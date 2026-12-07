@@ -8,6 +8,7 @@
 #include <QSaveFile>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
+#include <QCryptographicHash>
 
 #include "common/JsonUtils.h"
 #include "reader/PageLayout.h"
@@ -40,7 +41,7 @@ QJsonObject appearance(const AppSettings &app)
 QJsonObject behavior(const AppSettings &app)
 {
     return {{QStringLiteral("default_editor_mode"), app.defaultEditorMode},
-            {QStringLiteral("restore_last_library"), app.restoreLastLibrary},
+            {QStringLiteral("restore_last_library"), app.libraryStartup != LibraryStartup::Choose},
             {QStringLiteral("restore_open_tabs"), app.restoreOpenTabs},
             {QStringLiteral("autosave_seconds"), app.autosaveSeconds},
             {QStringLiteral("default_import_mode"), importModeToString(app.defaultImportMode)},
@@ -99,7 +100,10 @@ bool applyBehavior(const QJsonObject &values, AppSettings *app)
     app->defaultEditorMode = values.value(QStringLiteral("default_editor_mode")).toInt();
     app->autosaveSeconds = values.value(QStringLiteral("autosave_seconds")).toInt();
     app->pageGap = values.value(QStringLiteral("page_gap")).toInt();
-    app->restoreLastLibrary = values.value(QStringLiteral("restore_last_library")).toBool();
+    if (!values.value(QStringLiteral("restore_last_library")).toBool())
+        app->libraryStartup = LibraryStartup::Choose;
+    else if (app->libraryStartup != LibraryStartup::Default)
+        app->libraryStartup = LibraryStartup::Last;
     app->restoreOpenTabs = values.value(QStringLiteral("restore_open_tabs")).toBool();
     app->libraryCoverView = values.value(QStringLiteral("library_cover_view")).toBool();
     app->firstPageAlone = values.value(QStringLiteral("first_page_alone")).toBool();
@@ -248,10 +252,9 @@ bool SettingsManager::exportPreferences(const QString &path, QString *error) con
     const QByteArray data = QJsonDocument(root).toJson();
     if (!file.open() || file.write(data) != data.size() || !file.flush())
         return fail(error, QStringLiteral("无法写入待发布的偏好文件。"));
-    const QString temporary = file.fileName();
-    file.close();
-    if (QFileInfo(path).exists() || QFileInfo(path).isSymLink() || !QFile::rename(temporary, path))
+    if (QFileInfo(path).exists() || QFileInfo(path).isSymLink() || !file.rename(target.absoluteFilePath()))
         return fail(error, QStringLiteral("无法无覆盖发布偏好文件。"));
+    file.setAutoRemove(false);
     return true;
 }
 
@@ -285,10 +288,15 @@ bool SettingsManager::importPreferences(const QJsonObject &bundle, const QString
     AppSettings next = m_settings;
     ToolPresets nextTools = m_toolPresets;
     if (selected.contains(AppearanceCategory) || selected.contains(BehaviorCategory)) {
+        if (!generalFileUnchanged(error))
+            return false;
         PendingConfig file{generalFilePath(), {}, {}, false};
         QJsonObject current;
         if (!readLocal(&file, QStringLiteral("pano-settings-general"), &current, error))
             return false;
+        const auto digest = file.existed ? QCryptographicHash::hash(file.original, QCryptographicHash::Sha256) : QByteArray();
+        if (digest != m_generalDigest)
+            return fail(error, tr("通用配置已在外部更改，无法导入：%1").arg(file.path));
         QJsonObject existingAppearance = appearance(m_settings);
         QJsonObject existingBehavior = behavior(m_settings);
         auto copyKnown = [&](QJsonObject &group) {
@@ -305,6 +313,7 @@ bool SettingsManager::importPreferences(const QJsonObject &bundle, const QString
         if (!file.existed) {
             overlay(current, existingAppearance);
             overlay(current, existingBehavior);
+            current.insert(QStringLiteral("startup_mode"), libraryStartupName(m_settings.libraryStartup));
         }
         if (selected.contains(AppearanceCategory)) {
             const auto group = categories.value(AppearanceCategory).toObject();
@@ -316,7 +325,10 @@ bool SettingsManager::importPreferences(const QJsonObject &bundle, const QString
             const auto group = categories.value(BehaviorCategory).toObject();
             if (!applyBehavior(group, &next))
                 return false;
+            if (next.libraryStartup == LibraryStartup::Default && m_defaultLibraryId.isEmpty())
+                next.libraryStartup = LibraryStartup::Last;
             overlay(current, group);
+            current.insert(QStringLiteral("startup_mode"), libraryStartupName(next.libraryStartup));
         }
         file.replacement = QJsonDocument(current).toJson();
         changes.append(std::move(file));
@@ -337,6 +349,11 @@ bool SettingsManager::importPreferences(const QJsonObject &bundle, const QString
     }
     if (!commitPreferences(configDirectory(), changes, error))
         return false;
+    if (selected.contains(AppearanceCategory) || selected.contains(BehaviorCategory)) {
+        const auto &contents = changes.constFirst().replacement;
+        m_generalRoot = QJsonDocument::fromJson(contents).object();
+        m_generalDigest = QCryptographicHash::hash(contents, QCryptographicHash::Sha256);
+    }
     Changes notifications = changesBetween(m_settings, next);
     if (selected.contains(Tools) && nextTools.toJson() != m_toolPresets.toJson())
         notifications |= ToolSettings;

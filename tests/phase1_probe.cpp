@@ -11,11 +11,13 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
 #include <QMessageBox>
 #include <QTimer>
 #include <QTabWidget>
+#include <QTemporaryDir>
 #include <SARibbonBar.h>
 #include <SARibbonTabBar.h>
 
@@ -25,6 +27,7 @@
 #include "app/MainWindow.h"
 #include "app/NoteEditDialog.h"
 #include "app/ReaderWorkspace.h"
+#include "common/JsonUtils.h"
 #include "document/DocumentSession.h"
 #include "library/LibraryManager.h"
 #include "reader/PdfView.h"
@@ -359,9 +362,10 @@ int main(int argc, char **argv)
         for (int i = 0; i < 120 && completed.size() < 2; ++i)
             waitFor(20);
         const auto *settings = reopened.findChild<pano::SettingsManager *>();
+        const auto *entry = settings->libraryEntry(settings->lastLibraryId());
         auto *active = qobject_cast<pano::ReaderWorkspace *>(restoredTabs->currentWidget());
         check(reopened.findChildren<pano::DocumentSession *>().size() == 2
-                  && settings && settings->settings().lastBookId == bookId
+                  && entry && entry->lastBookId == bookId
                   && completed.value(0) == bookId && active && active->session()->bookId() == bookId,
               "restore both reading tabs and the active tab");
         QMetaObject::invokeMethod(&reopened, "closeCurrentTab");
@@ -463,6 +467,149 @@ int main(int argc, char **argv)
                       && status->toolTip().contains(QStringLiteral("最近阅读记录保存失败")),
                   "retry clears the position failure and retains the independent history warning");
         }
+    }
+
+    {
+        QTemporaryDir fixture(QDir(root).absoluteFilePath(QStringLiteral("workspaces-XXXXXX")));
+        if (!fixture.isValid()) {
+            check(false, "create isolated library workspace fixtures");
+            return 1;
+        }
+        const QDir isolated(fixture.path());
+        const QString a = isolated.filePath(QStringLiteral("a"));
+        const QString b = isolated.filePath(QStringLiteral("b"));
+        const QString config = isolated.filePath(QStringLiteral("config"));
+        const QByteArray previousConfig = qgetenv("PANO_CONFIG_DIR");
+        qputenv("PANO_CONFIG_DIR", config.toUtf8());
+        const auto seed = [&](const QString &path) {
+            pano::LibraryManager library;
+            QStringList books, duplicates;
+            if (!library.createLibrary(path, &error)
+                || !library.importBooks({samplePdf()}, pano::ImportMode::Copy, false, &books, &duplicates, &error))
+                return QString();
+            return books.value(0);
+        };
+        const QString first = seed(a);
+        const QString second = seed(b);
+        check(!first.isEmpty() && !second.isEmpty() && first != second,
+              "prepare independent library workspace fixtures");
+        const QDir settingsDir(QDir(config).filePath(QStringLiteral("settings")));
+        const QString workspace = settingsDir.filePath(QStringLiteral("workspace.json"));
+        const QJsonObject legacy{{QStringLiteral("format"), QStringLiteral("pano-settings-workspace")},
+            {QStringLiteral("schema_version"), 1}, {QStringLiteral("last_library"), a},
+            {QStringLiteral("last_book_id"), first}, {QStringLiteral("open_books"), QJsonArray{first}},
+            {QStringLiteral("reader_left_width"), 290}};
+        check(QDir().mkpath(settingsDir.path()) && pano::writeJsonObjectAtomic(workspace, legacy, &error),
+              "prepare legacy workspace with a saved active book");
+        const QByteArray original = pano::sha256File(workspace);
+        auto waitForBook = [](pano::MainWindow &window, const QString &id) {
+            auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("documentTabs"));
+            for (int i = 0; i < 120; ++i) {
+                if (auto *reader = qobject_cast<pano::ReaderWorkspace *>(tabs->currentWidget());
+                    reader && reader->session()->bookId() == id)
+                    return true;
+                waitFor(20);
+            }
+            return false;
+        };
+        QString entryA, entryB;
+        {
+            pano::MainWindow window;
+            auto *settings = window.findChild<pano::SettingsManager *>();
+            window.restoreStartup();
+            entryA = settings->lastLibraryId();
+            const auto backups = settingsDir.entryList({QStringLiteral("workspace.json.schema1-*.bak")}, QDir::Files);
+            check(waitForBook(window, first) && settings->settings().readerLeftWidth == 290
+                      && backups.size() == 1 && pano::sha256File(settingsDir.filePath(backups.value(0))) == original,
+                  "last-library startup migrates tabs and keeps a byte-identical schema 1 backup");
+            settings->setDefaultLibrary(entryA);
+            settings->setLibraryStartup(pano::LibraryStartup::Default);
+            check(settings->save(&error) && window.openLibraryPath(b) && window.openBook(second, &error),
+                  "open a second library without changing the default");
+            entryB = settings->lastLibraryId();
+            check(entryA != entryB && settings->defaultLibraryId() == entryA
+                      && settings->libraryEntry(entryA)->openBooks == QStringList{first}
+                      && settings->libraryEntry(entryB)->openBooks == QStringList{second},
+                  "tabs and active books are recorded for separate library entries");
+            check(window.close(), "close the second library normally");
+        }
+        {
+            pano::MainWindow window;
+            window.restoreStartup();
+            auto *settings = window.findChild<pano::SettingsManager *>();
+            auto *manager = window.findChild<pano::LibraryManager *>();
+            check(waitForBook(window, first) && settings->defaultLibraryId() == entryA,
+                  "default startup restores the default even when the second library was last used");
+            pano::LibraryStore other;
+            pano::LibraryData locked;
+            const bool held = other.open(b, &locked, &error);
+            bool diagnosed = false;
+            QTimer dismiss;
+            dismiss.setSingleShot(true);
+            QObject::connect(&dismiss, &QTimer::timeout, &window, [&] {
+                if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                    diagnosed = dialog->text().contains(QStringLiteral("锁"));
+                    dialog->reject();
+                }
+            });
+            dismiss.start(0);
+            const bool allowed = held && window.openLibraryPath(b);
+            dismiss.stop();
+            check(held && !allowed && diagnosed && manager->rootPath() == pano::SettingsManager::libraryPath(a)
+                      && waitForBook(window, first) && settings->lastLibraryId() == entryA,
+                  "a target lock leaves the current library, tab and successful entry intact");
+            other.close();
+            check(window.openLibraryPath(b) && waitForBook(window, second),
+                  "switching back restores only the second library's active book");
+            settings->setLibraryStartup(pano::LibraryStartup::Choose);
+            settings->setRestoreOpenTabs(false);
+            check(settings->save(&error) && window.close(), "persist selection-page and independent tab settings");
+        }
+        {
+            pano::MainWindow window;
+            auto *manager = window.findChild<pano::LibraryManager *>();
+            auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("documentTabs"));
+            window.restoreStartup();
+            check(!manager->isOpen(), "selection-page startup leaves the library closed");
+            window.restoreStartup(a);
+            check(manager->rootPath() == pano::SettingsManager::libraryPath(a) && tabs->count() == 1,
+                  "explicit startup path opens the requested library without restoring disabled tabs");
+            check(window.close(), "close the explicitly opened library");
+        }
+        {
+            pano::SettingsManager settings;
+            settings.load();
+            const auto *libraryB = settings.libraryEntry(entryB);
+            const QString identityB = libraryB ? libraryB->libraryId : QString();
+            const QString moved = isolated.filePath(QStringLiteral("moved-b"));
+            check(!settings.relocateLibrary(entryA, b, identityB)
+                      && QDir().rename(b, moved) && settings.relocateLibrary(entryB, moved, identityB)
+                      && settings.libraryForPath(moved + QStringLiteral("/."))
+                      && settings.libraryForPath(moved + QStringLiteral("/."))->id == entryB
+                      && settings.removeLibrary(entryB, &error)
+                      && QFileInfo::exists(QDir(moved).filePath(QStringLiteral("library.json"))),
+                  "relocation verifies identity and removal leaves formal data on disk");
+            const QDir mirror(isolated.filePath(QStringLiteral("mirror-a")));
+            const QString mirrorManifest = mirror.filePath(QStringLiteral("library.json"));
+            pano::LibraryData mirrorIdentity;
+            check(QDir().mkpath(mirror.path())
+                      && QFile::copy(QDir(a).filePath(QStringLiteral("library.json")), mirrorManifest)
+                      && pano::LibraryStore::loadLibraryFile(mirrorManifest, &mirrorIdentity, &error)
+                      && settings.rememberLibrary(mirror.path(), mirrorIdentity.id, QStringLiteral("mirror")) != entryA
+                      && settings.libraryEntry(entryA)->libraryId == mirrorIdentity.id,
+                  "the same formal identity in a second directory keeps a separate local entry");
+            const QJsonObject future{{QStringLiteral("format"), QStringLiteral("pano-settings-workspace")},
+                                     {QStringLiteral("schema_version"), 999}};
+            check(pano::writeJsonObjectAtomic(workspace, future, &error), "prepare an unsupported workspace");
+            const QByteArray protectedHash = pano::sha256File(workspace);
+            check(!settings.saveWorkspace(&error) && pano::sha256File(workspace) == protectedHash,
+                  "external workspace changes are detected before a write");
+            settings.load();
+            check(!settings.diagnostics().isEmpty() && !settings.saveWorkspace(&error)
+                      && pano::sha256File(workspace) == protectedHash,
+                  "unknown workspace format is diagnosed and protected from overwrite");
+        }
+        qputenv("PANO_CONFIG_DIR", previousConfig);
     }
 
     std::printf("phase1 probe %s (%d failures)\n", failures == 0 ? "passed" : "failed", failures);

@@ -87,6 +87,23 @@ namespace pano {
 
 namespace {
 
+constexpr int ReaderTreeIndentation = 16;
+
+class ReaderOutlineModel final : public QPdfBookmarkModel
+{
+public:
+    using QPdfBookmarkModel::QPdfBookmarkModel;
+
+    QVariant data(const QModelIndex &index, int role) const override
+    {
+        return QPdfBookmarkModel::data(index, role == Qt::ToolTipRole ? Qt::DisplayRole : role);
+    }
+};
+
+} // namespace
+
+namespace {
+
 QPixmap quickColorPreview(PdfView::Tool tool, const QColor &color)
 {
     QPixmap pixmap(48, 30);
@@ -833,9 +850,11 @@ QWidget *ReaderWorkspace::buildLeftDock()
     auto *outlineLayout = new QVBoxLayout(outlinePage);
     outlineLayout->setContentsMargins(2, 2, 2, 2);
     m_outlineView = new QTreeView(outlinePage);
+    m_outlineView->setObjectName(QStringLiteral("readerOutline"));
+    m_outlineView->setIndentation(ReaderTreeIndentation);
     m_outlineView->setHeaderHidden(true);
     m_outlineView->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_outlineModel = new QPdfBookmarkModel(this);
+    m_outlineModel = new ReaderOutlineModel(this);
     m_outlineView->setModel(m_outlineModel);
     m_outlineEmpty = new QLabel(tr("此 PDF 没有目录"), outlinePage);
     m_outlineEmpty->setAlignment(Qt::AlignCenter);
@@ -1066,6 +1085,7 @@ QWidget *ReaderWorkspace::buildNoteTab()
     layout->addWidget(m_noteFilterEdit);
     connect(m_noteFilterEdit, &QLineEdit::textChanged, this, [this] {
         applyNoteFilter();
+        updateNotePreview();
     });
     m_noteFilterCount = new QLabel(page);
     m_noteFilterCount->setVisible(false);
@@ -1073,6 +1093,7 @@ QWidget *ReaderWorkspace::buildNoteTab()
 
     m_noteTreeWidget = new QTreeWidget(page);
     m_noteTreeWidget->setObjectName(QStringLiteral("noteTree"));
+    m_noteTreeWidget->setIndentation(ReaderTreeIndentation);
     m_noteTreeWidget->setHeaderHidden(true);
     m_noteTreeWidget->setContextMenuPolicy(Qt::CustomContextMenu);
     m_noteTreeWidget->setMinimumHeight(120);
@@ -1935,6 +1956,7 @@ void ReaderWorkspace::refreshNoteTree()
                     auto *item = parentItem ? new QTreeWidgetItem(parentItem)
                                             : new QTreeWidgetItem(m_noteTreeWidget);
                     item->setText(0, node->title.isEmpty() ? tr("未命名分组") : node->title);
+                    item->setToolTip(0, item->text(0));
                     item->setIcon(0, IconManager::instance()->icon(QStringLiteral("folder"), 18));
                     item->setData(0, Qt::UserRole, node->id);
                     addChildren(node->id, item);
@@ -1953,7 +1975,7 @@ void ReaderWorkspace::refreshNoteTree()
                     item->setText(0, label);
                     item->setIcon(0, IconManager::instance()->icon(QStringLiteral("sticky-note"), 18));
                     item->setData(0, Qt::UserRole, node->id);
-                    item->setToolTip(0, note->markdown);
+                    item->setToolTip(0, label);
                 }
             }
         };
@@ -1961,6 +1983,7 @@ void ReaderWorkspace::refreshNoteTree()
     // never moved; it lets the tree always start from an unambiguous parent.
     auto *rootItem = new QTreeWidgetItem(m_noteTreeWidget);
     rootItem->setText(0, m_session->title().isEmpty() ? tr("本书") : m_session->title());
+    rootItem->setToolTip(0, rootItem->text(0));
     rootItem->setIcon(0, IconManager::instance()->icon(QStringLiteral("book-open"), 18));
     rootItem->setData(0, Qt::UserRole, QString());
     rootItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
@@ -1976,7 +1999,7 @@ void ReaderWorkspace::refreshNoteTree()
     if (!selected.isEmpty()) {
         QTreeWidgetItemIterator it(m_noteTreeWidget);
         while (*it) {
-            if ((*it)->data(0, Qt::UserRole).toString() == selected) {
+            if (!(*it)->isHidden() && (*it)->data(0, Qt::UserRole).toString() == selected) {
                 m_noteTreeWidget->setCurrentItem(*it);
                 break;
             }
@@ -2346,9 +2369,10 @@ void ReaderWorkspace::updateNotePreview()
 
 QString ReaderWorkspace::selectedNoteNodeId() const
 {
-    if (!m_noteTreeWidget || !m_noteTreeWidget->currentItem())
+    const auto *item = m_noteTreeWidget ? m_noteTreeWidget->currentItem() : nullptr;
+    if (!item || item->isHidden() || !item->isSelected())
         return QString();
-    const QString id = m_noteTreeWidget->currentItem()->data(0, Qt::UserRole).toString();
+    const QString id = item->data(0, Qt::UserRole).toString();
     return id == QStringLiteral("__book_root__") ? QString() : id;
 }
 
@@ -2389,25 +2413,40 @@ NoteEditDialog *ReaderWorkspace::ensureNoteDialog()
 
 void ReaderWorkspace::openNoteReview()
 {
+    openNoteReview(selectedReportRange());
+}
+
+NoteDocumentRange ReaderWorkspace::selectedReportRange() const
+{
     if (!m_session)
-        return;
-    NoteDocumentRange range;
-    QString name = m_session->title();
-    QTreeWidgetItem *item = m_noteTreeWidget ? m_noteTreeWidget->currentItem() : nullptr;
-    const QString nodeId = item ? item->data(0, Qt::UserRole).toString() : QString();
-    if (!nodeId.isEmpty()) {
-        const NoteTreeNode *node = m_session->noteTree().findNode(nodeId);
-        if (node && node->type == NoteNodeType::Group) {
-            range.kind = NoteDocumentRangeKind::Group;
-            range.id = nodeId;
-            name = node->title;
-        } else if (node && node->type == NoteNodeType::Note) {
-            range.kind = NoteDocumentRangeKind::Note;
-            range.id = nodeId;
-            const Note *note = m_session->note(node->noteId);
-            name = note ? note->displayTitle() : node->title;
-        }
+        return {};
+    const auto *node = m_session->noteTree().findNode(selectedNoteNodeId());
+    if (!node)
+        return {};
+    if (node->type == NoteNodeType::Group)
+        return {NoteDocumentRangeKind::Group, node->id};
+    if (m_session->note(node->noteId))
+        return {NoteDocumentRangeKind::Note, node->noteId};
+    return {};
+}
+
+QString ReaderWorkspace::reportRangeName(const NoteDocumentRange &range) const
+{
+    if (range.kind == NoteDocumentRangeKind::Note) {
+        if (const auto *note = m_session->note(range.id))
+            return note->displayTitle();
+    } else if (range.kind == NoteDocumentRangeKind::Group) {
+        if (const auto *node = m_session->noteTree().findNode(range.id))
+            return node->title;
     }
+    return m_session->title();
+}
+
+void ReaderWorkspace::openNoteReview(const NoteDocumentRange &range)
+{
+    if (!m_session || !m_session->canEditReadingData())
+        return;
+    const QString name = reportRangeName(range);
     if (m_reviewWindow) {
         if (!m_reviewWindow->setRange(range, name)) {
             m_reviewWindow->raise();
@@ -2418,6 +2457,25 @@ void ReaderWorkspace::openNoteReview()
     m_reviewWindow = new NoteReviewWindow(m_session, range, name, this);
     connect(m_reviewWindow, &NoteReviewWindow::statusMessage, this, &ReaderWorkspace::statusMessage);
     m_reviewWindow->show();
+}
+
+void ReaderWorkspace::chooseReportZip()
+{
+    const NoteDocumentRange selected = selectedReportRange();
+    QStringList choices{tr("整书")};
+    if (selected.kind == NoteDocumentRangeKind::Group)
+        choices.append(tr("当前分组 · %1").arg(reportRangeName(selected)));
+    else if (selected.kind == NoteDocumentRangeKind::Note)
+        choices.append(tr("当前笔记 · %1").arg(reportRangeName(selected)));
+    bool accepted = false;
+    const QString choice = QInputDialog::getItem(this, tr("导出阅读报告"), tr("报告范围"), choices,
+                                                choices.size() - 1, false, &accepted);
+    if (!accepted)
+        return;
+    const NoteDocumentRange range = choice == choices.first() ? NoteDocumentRange() : selected;
+    const QString target = NoteReviewWindow::chooseReportZip(this, m_session, range, reportRangeName(range));
+    if (!target.isEmpty())
+        showStatus(tr("已导出阅读报告：%1").arg(target));
 }
 
 void ReaderWorkspace::openNoteEditor(const QString &noteId)
@@ -2770,8 +2828,11 @@ bool ReaderWorkspace::canRunNoteCommand(NoteCommand command) const
     const auto *note = node && node->type == NoteNodeType::Note ? m_session->note(node->noteId) : nullptr;
     using N = NoteCommand;
     switch (command) {
-    case N::NewNote: case N::NewGroup: case N::Review: case N::BookMarkdown: case N::Json:
+    case N::NewNote: case N::NewGroup: case N::Review: case N::ReviewBook: case N::ReportZip:
+    case N::Browse: case N::Find: case N::Preview: case N::BookMarkdown: case N::Json:
         return true;
+    case N::ReviewGroup:
+        return node && node->type == NoteNodeType::Group;
     case N::Rename: case N::Move: case N::Delete:
         return node != nullptr;
     case N::Up: case N::Down: {
@@ -2781,7 +2842,7 @@ bool ReaderWorkspace::canRunNoteCommand(NoteCommand command) const
         const qsizetype index = siblings.indexOf(node->id);
         return index >= 0 && (command == N::Up ? index > 0 : index + 1 < siblings.size());
     }
-    case N::Edit: case N::Markdown:
+    case N::Edit: case N::Markdown: case N::ReviewNote:
         return note != nullptr;
     case N::Link:
         if (!note || !note->annotationId.isEmpty())
@@ -2828,7 +2889,20 @@ void ReaderWorkspace::runNoteCommand(NoteCommand command)
     case N::Link: linkSelectedNote(); break;
     case N::Unlink: unlinkSelectedNote(); break;
     case N::Locate: locateSelectedNote(); break;
-    case N::Review: openNoteReview(); break;
+    case N::Browse: case N::Find: case N::Preview:
+        setSidebarVisible(false, true);
+        m_rightTabs->setCurrentIndex(1);
+        refreshAuxiliaryPanels(true);
+        if (command == N::Find)
+            m_noteFilterEdit->setFocus();
+        else if (command == N::Preview)
+            m_notePreview->setFocus();
+        else
+            m_noteTreeWidget->setFocus();
+        break;
+    case N::ReviewBook: openNoteReview(NoteDocumentRange()); break;
+    case N::Review: case N::ReviewGroup: case N::ReviewNote: openNoteReview(); break;
+    case N::ReportZip: chooseReportZip(); break;
     case N::Markdown: exportSelectedMarkdown(); break;
     case N::BookMarkdown: chooseBookMarkdown(); break;
     case N::Json: chooseBookJson(); break;
@@ -2844,7 +2918,7 @@ void ReaderWorkspace::showNoteContextMenu(const QPoint &pos)
         action->setEnabled(canRunNoteCommand(command));
     };
     using N = NoteCommand;
-    add(tr("阅读笔记 / 笔记总览"), N::Review);
+    add(tr("打开阅读报告"), N::Review);
     menu.addSeparator();
     add(tr("新建笔记"), N::NewNote);
     add(tr("新建分组"), N::NewGroup);

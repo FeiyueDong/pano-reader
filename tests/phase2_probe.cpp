@@ -209,25 +209,18 @@ int main(int argc, char **argv)
               "Ribbon tool styles keep a stable height across tools");
         check(view->viewport()->height() == viewportHeight,
               "Ribbon tool changes keep reader viewport height");
-        auto *lineGroup = window->findChild<QToolButton *>(QStringLiteral("toolGroup_line"));
         for (const auto *name : {"text_highlight", "underline", "strikeout", "squiggly"}) {
             auto *action = window->findChild<QAction *>(QStringLiteral("tool_") + QString::fromLatin1(name));
             check(action && action->isEnabled(), "direct text annotation command is available");
         }
-        auto *arrowMenu = lineGroup && lineGroup->defaultAction() ? lineGroup->defaultAction()->menu() : nullptr;
-        check(arrowMenu && arrowMenu->actions().size() == 2
-                  && lineGroup->popupMode() == QToolButton::MenuButtonPopup,
-              "arrow split button exposes both arrow styles");
-        if (arrowMenu && arrowMenu->actions().size() == 2) {
-            arrowMenu->actions().at(1)->trigger();
-            waitFor(40);
-            check(view->tool() == pano::PdfView::Tool::ArrowDouble,
-                  "tool group menu selects member");
-            view->setTool(pano::PdfView::Tool::Select);
-            lineGroup->click();
-            waitFor(40);
-            check(view->tool() == pano::PdfView::Tool::ArrowDouble,
-                  "tool group button remembers last member");
+        for (const auto &[name, tool] : {std::pair{"tool_arrow_single", Tool::ArrowSingle},
+                                         std::pair{"tool_arrow_double", Tool::ArrowDouble}}) {
+            auto *action = window->findChild<QAction *>(QString::fromLatin1(name));
+            check(action && action->isEnabled() && !action->menu(), "arrow has a direct ribbon action");
+            if (action) {
+                action->trigger();
+                check(view->tool() == tool && action->isChecked(), "arrow action selects its tool");
+            }
         }
         view->setTool(pano::PdfView::Tool::Select);
         ribbon->setCurrentIndex(2);

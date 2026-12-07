@@ -69,7 +69,7 @@ public:
     ~LibraryManager() override;
 
     bool createLibrary(const QString &rootPath, QString *errorMessage);
-    bool openLibrary(const QString &rootPath, QString *errorMessage);
+    bool openLibrary(const QString &rootPath, QString *errorMessage, const QString &expectedId = {});
     void closeLibrary();
 
     bool isOpen() const;

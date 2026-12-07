@@ -1,13 +1,29 @@
 #pragma once
 
 #include <QObject>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 #include "common/LibraryTypes.h"
 #include "settings/ToolPresets.h"
 
 namespace pano {
+
+enum class LibraryStartup { Last, Default, Choose };
+QString libraryStartupName(LibraryStartup mode);
+
+struct LibraryWorkspace {
+    QString id;
+    QString libraryId;
+    QString path;
+    QString name;
+    QString lastBookId;
+    QStringList openBooks;
+    QString lastUsed;
+};
 
 struct AppSettings {
     QString themeKey = QStringLiteral("modern-light");
@@ -16,11 +32,8 @@ struct AppSettings {
     int readFontSize = 12;
     int iconSize = 20;
     int defaultEditorMode = 1;
-    bool restoreLastLibrary = true;
+    LibraryStartup libraryStartup = LibraryStartup::Last;
     bool restoreOpenTabs = true;
-    QString lastLibraryPath;
-    QString lastBookId;
-    QStringList lastOpenBooks;
     int autosaveSeconds = 2;
     ImportMode defaultImportMode = ImportMode::Copy;
     bool libraryCoverView = true;
@@ -70,7 +83,22 @@ public:
     static bool previewPreferences(const QString &path, QJsonObject *bundle, QStringList *categories, QString *error);
     bool importPreferences(const QJsonObject &bundle, const QStringList &categories, QString *error);
     bool save(QString *errorMessage = nullptr);
+    bool saveWorkspace(QString *error = nullptr);
     bool saveToolPresets(const ToolPresets &presets, QString *error);
+    QStringList diagnostics() const;
+    const QVector<LibraryWorkspace> &libraries() const { return m_libraries; }
+    const LibraryWorkspace *libraryEntry(const QString &id) const;
+    const LibraryWorkspace *libraryForPath(const QString &path) const;
+    QString lastLibraryId() const { return m_lastLibraryId; }
+    QString defaultLibraryId() const { return m_defaultLibraryId; }
+    QString startupLibraryId() const;
+    static QString libraryPath(const QString &path);
+    QString rememberLibrary(const QString &path, const QString &verifiedId, const QString &name);
+    void setDefaultLibrary(const QString &id);
+    void renameLibrary(const QString &id, const QString &name);
+    bool relocateLibrary(const QString &id, const QString &path, const QString &verifiedId);
+    bool removeLibrary(const QString &id, QString *error);
+    void setLibraryTabs(const QString &id, const QStringList &books, const QString &active);
 
     void setThemeKey(const QString &key);
     void setUiFontSize(int points);
@@ -78,12 +106,9 @@ public:
     void setReadFontSize(int points);
     void setIconSize(int pixels);
     void setDefaultEditorMode(int mode);
-    void setRestoreLastLibrary(bool restore);
+    void setLibraryStartup(LibraryStartup mode);
     void setRestoreOpenTabs(bool restore);
     void setAutosaveSeconds(int seconds);
-    void setLastLibraryPath(const QString &path);
-    void setLastBookId(const QString &bookId);
-    void setLastOpenBooks(const QStringList &bookIds);
     void setDefaultImportMode(ImportMode mode);
     void setLibraryCoverView(bool cover);
     void setLibraryPanelState(bool navVisible, bool infoVisible, int navWidth, int infoWidth);
@@ -98,10 +123,26 @@ public:
 
 signals:
     void settingsChanged(Changes changes);
+    void libraryEntriesChanged();
 
 private:
     static Changes changesBetween(const AppSettings &before, const AppSettings &after);
     void notifyChanges(Changes changes);
+    void loadWorkspace();
+    LibraryWorkspace *editableLibrary(const QString &id);
+    bool generalFileUnchanged(QString *error) const;
+    QString m_generalLoadError;
+    QJsonObject m_generalRoot;
+    QByteArray m_generalDigest;
+    QString m_workspaceLoadError;
+    QStringList m_workspaceWarnings;
+    QJsonObject m_workspaceRoot;
+    QJsonArray m_invalidLibraryEntries;
+    QByteArray m_workspaceDigest;
+    QString m_schema1Backup;
+    QVector<LibraryWorkspace> m_libraries;
+    QString m_lastLibraryId;
+    QString m_defaultLibraryId;
     AppSettings m_settings;
     ToolPresets m_toolPresets;
 };

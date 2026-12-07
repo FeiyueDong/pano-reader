@@ -15,6 +15,7 @@ class QActionGroup;
 class QCloseEvent;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QSlider;
 class QTimer;
 class SARibbonCategory;
@@ -31,6 +32,7 @@ class ReaderWorkspace;
 class LibraryManager;
 class SettingsManager;
 class ThemeManager;
+struct LibraryWorkspace;
 
 class MainWindow : public SARibbonMainWindow
 {
@@ -46,13 +48,17 @@ public:
     bool openLibraryPath(const QString &path, bool createIfMissing = false);
     bool openBook(const QString &bookId, QString *errorMessage = nullptr);
     bool requestOpenBook(const QString &bookId);
-    void restoreLastSession();
+    void restoreLastSession(bool afterFailedSwitch = false);
+    void restoreStartup(const QString &path = {});
 
 signals:
     void bookOpenFinished(const QString &bookId, OpenOutcome outcome, const QString &error);
+    void activeLibraryChanged();
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+    bool event(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
@@ -116,23 +122,35 @@ private:
     void bindWorkspace(ReaderWorkspace *workspace);
     void updateRibbonState();
     void applyRibbonAppearance();
+    void refreshRibbonLayout();
+    void scheduleRibbonLayout();
     QAction *toolAction(PdfView::Tool tool) const;
     QAction *ribbonAction(const QString &label, const QString &icon, bool reader,
                           const std::function<void()> &run);
     QWidget *buildWelcomePage();
+    QWidget *buildLibraryEntries(QWidget *parent);
+    void populateLibraryMenu();
+    void manageLibraries();
+    void openLibraryEntry(const QString &id);
+    void relocateLibraryEntry(const QString &id);
+    void removeLibraryEntry(const QString &id);
+    bool closeLibrary();
+    bool switchLibrary(const QString &path, bool createIfMissing, const QString &expectedId);
+    bool persistWorkspace();
     DocumentSession *currentSession() const;
     ReaderWorkspace *currentWorkspace() const;
     void attachSession(DocumentSession *session, QWidget *loadingTab);
     void detachSession(DocumentSession *session);
     void connectSession(DocumentSession *session);
     void addReaderTab(DocumentSession *session);
-    void updateOpenTabs();
-    bool closeAllSessions(bool prompt);
+    bool updateOpenTabs();
+    bool closeAllSessions(bool prompt, bool requireSaved = false);
     bool closeSessionForBook(const QString &bookId);
-    bool saveSession(DocumentSession *session, bool promptOnFailure);
+    bool saveSession(DocumentSession *session, bool promptOnFailure, bool requireSaved = false);
     void updateTabTitle(DocumentSession *session);
     void updateWindowTitle();
     void applyThemeFromSettings();
+    void applyBaseAppearance();
     void setStatus(const QString &message);
     void showError(const QString &title, const QString &message);
     void updateLibraryTab();
@@ -140,10 +158,18 @@ private:
     LibraryManager *m_manager = nullptr;
     SettingsManager *m_settings = nullptr;
     ThemeManager *m_themes = nullptr;
+    QMetaObject::Connection m_screenDpiChanged;
+    bool m_ribbonLayoutPending = false;
+    bool m_ribbonShown = false;
     QTabWidget *m_tabs = nullptr;
     LibraryView *m_libraryView = nullptr;
     QStackedWidget *m_libraryPage = nullptr;
     QWidget *m_welcome = nullptr;
+    QLabel *m_workspaceDiagnostic = nullptr;
+    QMenu *m_openLibraryMenu = nullptr;
+    QString m_activeLibraryEntry;
+    QString m_workspaceSaveError;
+    bool m_changingLibrary = false;
     QLabel *m_statusLabel = nullptr;
     QWidget *m_statusNavigation = nullptr;
     QWidget *m_statusZoom = nullptr;
@@ -199,8 +225,6 @@ private:
     QAction *m_leftSidebar = nullptr;
     QAction *m_rightSidebar = nullptr;
     QAction *m_formatPanel = nullptr;
-    QAction *m_arrowTool = nullptr;
-    QAction *m_lastArrowTool = nullptr;
     QAction *m_ribbonFold = nullptr;
     SARibbonPanel *m_stylePanel = nullptr;
     SARibbonPanel *m_colorsPanel = nullptr;

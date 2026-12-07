@@ -1,7 +1,8 @@
 local tests = os.scriptdir()
 local project_src = path.join(os.projectdir(), "src")
 local qt_prefix = get_config("qt") or os.getenv("PANO_QT_PREFIX")
-local sample = path.join(os.projectdir(), "examples", "sample-paper.pdf")
+-- Keep Windows path separators from becoming escapes in the C++ string literal.
+local sample = path.unix(path.join(os.projectdir(), "examples", "sample-paper.pdf"))
 
 local function finish(name, widget)
     target(name)
