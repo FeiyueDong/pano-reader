@@ -8,15 +8,15 @@ PANO 原创代码见 [MIT 原文](../LICENSE)。组件、版本和使用范围�
 
 | 组件 | 源码树来源 | 运行包中相对 `licenses/` 的位置 |
 | --- | --- | --- |
-| SARibbon／SAColorWidgets | `demo/ribbon/LICENSE-SARibbon`，固定 SARibbon 提交的根 LICENSE | `SARibbon/LICENSE` |
-| MD4C／md4c-html | [v0.6.0 LICENSE.md](MD4C/LICENSE.md) | `MD4C/LICENSE.md` |
-| JKQTCommon／JKQTMathText | [LGPL 2.1 原文](JKQtPlotter/LICENSE) | `JKQtPlotter/LICENSE` |
-| XITS／Fira Math | [XITS OFL 原文](JKQtPlotter/XITS-OFL.txt)、[Fira Math 原文](JKQtPlotter/FiraMath-LICENSE)，取自 Windows 默认固定源码，与本机 Linux 包安装件一致 | `JKQtPlotter/XITS-OFL.txt`、`JKQtPlotter/FiraMath-LICENSE` |
-| Qt LGPLv3 | [LGPLv3 原文](Qt/LGPL-3.0-only.txt)、[GPLv3 原文](Qt/GPL-3.0-only.txt)，取自参考 Qt Base 提交的 `LICENSES/` | `Qt/LGPL-3.0-only.txt`、`Qt/GPL-3.0-only.txt` |
-| Qt Base、SVG、PDF 和插件的第三方归属 | 实际 Qt SDK 的 `sbom/`、对应源码 `LICENSES/`、第三方归属清单及实际随包组件的原文。Qt PDF 还需其对应 PDFium／Chromium PDF 归属 | `Qt/third-party/` |
-| miniz | `third_party/miniz/LICENSE` | `miniz/LICENSE` |
-| Lucide／Feather | `resources/icons/LICENSE-lucide` | `Lucide/LICENSE-lucide` |
+| SARibbon／SAColorWidgets | `demo/ribbon/LICENSE-SARibbon`，[SARibbon v2.9.8 原文](https://github.com/czyt1988/SARibbon/blob/26c8e0b22f904c23a0acbefb5b61f3358e1c47bb/LICENSE) | `SARibbon/LICENSE` |
+| MD4C／md4c-html | [本地原文](MD4C/LICENSE.md)，[MD4C v0.6.0](https://github.com/mity/md4c/blob/v0.6.0/LICENSE.md) | `MD4C/LICENSE.md` |
+| JKQTCommon／JKQTMathText | [LGPL 2.1 原文](JKQtPlotter/LICENSE)，[JKQtPlotter 固定提交](https://github.com/jkriege2/JKQtPlotter/blob/9e9f0af8b140192e3de7ff866a0013e7da5e1e93/LICENSE) | `JKQtPlotter/LICENSE` |
+| XITS／Fira Math | [XITS OFL 原文](JKQtPlotter/XITS-OFL.txt)、[Fira Math 原文](JKQtPlotter/FiraMath-LICENSE)，[JKQtPlotter 固定源码中的字体资源](https://github.com/jkriege2/JKQtPlotter/tree/9e9f0af8b140192e3de7ff866a0013e7da5e1e93/lib/jkqtmathtext/resources) | `JKQtPlotter/XITS-OFL.txt`、`JKQtPlotter/FiraMath-LICENSE` |
+| Qt LGPLv3 | [LGPLv3 原文](Qt/LGPL-3.0-only.txt)、[GPLv3 原文](Qt/GPL-3.0-only.txt)，与参考 Qt Base、Qt SVG 及 Qt PDF 发布源码的文本一致 | `Qt/LGPL-3.0-only.txt`、`Qt/GPL-3.0-only.txt` |
+| Qt Base、SVG、PDF 和插件的第三方归属 | [已归档的上游原文与来源](Qt/third-party/README.md)，另核对实际 Qt SDK 的 `sbom/` 和对应源码 | `Qt/third-party/` |
+| miniz | `third_party/miniz/LICENSE`，[miniz 3.1.0 原文](https://github.com/richgel999/miniz/blob/3.1.0/LICENSE) | `miniz/LICENSE` |
+| Lucide／Feather | `resources/icons/LICENSE-lucide`，[Lucide 原文](https://github.com/lucide-icons/lucide/blob/e284334dbe0a2d4ec1d6656f829b9c86355b9d8a/LICENSE)，另附 [Feather 原文](Feather/LICENSE) | `Lucide/LICENSE-lucide`、`Feather/LICENSE` |
 | 其他随包运行库 | 按实际库、插件、运行时来源和许可补充 | 各组件独立目录 |
 
-Qt 许可原文保留既定条款。SDK 的 SPDX 文件用于定位模块、版本和内嵌组件，发布时还需保留
-对应的完整原文和版权声明。当前的 Qt、运行时及间接依赖清单将在实际部署之后确定。
+最终打包按实际二进制、插件和 Qt SDK 的 SPDX 清单收集相应的许可与版权声明，补齐本索引
+尚未覆盖的实际随包项。运行包中的 Qt 第三方索引只列出包内已有文件。

@@ -46,6 +46,7 @@ PANO 原创代码采用 [MIT](../LICENSE)，版权归 PANO contributors。第三
   第三方文本，包含构建所用的相关内嵌组件。实际 Qt 运行包还需核对平台及图像格式插件、
   ICU 等间接库和 Qt 自带的第三方代码。本机 Linux ELF 的 Qt PDF 间接依赖 Qt Network，
   一并按实际随包的 Qt Base 组件核对。
+  [已收集的 Qt 第三方许可原文](../licenses/Qt/third-party/README.md) ·
   [Qt 第三方归属](https://doc.qt.io/qt-6/licenses-used-in-qt.html) ·
   [Qt PDF 许可](https://doc.qt.io/qtpdf/qtpdf-licensing.html)
 
@@ -56,7 +57,9 @@ PANO 原创代码采用 [MIT](../LICENSE)，版权归 PANO contributors。第三
   [miniz 3.1.0](https://github.com/richgel999/miniz/tree/3.1.0)
 - 命令图标取自仓库的 Lucide SVG 快照。快照的正式上游标签未记录，以 PANO 对应源码的
   `resources/icons/` 为准。保留 ISC 的 Lucide Icons and Contributors 版权和 Feather 衍生
-  项的 Cole Bemis MIT 归属。PANO 的品牌 Logo 和应用 Icon 来自项目提供的 SVG。
+  项的 Cole Bemis MIT 归属。已对照 Lucide 仓库的相同许可，并附 Feather 独立原文。
+  PANO 的品牌 Logo 和应用 Icon 来自项目提供的 SVG。
+  [Feather 许可原文](../licenses/Feather/LICENSE) ·
   [Lucide](https://lucide.dev/) · [Feather](https://feathericons.com/)
 
 ## 平台运行时

@@ -87,3 +87,14 @@ Windows 静态 JKQT 仍需按 LGPL 2.1 验证使用兼容修改版重新构建�
 - 检查了 21 份 Markdown 中的 116 个仓库相对链接及计划运行包内的 57 个离线链接。
   文档、资源路径以及 `git diff --check` 均通过。
   未跑全套探针和性能测试，未进行真实桌面、DPI 或视觉验收。数据协议和两套版本均未变更。
+
+## Windows 反馈与许可补充
+
+用户确认本阶段 Windows 验证通过，真实界面截图由用户后续提供。静态 JKQT 修改版重建和
+实际运行包的组件清单、再分发方式及对应源码交付按候选包记录。
+
+按固定来源重新核对了 SARibbon、MD4C、JKQT、XITS、Fira Math、miniz、Lucide 和 Qt
+的已有许可原文，新增 Feather 单独许可及 Qt Base、Qt PDF、ICU 等上游材料。Qt PDF 从
+发布标签锁定 Chromium 子模块，已对照本机 Linux SDK 的 PDF 构建 SPDX 清单核验八组
+共用许可文本。实际候选包依据对应 SDK 的二进制、插件和清单收集许可材料。
+[许可索引](../../../licenses/README.md) · [Qt 第三方原文](../../../licenses/Qt/third-party/README.md)

@@ -14,13 +14,14 @@ PANO 正在准备首次正式分发。此页提供源码来源与交付办法。
 | Windows JKQT | 默认提交 `9e9f0af8b140192e3de7ff866a0013e7da5e1e93` 的完整源码、实际补丁及该包使用的构建脚本。 [固定源码归档](https://codeload.github.com/jkriege2/JKQtPlotter/tar.gz/9e9f0af8b140192e3de7ff866a0013e7da5e1e93) |
 | Linux JKQT | 参考 Arch 二进制包 `5.0.0git20251013-2`。发布时从 [Arch 打包仓库](https://gitlab.archlinux.org/archlinux/packaging/packages/jkqtplotter) 固定到与实际二进制包对应的打包提交，收集 `PKGBUILD`、所指源码提交和全部补丁。若自行构建，提供实际源码、配置和补丁。 |
 | Qt Base／SVG | 参考 Linux SDK 的 6.12.0 SBOM 给出 Qt Base `025bdad181de241e81bf853c8a2d7bf3d19261a9`、Qt SVG `883a58532078d003cefef0a549bfe9f885ce41f5`。其他平台、插件和 SDK 版本从其实际 SBOM 与构建记录确定。 [Qt Base 参考源码](https://github.com/qt/qtbase/tree/025bdad181de241e81bf853c8a2d7bf3d19261a9) · [Qt SVG 参考源码](https://github.com/qt/qtsvg/tree/883a58532078d003cefef0a549bfe9f885ce41f5) |
-| Qt PDF／PDFium | Linux SDK 的 Pdf 6.140.0 SBOM 记录提交 `555d9ab0ed0b2d9e89f527b7511ac87d05b848c0`。从相应 Qt 扩展 Sources 或发行源码归档获取 Pdf 构建所用的源文件、PDFium／Chromium PDF 子树、构建配置与工具，逐包核对版本、补丁及内容。 [Qt 6.140.0 扩展发布公告](https://lists.qt-project.org/pipermail/announce/2026-November/000691.html) · [Qt PDF 源码构建说明](https://wiki.qt.io/QtPDF_Build_Instructions) |
+| Qt PDF／PDFium | Linux SDK 的 Pdf 6.140.0 SBOM 记录提交 `555d9ab0ed0b2d9e89f527b7511ac87d05b848c0`。上游发布标签 `v6.140.0` 的源码提交为 `e081473af432e2b09d17caa3ca3bffd45992a0bd`，Chromium 子模块为 `e2b413ea3e2dc3c533335e12297abfda95b26cfa`。从实际 Qt SDK 对应的扩展 Sources 或发行源码归档取得完整构建输入，并核对提交、补丁及内容。 [上游发布标签](https://github.com/qt/qtwebengine/tree/v6.140.0) · [Qt PDF 源码构建说明](https://wiki.qt.io/QtPDF_Build_Instructions) |
 | miniz 与命令图标 | 见 PANO 对应源码中的 `third_party/miniz/` 和 `resources/icons/`。 |
 | 其他库、插件和运行时 | 按文件记录具体来源、版本、许可、相关补丁及构建配置，按适用条款提供源码或再分发材料。 |
 
 对需要提供源码的组件，计划将对应归档放在二进制同一发布位置或提供受控的等效下载，
 并随包写明确切地址、哈希、适用平台和获取方式。确认收件人实际可取得完整材料。
 Qt 的 PDF 扩展与 Qt Base 可能有不同版本号，均以相应库和 SDK 记录为准。
+已收录的 [Qt 上游许可原文](../licenses/Qt/third-party/README.md)可用于核对版权与许可文本。
 
 ## 重建 Windows 静态 JKQT 组合
 
@@ -39,8 +40,7 @@ Qt 的 PDF 扩展与 Qt Base 可能有不同版本号，均以相应库和 SDK �
    必要脚本、库源码、构建说明与依赖配置须足以由接收者重新生成修改版组合程序。
    若核验发现还需要对象文件或其他材料，应随对应发布项一并补齐。
 
-本轮核对了脚本和固定源码中的构建入口，Windows 上用修改版 JKQT 重新构建并运行仍待实测。
-在能够交付并验证必要材料前，Windows 静态组合的正式发布条件尚未满足。
+Windows 验证已获用户确认。静态 JKQT 的修改版重建、运行结果及对应材料的交付另行记录。
 [LGPL 2.1 原文](../licenses/JKQtPlotter/LICENSE)
 
 ## 动态库替换与分发
