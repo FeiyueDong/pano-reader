@@ -1,58 +1,66 @@
-# PANO 第三方组件说明
+# 第三方组件与许可
 
-PANO 正式程序在笔记预览中链接以下第三方组件；Linux 使用发行版提供的动态库，
-Windows 使用仓库脚本按需静态编译的库。
+PANO 原创代码采用 [MIT](../LICENSE)，版权归 PANO contributors。第三方代码、图标、字体
+及运行库按各自许可使用和分发。适用原文见[许可材料索引](../licenses/README.md)，与二进制
+对应的源码见[源码说明](SOURCE_CODE.md)。
 
-## MD4C
+## SARibbon 与 SAColorWidgets
 
-- 版本：0.6.0（Linux 发行版包；Windows 由 `scripts/fetch-md4c-windows.ps1` 以 MSVC 静态编译，
-  安装到 `build/deps/md4c/usr`；开发头文件 `md4c.h`、`md4c-html.h`）
-- 许可证：MIT
-- 项目：https://github.com/mity/md4c
-- 用途：将笔记 Markdown 解析为 CommonMark/GFM HTML，支持表格、删除线和 LaTeX 数学跨度。
-- 源码中的 MIT 许可文本以上游仓库和发行版许可证文件为准。
+- SARibbon v2.9.8，固定提交 `26c8e0b22f904c23a0acbefb5b61f3358e1c47bb`。
+  Windows 与 Linux 均静态链接。MIT，Copyright (c) 2020 czyt1988。
+- 库中包含 SARibbon 控件、同仓库的 SAColorWidgets 和内置主题、箭头及标题栏图形。
+  固定构建关闭 QWindowKit 和示例。原文按索引随包提供。
+  [SARibbon 固定源码](https://github.com/czyt1988/SARibbon/tree/26c8e0b22f904c23a0acbefb5b61f3358e1c47bb)
 
-## JKQTPlotter / JKQTMathText
+## MD4C 与 md4c-html
 
-- 版本：5.0.0git20251013-2（JKQTPlotter 发行包中的 `JKQTMathText` 子库）
-- 许可证：LGPL-2.1-or-later
-- 项目：https://github.com/jkriege2/JKQtPlotter
-- 用途：公式离线排版，输出透明 ARGB 图像后嵌入 `QTextDocument`。仅链接
-  `JKQTMathText6_RelWithDebInfo` / `JKQTCommon6_RelWithDebInfo`（Linux 为 `.so`，
-  Windows 为脚本构建的 `.lib`），不链接绘图组件。
-- 完整 LGPL 文本随发行包提供，通常位于
-  `/usr/share/licenses/jkqtplotter/LICENSE`。
+- Windows 脚本默认构建 v0.6.0 静态库。Linux 验证机使用 Arch 的 `md4c 0.6.0-2`
+  动态库。用于将 Markdown 转为 HTML。MIT，Copyright © 2016-2026 Martin Mitáš。
+  [MD4C v0.6.0](https://github.com/mity/md4c/tree/v0.6.0)
 
-构建时默认在 `build/deps/jkqt/usr` 查找 JKQT 前缀；也可以通过 `JKQT_ROOT` 指向其他
-已安装前缀。依赖准备脚本：Linux 用 `demo/markdown/tools/fetch-deps.sh`，Windows 用
-`scripts/fetch-jkqt-windows.ps1` 与 `scripts/fetch-md4c-windows.ps1`。
+## JKQTMathText 与 JKQTCommon
 
-## Qt
+- 用于离线数学公式排版，链接 JKQtPlotter 中的这两个子库。Windows 脚本默认使用提交
+  `9e9f0af8b140192e3de7ff866a0013e7da5e1e93` 静态构建。Linux 参考包为 Arch
+  `jkqtplotter 5.0.0git20251013-2`，子库 SO 版本为 5.0.0。
+  [Windows 固定源码](https://github.com/jkriege2/JKQtPlotter/tree/9e9f0af8b140192e3de7ff866a0013e7da5e1e93) ·
+  [Arch 包](https://archlinux.org/packages/extra/x86_64/jkqtplotter/)
+- LGPL-2.1-or-later，拟以 LGPL 2.1 分发这两个库。子库归属包括 Copyright (c) 2008-2024
+  Jan W. Krieger 和源码注明的贡献者。静态组合的构建及重新链接材料按对应源码说明提供。
+- JKQTMathText 可内嵌 XITS 和 Fira Math。Linux 已用库包含这两套资源，Windows 固定源码也带
+  相应资源和许可，随包取舍以实际构建产物为准。两套字体均为 SIL OFL 1.1，原始版权声明、
+  保留名称及完整许可分别见索引中的 XITS、Fira Math 原文。普通包仅需应用实际使用的两库
+  及其中资源，绘图库、测试及示例无需收集。
 
-Qt 6（Widgets、Gui、Core、Pdf、Svg）按 Qt 自身许可证使用；本项目不修改 Qt 源码，
-也不静态链接 Qt。
+## Qt 与 Qt PDF
 
-## Lucide 图标
+- Qt Core、Gui、Widgets、Xml（Qt Base）和 Qt Svg，以及 Qt Pdf 均动态链接。
+  本机 Linux SDK 的 Qt Base／SVG 为 6.12.0，Qt PDF 为 6.140.0。Windows 包的 Qt PDF
+  独立版本须以实际 SDK 和 DLL 为准。
+- Linux SDK 的模块 SBOM 将上述库列在 LGPL-3.0-only 等许可选项下，版权归 The Qt Company
+  Ltd. 及其他贡献者。随包采用开源 LGPLv3 路线时提供 LGPLv3、GPLv3 原文、对应源码及必要
+  通知。Qt 模块、被选插件与内嵌第三方代码各自的归属以实际 SDK 为准。
+  [Qt 许可说明](https://doc.qt.io/qt-6/licensing.html)
+- Qt PDF 包含 PDFium（Copyright 2014 The PDFium Authors）和 Qt 构建所用的 Chromium
+  PDF 相关代码。实际 SDK 的 Pdf 模块 SBOM 和 Chromium PDF SBOM 记录 BSD、Apache 等具体
+  第三方文本，包含构建所用的相关内嵌组件。实际 Qt 运行包还需核对平台及图像格式插件、
+  ICU 等间接库和 Qt 自带的第三方代码。本机 Linux ELF 的 Qt PDF 间接依赖 Qt Network，
+  一并按实际随包的 Qt Base 组件核对。
+  [Qt 第三方归属](https://doc.qt.io/qt-6/licenses-used-in-qt.html) ·
+  [Qt PDF 许可](https://doc.qt.io/qtpdf/qtpdf-licensing.html)
 
-`resources/icons/` 中的图标来自 Lucide，ISC 许可证与 Feather MIT 归属见
-`resources/icons/LICENSE-lucide`。
+## miniz 与图标
 
-## miniz
+- miniz 3.1.0 源码随仓库编入，处理书籍包、书库备份及报告 ZIP。MIT 及各贡献者的原始
+  版权声明见索引。PANO 的 `miniz_export.h` 将 `MINIZ_EXPORT` 定义为空，用于内嵌编译。
+  [miniz 3.1.0](https://github.com/richgel999/miniz/tree/3.1.0)
+- 命令图标取自仓库的 Lucide SVG 快照。快照的正式上游标签未记录，以 PANO 对应源码的
+  `resources/icons/` 为准。保留 ISC 的 Lucide Icons and Contributors 版权和 Feather 衍生
+  项的 Cole Bemis MIT 归属。PANO 的品牌 Logo 和应用 Icon 来自项目提供的 SVG。
+  [Lucide](https://lucide.dev/) · [Feather](https://feathericons.com/)
 
-- 版本：3.1.0（随仓库提供于 `third_party/miniz/`）
-- 许可证：MIT
-- 项目：https://github.com/richgel999/miniz
-- 用途：在正式笔记模块内直接写入 ZIP，不依赖外部 `zip` 命令或系统压缩库。
-- 本地 `miniz_export.h` 仅定义空 `MINIZ_EXPORT`，用于静态链接；上游源码和许可证原文
-  保存在同一目录。
+## 平台运行时
 
-## SARibbon
-
-- 版本为 [v2.9.8](https://github.com/czyt1988/SARibbon/releases/tag/v2.9.8)，提交
-  `26c8e0b22f904c23a0acbefb5b61f3358e1c47bb`。正式程序与可选
-  `pano-ribbon-demo` 静态链接同一版本。依赖准备见 [README](../README.md#构建)。
-- MIT 许可及 2020 czyt1988 版权声明原文见 [LICENSE-SARibbon](../demo/ribbon/LICENSE-SARibbon)。
-  核对该标签的静态库构建清单及资源清单，随库编入的内容包括 SARibbon 控件、同仓库的
-  SAColorWidgets 源码和内置主题及箭头、标题栏图形。上述目录与资源清单中未发现额外许可声明。
-  示例程序及其素材、QWindowKit 和子模块未随 Demo 集成。
-- Demo 的 PANO 命令图标继续使用仓库内现有资源及 Lucide 归属。
+以实际包的 DLL、SO 和插件清单为准。Windows 的 MSVC 运行时采用相应工具链允许的再分发
+文件及方式。Linux 根据实际依赖决定随包库和宿主依赖，并按来源包收集许可、源码义务与版本。
+[Microsoft Visual C++ 再分发说明](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files)

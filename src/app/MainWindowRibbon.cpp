@@ -204,6 +204,17 @@ void MainWindow::buildRibbon()
     exportAction->setToolTip(preferencesTip);
     addSmallActions(preferences, {import, exportAction});
     auto *help = file->addPanel(tr("帮助"));
+    auto *manual = ribbonAction(tr("用户手册"), QStringLiteral("book-open-text"), false, [this] {
+        openHelpDocument(tr("用户手册"), {QStringLiteral("docs/user/index.html"),
+                                             QStringLiteral("docs/user/README.md")});
+    });
+    auto *licenses = ribbonAction(tr("开源许可"), QStringLiteral("file-text"), false, [this] {
+        openHelpDocument(tr("开源许可"), {QStringLiteral("docs/THIRD_PARTY_NOTICES.md"),
+                                             QStringLiteral("LICENSE")});
+    });
+    auto *project = ribbonAction(tr("项目主页"), QStringLiteral("external-link"), false,
+                                 [this] { openProjectHome(); });
+    addSmallActions(help, {manual, licenses, project});
     addSmallActions(help, {m_shortcutsAction, m_diagnosticsAction, m_aboutAction});
 
     buildLibraryRibbon(bar->addCategoryPage(tr("书库")));

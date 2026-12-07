@@ -1,4 +1,7 @@
 <RCC>
+    <qresource prefix="/branding">
+        <file alias="pano-icon.svg">branding/pano-icon.svg</file>
+    </qresource>
     <qresource prefix="/icons">
         <file>icons/lucide/arrow-down.svg</file>
         <file>icons/lucide/arrow-left.svg</file>

@@ -88,6 +88,9 @@ private slots:
     void rotateClockwise();
 
 private:
+    void openHelpDocument(const QString &title, const QStringList &relativePaths);
+    void openProjectHome();
+
     struct PendingOpen;
     struct OpenBatch {
         QSet<QString> pending;

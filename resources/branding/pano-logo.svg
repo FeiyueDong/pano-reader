@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="970" height="1060" viewBox="140 130 970 1060" role="img" aria-labelledby="title desc">
+  <title id="title">PANO logo</title>
+  <desc id="desc">A navy letter P containing a white document, orange highlight and annotation pen.</desc>
+  <g id="pano-symbol">
+    <path id="letter-p" fill="#0B2452" d="M316 866 V276 C316 228 354 190 402 190 H654 C810 190 936 304 936 464 C936 619 818 738 654 738 H489 V816 C489 844 466 866 438 866 Z"/>
+    <path id="paper" fill="#FFFFFF" d="M403 663 V329 C403 298 428 274 459 274 H641 Q657 274 671 288 L748 365 Q759 376 759 389 V543 C759 610 710 663 644 663 Z"/>
+    <path id="fold" fill="#FF7900" d="M641 274 Q657 274 671 288 L749 367 Q756 374 759 380 H665 C650 380 639 369 639 354 Z"/>
+    <g id="text-lines" fill="#0B2452">
+      <rect x="447" y="402" width="255" height="35" rx="17.5"/>
+      <rect x="447" y="477" width="232" height="35" rx="17.5"/>
+    </g>
+    <rect id="highlight" x="437" y="561" width="251" height="52" rx="26" fill="#FF7900"/>
+    <g id="pen" transform="translate(688 587) rotate(45)">
+      <path fill="#FF7900" stroke="#FFFFFF" stroke-width="16" stroke-linejoin="round" d="M-37 -238 Q-37 -277 0 -277 Q37 -277 37 -238 V-53 L0 8 Q-4 13 -9 4 L-37 -53 Z"/>
+      <path stroke="#FFFFFF" stroke-width="10" d="M-36 -225 H36"/>
+    </g>
+  </g>
+  <g id="pano-wordmark" fill="#0B2452" fill-rule="evenodd">
+    <path id="word-p" d="M208 938 Q208 918 230 918 H306 C357 918 391 945 391 988 C391 1031 358 1059 306 1059 H263 V1108 Q263 1127 244 1127 H226 Q208 1127 208 1108 Z M263 964 V1012 H301 C321 1012 332 1003 332 988 C332 973 321 964 301 964 Z"/>
+    <path id="word-a" d="M365 1127 L453 936 Q462 917 484 917 Q505 917 515 937 L602 1127 H555 Q541 1127 535 1114 L523 1088 H439 L427 1114 Q421 1127 407 1127 Z M456 1043 H506 L481 986 Z"/>
+    <path id="word-n" d="M606 938 Q606 918 626 918 H641 Q652 918 662 930 L745 1030 V938 Q745 918 765 918 H783 Q803 918 803 938 V1107 Q803 1127 783 1127 H770 Q758 1127 748 1115 L661 1010 V1107 Q661 1127 641 1127 H626 Q606 1127 606 1107 Z"/>
+    <path id="word-o" d="M929 914 C993 914 1041 960 1041 1023 C1041 1086 993 1133 929 1133 C865 1133 817 1086 817 1023 C817 960 865 914 929 914 Z M929 965 C898 965 875 988 875 1023 C875 1058 898 1082 929 1082 C960 1082 983 1058 983 1023 C983 988 960 965 929 965 Z"/>
+  </g>
+</svg>

@@ -14,6 +14,7 @@
 #include <QSignalBlocker>
 #include <QGroupBox>
 #include <QHeaderView>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -369,17 +370,21 @@ QWidget *SettingsDialog::buildShortcutsTab()
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
 
     const QList<QPair<QString, QString>> shortcuts{
-        {tr("选择 / 文本选择"), QStringLiteral("V / T")},
-        {tr("高亮 / 下划线 / 删除线"), QStringLiteral("H / U / S")},
+        {tr("选择 / 抓手 / 框选 / 选择文字"), QStringLiteral("V / G / B / T")},
+        {tr("文本高亮 / 下划线 / 删除线"), QStringLiteral("H / U / S")},
         {tr("直线 / 矩形 / 椭圆"), QStringLiteral("L / R / O")},
         {tr("铅笔 / 荧光笔"), QStringLiteral("P / M")},
-        {tr("橡皮 / 笔记"), QStringLiteral("E / N")},
-        {tr("撤销 / 重做"), QStringLiteral("Ctrl+Z / Ctrl+Shift+Z")},
+        {tr("橡皮 / 便签"), QStringLiteral("E / N")},
+        {tr("撤销 / 重做"), tr("%1 / %2")
+             .arg(QKeySequence(QKeySequence::Undo).toString(),
+                  QKeySequence(QKeySequence::Redo).toString())},
         {tr("删除选中标注"), QStringLiteral("Delete")},
-        {tr("复制选中文本"), QStringLiteral("Ctrl+C")},
+        {tr("复制选区或标注 / 粘贴标注"), QStringLiteral("Ctrl+C / Ctrl+V")},
+        {tr("搜索或查找（按当前界面）"), QStringLiteral("Ctrl+F")},
         {tr("放大 / 缩小"), QStringLiteral("Ctrl++ / Ctrl+-")},
         {tr("适合宽度 / 适合页面"), QStringLiteral("Ctrl+1 / Ctrl+2")},
         {tr("顺时针旋转"), QStringLiteral("Ctrl+R")},
+        {tr("全屏（阅读时）"), QStringLiteral("F11")},
         {tr("保存标注"), QStringLiteral("Ctrl+S")},
     };
     table->setRowCount(shortcuts.size());

@@ -4,7 +4,7 @@
 
 ## 构建
 
-Demo 和正式程序共用 [根 README 的 SARibbon v2.9.8 静态安装](../../README.md#构建)。
+Demo 和正式程序共用 [构建指南中的 SARibbon v2.9.8 静态安装](../../docs/build.md#环境与依赖)。
 Qt SDK、架构、编译模式必须与该安装匹配。MIT 许可文本见 [LICENSE-SARibbon](LICENSE-SARibbon)。
 
 ```bash

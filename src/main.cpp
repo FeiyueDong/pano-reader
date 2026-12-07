@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QIcon>
 #include <QTimer>
 
 #include "app/MainWindow.h"
@@ -24,6 +25,7 @@ int main(int argc, char **argv)
                                  QStringLiteral("[library]"));
     parser.process(application);
 
+    application.setWindowIcon(QIcon(QStringLiteral(":/branding/pano-icon.svg")));
     pano::MainWindow window;
     window.show();
 

@@ -28,7 +28,7 @@ rule("pano.saribbon")
     before_build(function (target)
         local install = target:data("saribbon.install")
         if not os.isfile(install[1]) or not os.isfile(install[2]) then
-            raise("%s needs the SARibbon v2.9.8 static install (%s).\nExpected %s and %s.\nSee README.md or set SARIBBON_ROOT.",
+            raise("%s needs the SARibbon v2.9.8 static install (%s).\nExpected %s and %s.\nSee docs/build.md or set SARIBBON_ROOT.",
                   target:name(), install[3], install[1], install[2])
         end
         local stamp = path.join(install[4], "pano-saribbon-install.txt")
@@ -40,7 +40,7 @@ rule("pano.saribbon")
             end
             if version ~= "2.9.8" or triplet ~= install[3]
                 or (install[5] and (not qt or sdk_dir(qt) ~= sdk_dir(install[5]))) then
-                raise("%s: SARibbon install %s does not match v2.9.8, %s, or the configured Qt SDK. Rebuild using README.md or set SARIBBON_ROOT.",
+                raise("%s: SARibbon install %s does not match v2.9.8, %s, or the configured Qt SDK. Rebuild using docs/build.md or set SARIBBON_ROOT.",
                       target:name(), install[4], install[3])
             end
         end

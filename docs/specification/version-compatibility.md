@@ -3,12 +3,12 @@
 ## 版本来源
 
 [VERSION](../../VERSION) 是软件版本的唯一人工维护入口。xmake 在读取工程时验证三段数字，
-用它设置工程版本并在构建目录生成 C++ 版本头。程序、探针和工具通过
-[Version](../../src/common/Version.h) 获取版本。运行时从二进制读取版本，源码归档也可构建。
+用它设置工程版本并在构建目录生成 C++ 版本头。程序、探针和工具通过公共 `Version` 获取版本。
+运行时从二进制读取版本，源码归档也可构建。
 “关于 PANO”、`--version` 与归档记录的 `application_version` 使用同一软件版本。
 诊断另外显示全局数据版本、Qt 运行时、构建模式、平台及架构，并在可用时显示编译器和 Git 提交。
 
-全局数据版本在 [Version.cpp](../../src/common/Version.cpp) 独立定义，使用某次正式软件发布的
+全局数据版本在 `src/common/Version.cpp` 独立定义，使用某次正式软件发布的
 三段版本号。所有 PANO 正式协议共用这一写入目标。归档的 `application_version` 用于识别生成环境，
 兼容判断使用 `format_version`。
 

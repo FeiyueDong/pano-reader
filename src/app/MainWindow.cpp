@@ -13,6 +13,8 @@
 #include <QAbstractSpinBox>
 #include <QActionGroup>
 #include <QApplication>
+#include <QDesktopServices>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QKeyEvent>
@@ -28,6 +30,7 @@
 #include <QSignalBlocker>
 #include <QSysInfo>
 #include <QFileInfo>
+#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -44,7 +47,6 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QToolBar>
-#include <QUrl>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -75,6 +77,8 @@ static SARibbonMainWindowStyles initializeRibbon()
 namespace pano {
 
 namespace {
+
+constexpr auto projectHomepage = "https://github.com/FeiyueDong/pano-reader";
 
 QString libraryDisplayName(const QString &path)
 {
@@ -252,6 +256,11 @@ QWidget *MainWindow::buildWelcomePage()
     auto *page = new QWidget(this);
     auto *layout = new QVBoxLayout(page);
     layout->setAlignment(Qt::AlignCenter);
+    auto *icon = new QLabel(page);
+    icon->setPixmap(QIcon(QStringLiteral(":/branding/pano-icon.svg"))
+                        .pixmap(QSize(72, 72), devicePixelRatioF()));
+    layout->addWidget(icon, 0, Qt::AlignHCenter);
+
     auto *title = new QLabel(tr("PANO"), page);
     QFont titleFont = title->font();
     titleFont.setPointSizeF(28);
@@ -956,13 +965,46 @@ void MainWindow::showShortcuts()
 {
     QMessageBox::information(
         this, tr("快捷键"),
-        tr("<b>工具</b><br>V 选择 · T 文本选择 · H 高亮 · U 下划线 · S 删除线<br>"
+        tr("<b>阅读画布</b><br>V 选择 · G 抓手 · B 框选 · T 选择文字 · H 文本高亮 · U 下划线 · S 删除线<br>"
            "L 直线 · R 矩形 · O 椭圆 · P 铅笔 · M 荧光笔 · E 橡皮 · N 便签<br><br>"
-           "<b>编辑</b><br>Ctrl+Z 撤销 · Ctrl+Shift+Z 重做 · Delete 删除<br>"
-           "Ctrl+C 复制选中文本 · Ctrl+E 编辑笔记<br><br>"
+           "<b>编辑</b><br>%1 撤销 · %2 重做 · Delete 删除所选标注<br>"
+           "Ctrl+C 复制选区或标注 · Ctrl+V 粘贴标注 · Ctrl+E 编辑笔记<br><br>"
            "<b>视图</b><br>Ctrl++ 放大 · Ctrl+- 缩小 · Ctrl+1 适合宽度 · Ctrl+2 适合页面 · "
-           "Ctrl+R 顺时针旋转<br>Ctrl+F 搜索书库或查找当前文档<br><br>"
-           "<b>文件</b><br>Ctrl+O 导入 PDF · Ctrl+S 保存标注 · Ctrl+W 关闭标签"));
+           "Ctrl+R 顺时针旋转 · F11 全屏<br>Ctrl+F 在书库搜索书籍，在阅读时查找文档，"
+           "在笔记编辑器中查找正文。<br><br>"
+           "<b>文件</b><br>Ctrl+O 导入 PDF · Ctrl+S 保存标注 · Ctrl+W 关闭当前阅读标签"
+           "<br>笔记草稿请在编辑器中显式保存。")
+            .arg(m_undoAction->shortcut().toString(QKeySequence::NativeText).toHtmlEscaped(),
+                 m_redoAction->shortcut().toString(QKeySequence::NativeText).toHtmlEscaped()));
+}
+
+void MainWindow::openHelpDocument(const QString &title, const QStringList &relativePaths)
+{
+    const QDir applicationDir(QCoreApplication::applicationDirPath());
+    QStringList checkedPaths;
+    for (const QString &relativePath : relativePaths) {
+        const QFileInfo file(applicationDir.filePath(relativePath));
+        if (file.isFile() && file.isReadable()
+            && QDesktopServices::openUrl(QUrl::fromLocalFile(file.absoluteFilePath()))) {
+            return;
+        }
+        checkedPaths.append(QDir::toNativeSeparators(file.absoluteFilePath()));
+    }
+
+    QMessageBox box(QMessageBox::Information, title,
+                    tr("无法打开本地文档。请确认已完整解压软件包，并用文本编辑器或浏览器打开以下位置的文件。\n\n%1")
+                        .arg(checkedPaths.join(QLatin1Char('\n'))),
+                    QMessageBox::Ok, this);
+    box.setTextFormat(Qt::PlainText);
+    box.setTextInteractionFlags(Qt::TextSelectableByMouse);
+    box.exec();
+}
+
+void MainWindow::openProjectHome()
+{
+    if (!QDesktopServices::openUrl(QUrl(QString::fromLatin1(projectHomepage))))
+        QMessageBox::warning(this, tr("项目主页"),
+                             tr("无法打开系统浏览器。项目地址为 %1。").arg(QString::fromLatin1(projectHomepage)));
 }
 
 void MainWindow::showAbout()
@@ -972,9 +1014,10 @@ void MainWindow::showAbout()
         tr("<h3>PANO</h3><p>版本 %1</p>"
            "<p>本地优先的 PDF 阅读与标注工作台。</p>"
            "<p>PANO 原创代码采用 MIT 许可证，第三方组件各自适用其许可证。</p>"
-           "<p><a href=\"https://github.com/FeiyueDong/pano-reader\">项目主页</a></p>"
-           "<p>基于 Qt %2 · Qt PDF · C++20</p>")
-            .arg(Version::applicationVersion(), QString::fromLatin1(qVersion())));
+           "<p><a href=\"%2\">项目主页</a></p>"
+           "<p>基于 Qt %3 · Qt PDF · C++20</p>")
+            .arg(Version::applicationVersion(), QString::fromLatin1(projectHomepage),
+                 QString::fromLatin1(qVersion())));
 }
 
 void MainWindow::showDiagnostics()
