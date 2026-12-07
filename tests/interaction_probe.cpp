@@ -34,6 +34,7 @@ void sendMouse(QWidget *widget, QEvent::Type type, const QPointF &pos,
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
+    const bool captureScreenshots = !qEnvironmentVariableIsSet("PANO_PROBE_NO_SCREENSHOTS");
     app.setApplicationName(QStringLiteral("PANO"));
 
     const QString root = QStringLiteral("build/probe/interaction-runtime");
@@ -61,7 +62,8 @@ int main(int argc, char **argv)
     waitFor(400);
     window->openBook(bookId);
     auto *view = window->findChild<pano::PdfView *>();
-    window->grab();
+    if (view)
+        view->viewport()->repaint();
     for (int i = 0; i < 80 && view && view->renderer()->cacheBytes() == 0; ++i)
         waitFor(100);
     waitFor(200);
@@ -89,7 +91,8 @@ int main(int argc, char **argv)
                     bar->isVisible(), bar->x(), bar->y(), bar->width(), bar->height(),
                     bar->parentWidget() ? bar->parentWidget()->metaObject()->className() : "null");
     }
-    window->grab().save(QStringLiteral("build/probe/interaction-text.png"));
+    if (captureScreenshots)
+        window->grab().save(QStringLiteral("build/probe/interaction-text.png"));
     const int beforeTextAction = view->annotations()->annotations().size();
     if (auto *bar = window->findChild<QWidget *>(QStringLiteral("textSelectionToolbar"))) {
         for (QToolButton *button : bar->findChildren<QToolButton *>()) {
@@ -116,7 +119,8 @@ int main(int argc, char **argv)
     const QImage regionImage = view->regionImage();
     std::printf("%s: region image rendered (%dx%d)\n",
                 regionImage.isNull() ? "FAIL" : "PASS", regionImage.width(), regionImage.height());
-    window->grab().save(QStringLiteral("build/probe/interaction-region.png"));
+    if (captureScreenshots)
+        window->grab().save(QStringLiteral("build/probe/interaction-region.png"));
     const int beforeRegionAction = view->annotations()->annotations().size();
     if (auto *bar = window->findChild<QWidget *>(QStringLiteral("regionSelectionToolbar"))) {
         for (QToolButton *button : bar->findChildren<QToolButton *>()) {
@@ -172,7 +176,8 @@ int main(int argc, char **argv)
     const bool cancel = view->handleEscape() && !view->isCapturingRegion() && view->tool() == Tool::Hand;
     std::printf("%s: page-coordinate capture and cancellation preserve the current tool\n",
                 capture && cancel ? "PASS" : "FAIL");
-    std::printf("screenshots: build/probe/interaction-text.png build/probe/interaction-region.png\n");
+    if (captureScreenshots)
+        std::printf("screenshots: build/probe/interaction-text.png build/probe/interaction-region.png\n");
     delete window;
     return (textFound && regionFound && textAction && !regionImage.isNull() && regionAction
             && highlightMatch && capture && cancel)

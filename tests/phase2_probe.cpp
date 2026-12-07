@@ -1,3 +1,5 @@
+#include "common/Version.h"
+
 #include <QAction>
 #include <QApplication>
 #include <QStatusBar>
@@ -88,8 +90,9 @@ QPoint viewPosition(pano::PdfView *view, int page, const QPointF &pagePoint)
 int main(int argc, char **argv)
 {
     QApplication application(argc, argv);
+    const bool captureScreenshots = !qEnvironmentVariableIsSet("PANO_PROBE_NO_SCREENSHOTS");
     QApplication::setApplicationName(QStringLiteral("PANO"));
-    QApplication::setApplicationVersion(QStringLiteral("0.2.0"));
+    QApplication::setApplicationVersion(pano::Version::applicationVersion());
 
     const QString root = QStringLiteral("build/probe/phase2-runtime");
     QDir(root).removeRecursively();
@@ -142,7 +145,8 @@ int main(int argc, char **argv)
     check(window->openBook(bookId), "open book");
     auto *view = window->findChild<pano::PdfView *>();
     auto *session = window->findChild<pano::DocumentSession *>();
-    window->grab();
+    if (view)
+        view->viewport()->repaint();
     for (int i = 0; i < 80 && view && view->renderer()->cacheBytes() == 0; ++i)
         waitFor(100);
     check(view != nullptr && view->hasDocument(), "PDF view loaded");
@@ -271,7 +275,8 @@ int main(int argc, char **argv)
         sendMouse(view->viewport(), QEvent::MouseButtonPress, pl2, Qt::LeftButton, Qt::LeftButton);
         sendMouse(view->viewport(), QEvent::MouseButtonRelease, pl2, Qt::LeftButton, Qt::NoButton);
         waitFor(80);
-        window->grab().save(QStringLiteral("build/probe/phase4.0.1.1-polyline-preview.png"));
+        if (captureScreenshots)
+            window->grab().save(QStringLiteral("build/probe/phase4.0.1.1-polyline-preview.png"));
         sendMouse(view->viewport(), QEvent::MouseButtonPress, pl3, Qt::LeftButton, Qt::LeftButton);
         sendMouse(view->viewport(), QEvent::MouseButtonRelease, pl3, Qt::LeftButton, Qt::NoButton);
         check(view->annotations()->count() == beforePolyline,
@@ -377,7 +382,8 @@ int main(int argc, char **argv)
             if (auto *rightTabs = window->findChild<QTabWidget *>(QStringLiteral("readerRightTabs")))
                 rightTabs->setCurrentIndex(2);
             waitFor(120);
-            window->grab().save(QStringLiteral("build/probe/phase4-format.png"));
+            if (captureScreenshots)
+                window->grab().save(QStringLiteral("build/probe/phase4-format.png"));
         }
         view->undoStack()->undo();
         view->undoStack()->undo();
@@ -544,7 +550,8 @@ int main(int argc, char **argv)
                 QMetaObject::invokeMethod(searchResults, "itemClicked",
                                           Q_ARG(QListWidgetItem *, first));
                 waitFor(300);
-                window->grab().save(QStringLiteral("build/probe/phase2-search.png"));
+                if (captureScreenshots)
+                    window->grab().save(QStringLiteral("build/probe/phase2-search.png"));
                 check(view->currentPage() >= 0, "search result navigates");
             }
         }
@@ -651,7 +658,8 @@ int main(int argc, char **argv)
             }
         }
         waitFor(120);
-        window->grab().save(QStringLiteral("build/probe/phase2-bookmarks.png"));
+        if (captureScreenshots)
+            window->grab().save(QStringLiteral("build/probe/phase2-bookmarks.png"));
 
         for (QTabWidget *tabs : window->findChildren<QTabWidget *>()) {
             for (int i = 0; i < tabs->count(); ++i) {
@@ -662,7 +670,8 @@ int main(int argc, char **argv)
             }
         }
         waitFor(3000);
-        window->grab().save(QStringLiteral("build/probe/phase2-thumbnails.png"));
+        if (captureScreenshots)
+            window->grab().save(QStringLiteral("build/probe/phase2-thumbnails.png"));
 
         view->setLayoutMode(pano::PageLayoutMode::FacingPages);
         view->setFirstPageAlone(false);
@@ -701,7 +710,8 @@ int main(int argc, char **argv)
         for (auto *button : markup->findChildren<SARibbonCategoryScrollButton *>())
             visibleScroll |= button->isVisible();
         check(visibleScroll, "Ribbon exposes group scrolling on a narrow window");
-        window->grab().save(QStringLiteral("build/probe/phase4.0.2-narrow.png"));
+        if (captureScreenshots)
+            window->grab().save(QStringLiteral("build/probe/phase4.0.2-narrow.png"));
         const int widthWithPresets = categoryLayout ? categoryLayout->categoryTotalWidth() : 0;
         if (categoryLayout)
             categoryLayout->setScrollPosition(-widthWithPresets);
@@ -716,14 +726,17 @@ int main(int argc, char **argv)
               "hiding property panels removes their space and separators and clamps scrolling");
         window->resize(1440, 900);
         waitFor(120);
-        window->grab().save(QStringLiteral("build/probe/phase2-layout.png"));
-        window->grab().save(QStringLiteral("build/probe/phase2-context.png"));
+        if (captureScreenshots)
+            window->grab().save(QStringLiteral("build/probe/phase2-layout.png"));
+        if (captureScreenshots)
+            window->grab().save(QStringLiteral("build/probe/phase2-context.png"));
         QMetaObject::invokeMethod(window, "toggleFullscreen");
         waitFor(100);
         check(window->isFullScreen() && !window->findChild<QTabWidget *>()->tabBar()->isVisible()
                   && !window->ribbonBar()->isVisible() && !window->statusBar()->isVisible(),
               "fullscreen hides document tabs, Ribbon and shared status controls");
-        window->grab().save(QStringLiteral("build/probe/phase2-fullscreen.png"));
+        if (captureScreenshots)
+            window->grab().save(QStringLiteral("build/probe/phase2-fullscreen.png"));
         auto *exitButton = window->findChild<QToolButton *>(QStringLiteral("readerExitFullscreen"));
         check(exitButton && exitButton->isVisible(), "fullscreen exit button visible");
         if (exitButton)

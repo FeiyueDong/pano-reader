@@ -2,7 +2,6 @@
 
 #include "common/PerformanceTrace.h"
 
-#include <QCryptographicHash>
 #include <QFile>
 #include <QDir>
 #include <QSet>
@@ -106,7 +105,7 @@ DocumentSession::DocumentSession(LibraryManager *manager, const BookInfo &book,
             const auto *presets = toolPresets();
             return presets ? presets->style(id) : ToolPresets::defaultStyle(id);
         });
-    view()->setAnnotationEditGuard([this](QString *error) { return prepareReadingEdit(error); });
+    view()->setAnnotationEditGuard([this](QString *error) { return checkReadingWrite(error); });
     connect(view(), &PdfView::annotationsChanged, this, &DocumentSession::markDirty);
     connect(view()->annotations(), &AnnotationModel::structureChanged,
             this, &DocumentSession::markDirty);
@@ -143,6 +142,11 @@ DocumentSession::~DocumentSession()
 ToolPresets *DocumentSession::toolPresets() const
 {
     return m_settings ? m_settings->toolPresets() : nullptr;
+}
+
+bool DocumentSession::saveToolPresets(QString *error)
+{
+    return !m_settings || m_settings->saveToolPresets(*m_settings->toolPresets(), error);
 }
 
 PdfView *DocumentSession::view() const
@@ -281,11 +285,8 @@ bool DocumentSession::loadReadingModels(QString *errorMessage)
     QJsonArray noteObjects;
     QJsonArray treeObjects;
     if (!m_manager->store()->readReadingData(m_book.directory, m_book.id, &annotations,
-                                              &noteObjects, &treeObjects,
-                                              errorMessage, &m_annotationSchema)) {
-
+                                               &noteObjects, &treeObjects, errorMessage))
         return false;
-    }
 
     if (annotationsFingerprint() != fingerprint) {
         if (errorMessage)
@@ -397,24 +398,6 @@ bool DocumentSession::checkReadingWrite(QString *error) const
         return false;
     }
     return m_manager && m_manager->store()->checkLibraryWrite(error);
-}
-
-bool DocumentSession::prepareReadingEdit(QString *error)
-{
-    if (!checkReadingWrite(error))
-        return false;
-    if (m_annotationSchema != 3)
-        return true;
-
-    // Publish a valid schema 4 baseline before the first in-memory mutation.
-    // A cancelled upgrade leaves the model, undo stack and timers untouched.
-    QJsonArray annotations;
-    for (const Annotation &annotation : view()->annotations()->annotations())
-        annotations.append(annotation.toJson());
-    QJsonArray notes;
-    for (const Note &note : m_notes.notes())
-        notes.append(note.toJson());
-    return saveReadingData(annotations, notes, m_noteTree.toJson(), error);
 }
 
 bool DocumentSession::saveNow(QString *errorMessage)
@@ -679,7 +662,7 @@ bool DocumentSession::commitReadingEdit(const QString &undoText,
             *errorMessage = QStringLiteral("阅读会话未就绪。");
         return false;
     }
-    if (!prepareReadingEdit(errorMessage))
+    if (!checkReadingWrite(errorMessage))
         return false;
     const QVector<Annotation> beforeAnnotations = view()->annotations()->annotations();
     const QVector<Note> beforeNotes = m_notes.notes();
@@ -1301,36 +1284,9 @@ bool DocumentSession::saveReadingData(const QJsonArray &annotations, const QJson
 {
     if (!checkReadingWrite(error))
         return false;
-    const auto fail = [error](const QString &reason) {
-        if (error)
-            *error = reason;
+    if (!m_manager->store()->writeReadingData(m_book.directory, m_book.id, annotations, notes, tree,
+                                              error, m_annotationsFingerprint))
         return false;
-    };
-    const QString original = QDir(bookDirectory()).filePath(QStringLiteral("annotations.json"));
-    if (QFileInfo(original).isSymLink() || annotationsFingerprint() != m_annotationsFingerprint)
-        return fail(tr("标注文件已被外部修改，已停止保存。请关闭并重新打开本书。"));
-
-    if (m_annotationSchema == 3) {
-        if (!m_confirmUpgrade || !m_confirmUpgrade())
-            return fail(tr("尚未确认升级标注协议，原文件保持不变。"));
-        if (annotationsFingerprint() != m_annotationsFingerprint)
-            return fail(tr("确认期间标注文件已变化，已停止升级。"));
-        if (m_schemaBackup.isEmpty()) {
-            const QString backup = original + QStringLiteral(".schema3-%1.bak").arg(newStableId());
-            if (!QFile::copy(original, backup))
-                return fail(tr("无法备份 schema 3 标注文件，已停止升级。"));
-            m_schemaBackup = backup;
-        }
-        QFile copy(m_schemaBackup);
-        if (QFileInfo(copy.fileName()).isSymLink() || !copy.open(QIODevice::ReadOnly)
-            || QCryptographicHash::hash(copy.readAll(), QCryptographicHash::Sha256) != m_annotationsFingerprint)
-            return fail(tr("备份校验失败，已停止升级。"));
-        if (annotationsFingerprint() != m_annotationsFingerprint)
-            return fail(tr("备份期间标注文件已变化，已停止升级。"));
-    }
-    if (!m_manager->store()->writeReadingData(m_book.directory, m_book.id, annotations, notes, tree, error))
-        return false;
-    m_annotationSchema = 4;
     m_annotationsFingerprint = annotationsFingerprint();
     return true;
 }

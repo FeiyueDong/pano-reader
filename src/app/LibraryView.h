@@ -136,7 +136,6 @@ private:
     QString selectedBookId() const;
     QStringList selectedBookIds() const;
     QVector<BookInfo> selectedBooks() const;
-    bool confirmUpgrades(const QVector<BookInfo> &books, bool *approved);
     bool confirmBooks(const QString &title, const QString &message, const QStringList &ids);
     using BookOperation = std::function<bool(const BookInfo &, const LibraryIo &, QString *, QString *)>;
     void applyToBooks(const QString &action, const QStringList &ids, const BookOperation &operation,

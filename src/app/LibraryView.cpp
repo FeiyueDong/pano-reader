@@ -600,7 +600,7 @@ void LibraryView::applyPendingChanges()
             || (m_statusFilter->currentIndex() > 0 && before.readingStatus != book.readingStatus)
             || (m_modeFilter->currentIndex() > 0 && before.mode != book.mode)
             || ((m_modeFilter->currentIndex() > 0 || m_statusFilter->currentIndex() > 0)
-                && before.schemaVersion != book.schemaVersion)
+                && before.documentValid != book.documentValid)
             || (m_sourceFilter->currentIndex() > 0 && before.sourceStatus != book.sourceStatus)
             || (queried && (before.author != book.author || before.tags != book.tags || before.remark != book.remark));
         if (auto *item = m_bookItems.value(id))
@@ -1022,7 +1022,7 @@ void LibraryView::updateBookItem(QListWidgetItem *item, const BookInfo &book)
     item->setText(text);
     if (item->icon().isNull())
         item->setIcon(IconManager::instance()->icon(QStringLiteral("book-open")));
-    item->setData(Qt::UserRole + 2, book.schemaVersion);
+    item->setData(Qt::UserRole + 2, book.documentValid);
     item->setData(Qt::UserRole + 3, int(book.sourceStatus));
     item->setData(Qt::UserRole + 4, int(book.mode));
     item->setData(Qt::UserRole + 5, book.favorite);
@@ -1140,9 +1140,9 @@ void LibraryView::refreshBooks()
             }))
             continue;
         if ((m_statusFilter->currentIndex() > 0
-             && (!book.schemaVersion || m_statusFilter->currentData().toInt() != int(book.readingStatus)))
+             && (!book.documentValid || m_statusFilter->currentData().toInt() != int(book.readingStatus)))
             || (m_modeFilter->currentIndex() > 0
-                && (!book.schemaVersion || m_modeFilter->currentData().toInt() != int(book.mode))))
+                && (!book.documentValid || m_modeFilter->currentData().toInt() != int(book.mode))))
             continue;
         if (!query.isEmpty()
             && !book.title.contains(query, Qt::CaseInsensitive)
@@ -1325,7 +1325,7 @@ bool LibraryView::canRunCommand(Command command) const
             favorites = true;
         else
             unfavorited = true;
-        if (!item->data(Qt::UserRole + 2).toInt())
+        if (!item->data(Qt::UserRole + 2).toBool())
             continue;
         ++valid;
         const auto source = SourceStatus(item->data(Qt::UserRole + 3).toInt());
@@ -1438,7 +1438,7 @@ void LibraryView::refreshInfo()
     const BookInfo book = ids.size() == 1 && m_manager && m_manager->isOpen()
         ? m_manager->bookInfo(ids.constFirst(), false) : BookInfo();
     if (auto *item = m_bookItems.value(book.id)) {
-        item->setData(Qt::UserRole + 2, book.schemaVersion);
+        item->setData(Qt::UserRole + 2, book.documentValid);
         item->setData(Qt::UserRole + 3, int(book.sourceStatus));
         item->setData(Qt::UserRole + 4, int(book.mode));
     }
@@ -1457,7 +1457,7 @@ void LibraryView::refreshInfo()
     m_source->clear();
     m_counts->clear();
     m_counts->hide();
-    m_author->setVisible(ids.size() == 1 && book.schemaVersion);
+    m_author->setVisible(ids.size() == 1 && book.documentValid);
     m_source->setVisible(ids.size() == 1);
     m_statsButton->hide();
 
@@ -1490,7 +1490,7 @@ void LibraryView::refreshInfo()
         if (books.isEmpty())
             return;
         const bool allValid = std::all_of(books.cbegin(), books.cend(),
-            [](const BookInfo &book) { return book.schemaVersion > 0; });
+            [](const BookInfo &book) { return book.documentValid; });
         const auto &first = books.first();
         const auto common = [&](auto predicate, const QString &value) {
             return std::all_of(books.cbegin(), books.cend(), predicate) ? value : tr("混合");
@@ -1517,7 +1517,7 @@ void LibraryView::refreshInfo()
     m_detailCover = coverKey(book, QSize(184, 184));
     coverReady(m_detailCover);
     m_title->setText(book.title);
-    if (!book.schemaVersion) {
+    if (!book.documentValid) {
         m_source->setText(book.sourceError);
         return;
     }
@@ -1573,7 +1573,7 @@ void LibraryView::onBookActivated()
 void LibraryView::editBook()
 {
     const BookInfo book = selectedBook();
-    if (!book.schemaVersion || book.deleted)
+    if (!book.documentValid || book.deleted)
         return;
 
     QDialog dialog(this);
@@ -1657,13 +1657,8 @@ void LibraryView::editBook()
         metadata.remark = remark->toPlainText();
         metadata.tags = normalizedBookTags(tags->toPlainText().split(QLatin1Char('\n')));
         metadata.readingStatus = ReadingStatus(status->currentData().toInt());
-        const bool upgrade = book.schemaVersion == 1 && static_cast<const BookMetadata &>(book) != metadata;
-        if (upgrade && QMessageBox::question(&dialog, tr("升级书籍清单"),
-                tr("保存时将此书清单升级至 schema 2，并保留原始清单副本。是否继续？"),
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
-            return;
         QString error;
-        if (!m_manager->updateMetadata(book.id, metadata, book.fingerprint, upgrade, &error)) {
+        if (!m_manager->updateMetadata(book.id, metadata, book.fingerprint, &error)) {
             QMessageBox::warning(&dialog, tr("无法保存书籍信息"), error);
             return;
         }

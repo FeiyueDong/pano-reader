@@ -1,5 +1,7 @@
 #include "library/LibraryManager.h"
 
+#include "common/DataCompatibility.h"
+
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -248,7 +250,7 @@ struct ImportRecord {
     QDateTime history;
 };
 
-bool readImportRecord(const QDir &root, const QString &id, ImportRecord *record)
+bool readImportRecord(const QDir &root, const QString &id, ImportRecord *record, QString *error = nullptr)
 {
     if (!stableBookId(id))
         return false;
@@ -263,17 +265,18 @@ bool readImportRecord(const QDir &root, const QString &id, ImportRecord *record)
         return false;
     const QJsonObject json = QJsonDocument::fromJson(bytes).object();
     const QString directory = json.value(QStringLiteral("directory")).toString();
-    if (json.value(QStringLiteral("format")) != QLatin1String("pano-book-import-operation")
-        || json.value(QStringLiteral("schema_version")).toInt(-1) != 1
-        || json.value(QStringLiteral("book_id")) != id || !PackageArchive::safeMember(directory)
+    if (!checkHeader(json, QStringLiteral("pano-book-import-operation"), error, path))
+        return false;
+    if (json.value(QStringLiteral("book_id")) != id || !PackageArchive::safeMember(directory)
         || !directory.startsWith(QStringLiteral("books/")) || directory.count(QLatin1Char('/')) != 1
         || !QDateTime::fromString(json.value(QStringLiteral("created_at")).toString(), Qt::ISODateWithMs).isValid())
         return false;
 
     LibraryData states;
     const auto stateObject = [&](const QString &field, const QString &format) {
-        return QJsonObject{{QStringLiteral("format"), format}, {QStringLiteral("schema_version"), 1},
-            {QStringLiteral("books"), QJsonObject{{id, json.value(field)}}}};
+        QJsonObject object = makeHeader(format);
+        object.insert(QStringLiteral("books"), QJsonObject{{id, json.value(field)}});
+        return object;
     };
     if (json.contains(QStringLiteral("reading"))
         && !LibraryStore::decodeReading(stateObject(QStringLiteral("reading"),
@@ -318,8 +321,10 @@ QVector<PendingBookImport> LibraryManager::pendingBookImports() const
         ImportRecord record;
         BookDocument document;
         const auto *indexed = m_data.book(pending.bookId);
-        if (!readImportRecord(root, pending.bookId, &record)) {
-            pending.detail = tr("事务记录或路径无效。请保留原件并人工检查：%1").arg(file);
+        QString error;
+        if (!readImportRecord(root, pending.bookId, &record, &error)) {
+            pending.detail = error.isEmpty()
+                ? tr("事务记录或路径无效。请保留原件并人工检查：%1").arg(file) : error;
         } else if (!indexed || indexed->directory != record.directory
                    || !loadBookDocument(*indexed, &document, nullptr)
                    || document.id != pending.bookId) {
@@ -460,9 +465,10 @@ bool LibraryManager::publishBookPackage(const BookPackage &book, QString *notice
     if (!root.mkpath(QStringLiteral(".pending-import")))
         return fail(QStringLiteral("无法创建导入事务记录目录。"));
     const QString marker = root.filePath(QStringLiteral(".pending-import/%1.json").arg(verified.id));
-    QJsonObject recorded{{QStringLiteral("format"), QStringLiteral("pano-book-import-operation")},
-                         {QStringLiteral("schema_version"), 1}, {QStringLiteral("book_id"), verified.id},
-                         {QStringLiteral("directory"), directory}, {QStringLiteral("created_at"), utcNowIso()}};
+    QJsonObject recorded = makeHeader(QStringLiteral("pano-book-import-operation"));
+    recorded.insert(QStringLiteral("book_id"), verified.id);
+    recorded.insert(QStringLiteral("directory"), directory);
+    recorded.insert(QStringLiteral("created_at"), utcNowIso());
     if (book.reading.valid) {
         recorded.insert(QStringLiteral("reading"), QJsonObject{
             {QStringLiteral("page_index"), book.reading.pageIndex},

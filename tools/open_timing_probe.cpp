@@ -1,3 +1,5 @@
+#include "common/Version.h"
+
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -96,7 +98,9 @@ QJsonObject environment(const QDir &work)
     const QString compiler = QStringLiteral("unknown");
 #endif
     return {{"qt_version", QString::fromLatin1(qVersion())}, {"compiler", compiler},
-        {"build_mode", QStringLiteral(PANO_PERFORMANCE_BUILD_MODE)},
+        {"build_mode", Version::buildMode()},
+        {"application_version", Version::applicationVersion()},
+        {"data_format_version", Version::dataFormatVersion()},
         {"os", QSysInfo::prettyProductName()}, {"kernel", QSysInfo::kernelVersion()},
         {"arch", QSysInfo::currentCpuArchitecture()}, {"platform", QApplication::platformName()},
         {"file_system", QString::fromLatin1(QStorageInfo(work.path()).fileSystemType())},
@@ -703,7 +707,7 @@ bool library(MainWindow &window, const Options &options, QJsonObject *result, QS
     {
         PerformanceTimer edit("library_metadata_change");
         PerformanceTrace operation;
-        if (!manager->updateMetadata(item.id, metadata, item.fingerprint, false, error))
+        if (!manager->updateMetadata(item.id, metadata, item.fingerprint, error))
             return false;
         operations.insert(QStringLiteral("metadata_change"), operation.result());
     }
@@ -975,7 +979,7 @@ int main(int argc, char **argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
-    app.setApplicationVersion(QStringLiteral("0.2.0"));
+    app.setApplicationVersion(pano::Version::applicationVersion());
     app.setOrganizationName(QStringLiteral("PANO Diagnostics"));
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QCommandLineParser parser;

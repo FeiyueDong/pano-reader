@@ -1,5 +1,7 @@
 #include "reader/PdfView.h"
 
+#include "common/DataCompatibility.h"
+
 #include "common/PerformanceTrace.h"
 
 #include <QScopeGuard>
@@ -2676,7 +2678,7 @@ QString PdfView::annotationClipboardJson() const
     if (!annotation || annotation->isTextType() || annotation->type == AnnotationType::NotePoint)
         return QString();
     QJsonObject payload;
-    payload.insert(QStringLiteral("schema_version"), annotation->isContentType() ? 2 : 1);
+    writeHeader(payload, QStringLiteral("pano-annotation-clipboard"));
     payload.insert(QStringLiteral("annotation"), annotation->toJson());
     return QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
 }
@@ -2728,10 +2730,11 @@ bool PdfView::pasteAnnotation(const QPointF &viewPos)
         }
         const QJsonDocument doc = QJsonDocument::fromJson(json);
         const QJsonObject payload = doc.object();
-        const int version = payload.value(QStringLiteral("schema_version")).toInt(-1);
-        if ((version != 1 && version != 2)
-            || !Annotation::fromJson(payload.value(QStringLiteral("annotation")).toObject(), &annotation, &error)
-            || (version == 1 && annotation.isContentType())
+        if (!checkHeader(payload, QStringLiteral("pano-annotation-clipboard"), &error)) {
+            emit statusMessage(error);
+            return false;
+        }
+        if (!Annotation::fromJson(payload.value(QStringLiteral("annotation")).toObject(), &annotation, &error)
             || annotation.isTextType() || annotation.type == AnnotationType::NotePoint) {
             emit statusMessage(tr("剪贴板标注格式、版本或类型无效"));
             return false;

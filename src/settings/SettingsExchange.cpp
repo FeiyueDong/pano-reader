@@ -1,5 +1,7 @@
 #include "settings/SettingsManager.h"
 
+#include "common/DataCompatibility.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -125,10 +127,10 @@ bool readLimited(const QString &path, QByteArray *bytes, QString *error)
 
 bool validateBundle(const QJsonObject &root, QStringList *found, QString *error)
 {
-    if (root.value(QStringLiteral("format")) != Format
-        || root.value(QStringLiteral("schema_version")).toInt(-1) != 1
-        || !root.value(QStringLiteral("categories")).isObject())
-        return fail(error, QStringLiteral("偏好文件类型或版本不受支持。"));
+    if (!checkHeader(root, Format, error))
+        return false;
+    if (!root.value(QStringLiteral("categories")).isObject())
+        return fail(error, QStringLiteral("偏好文件的 categories 字段无效。"));
     const auto groups = root.value(QStringLiteral("categories")).toObject();
     AppSettings settings;
     ToolPresets tools;
@@ -142,8 +144,11 @@ bool validateBundle(const QJsonObject &root, QStringList *found, QString *error)
             valid = applyAppearance(object, &settings);
         else if (entry.key() == BehaviorCategory)
             valid = applyBehavior(object, &settings);
-        else if (entry.key() == Tools)
-            valid = tools.loadExchangeJson(object, error);
+        else if (entry.key() == Tools) {
+            if (!tools.loadExchangeJson(object, error))
+                return false;
+            valid = true;
+        }
         if (!valid)
             return fail(error, QStringLiteral("偏好类别不受支持或含无效字段：%1").arg(entry.key()));
         categories.append(entry.key());
@@ -172,16 +177,17 @@ bool readLocal(PendingConfig *file, const QString &format, QJsonObject *object, 
 {
     const QFileInfo info(file->path);
     if (!info.exists() && !info.isSymLink()) {
-        *object = {{QStringLiteral("format"), format}, {QStringLiteral("schema_version"), 1}};
+        *object = makeHeader(format);
         return true;
     }
     if (!readLimited(file->path, &file->original, error))
         return false;
     const auto document = QJsonDocument::fromJson(file->original);
-    if (!document.isObject() || document.object().value(QStringLiteral("format")) != format
-        || document.object().value(QStringLiteral("schema_version")).toInt(-1) != 1)
-        return fail(error, QStringLiteral("本机偏好文件格式或版本异常，已保留原件：%1").arg(file->path));
+    if (!document.isObject())
+        return fail(error, QStringLiteral("本机偏好文件内容无效，已保留原件：%1").arg(file->path));
     *object = document.object();
+    if (!checkHeader(*object, format, error, file->path))
+        return false;
     file->existed = true;
     return true;
 }
@@ -246,8 +252,8 @@ bool SettingsManager::exportPreferences(const QString &path, QString *error) con
         return fail(error, QStringLiteral("偏好导出目标已存在或路径不安全。"));
     const QJsonObject categories{{AppearanceCategory, appearance(m_settings)}, {BehaviorCategory, behavior(m_settings)},
                                  {Tools, m_toolPresets.toJson()}};
-    const QJsonObject root{{QStringLiteral("format"), Format}, {QStringLiteral("schema_version"), 1},
-                           {QStringLiteral("categories"), categories}};
+    QJsonObject root = makeHeader(Format);
+    root.insert(QStringLiteral("categories"), categories);
     QTemporaryFile file(QDir(parent).filePath(QStringLiteral(".pano-preferences-XXXXXX")));
     const QByteArray data = QJsonDocument(root).toJson();
     if (!file.open() || file.write(data) != data.size() || !file.flush())
@@ -312,6 +318,7 @@ bool SettingsManager::importPreferences(const QJsonObject &bundle, const QString
             return fail(error, QStringLiteral("本机通用偏好含异常字段，已保留原件。"));
         if (!file.existed) {
             overlay(current, existingAppearance);
+            existingBehavior.remove(QStringLiteral("restore_last_library"));
             overlay(current, existingBehavior);
             current.insert(QStringLiteral("startup_mode"), libraryStartupName(m_settings.libraryStartup));
         }
@@ -322,11 +329,12 @@ bool SettingsManager::importPreferences(const QJsonObject &bundle, const QString
             overlay(current, group);
         }
         if (selected.contains(BehaviorCategory)) {
-            const auto group = categories.value(BehaviorCategory).toObject();
+            auto group = categories.value(BehaviorCategory).toObject();
             if (!applyBehavior(group, &next))
                 return false;
             if (next.libraryStartup == LibraryStartup::Default && m_defaultLibraryId.isEmpty())
                 next.libraryStartup = LibraryStartup::Last;
+            group.remove(QStringLiteral("restore_last_library"));
             overlay(current, group);
             current.insert(QStringLiteral("startup_mode"), libraryStartupName(next.libraryStartup));
         }
@@ -334,10 +342,15 @@ bool SettingsManager::importPreferences(const QJsonObject &bundle, const QString
         changes.append(std::move(file));
     }
     if (selected.contains(Tools)) {
+        if (!toolsFileUnchanged(error))
+            return false;
         PendingConfig file{ToolPresets::filePath(), {}, {}, false};
         QJsonObject current;
         if (!readLocal(&file, QStringLiteral("pano-tool-presets"), &current, error))
             return false;
+        const auto digest = file.existed ? QCryptographicHash::hash(file.original, QCryptographicHash::Sha256) : QByteArray();
+        if (digest != m_toolsDigest)
+            return fail(error, tr("工具预设已在外部更改，无法导入：%1").arg(file.path));
         ToolPresets existing;
         if (file.existed && !existing.loadExchangeJson(current, error))
             return fail(error, QStringLiteral("本机工具偏好含异常字段，已保留原件。"));
@@ -354,6 +367,8 @@ bool SettingsManager::importPreferences(const QJsonObject &bundle, const QString
         m_generalRoot = QJsonDocument::fromJson(contents).object();
         m_generalDigest = QCryptographicHash::hash(contents, QCryptographicHash::Sha256);
     }
+    if (selected.contains(Tools))
+        m_toolsDigest = QCryptographicHash::hash(changes.constLast().replacement, QCryptographicHash::Sha256);
     Changes notifications = changesBetween(m_settings, next);
     if (selected.contains(Tools) && nextTools.toJson() != m_toolPresets.toJson())
         notifications |= ToolSettings;

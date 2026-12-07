@@ -93,7 +93,6 @@ struct BookMetadata {
 
 struct BookDocument : BookMetadata {
     QString id;
-    int schemaVersion = 2;
     QByteArray fingerprint;
     QVector<DataIssue> issues;
     QString importedAt;
@@ -111,7 +110,7 @@ struct BookInfo : BookMetadata {
     bool deleted = false;
     QString deletedAt;
 
-    int schemaVersion = 0;
+    bool documentValid = false;
     QByteArray fingerprint;
     QVector<DataIssue> issues;
     QString importedAt;

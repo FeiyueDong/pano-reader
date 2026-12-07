@@ -1,5 +1,7 @@
 #include "app/MainWindow.h"
 
+#include "common/Version.h"
+
 #include <QScreen>
 #include <QWindow>
 
@@ -969,16 +971,24 @@ void MainWindow::showAbout()
         this, tr("关于 PANO"),
         tr("<h3>PANO</h3><p>版本 %1</p>"
            "<p>本地优先的 PDF 阅读与标注工作台。</p>"
+           "<p>PANO 原创代码采用 MIT 许可证，第三方组件各自适用其许可证。</p>"
+           "<p><a href=\"https://github.com/FeiyueDong/pano-reader\">项目主页</a></p>"
            "<p>基于 Qt %2 · Qt PDF · C++20</p>")
-            .arg(QApplication::applicationVersion(), QString::fromLatin1(qVersion())));
+            .arg(Version::applicationVersion(), QString::fromLatin1(qVersion())));
 }
 
 void MainWindow::showDiagnostics()
 {
     QStringList lines;
-    lines << tr("PANO %1").arg(QApplication::applicationVersion());
-    lines << tr("Qt：%1").arg(QString::fromLatin1(qVersion()));
-    lines << tr("平台：%1").arg(QSysInfo::prettyProductName());
+    lines << tr("PANO %1").arg(Version::applicationVersion());
+    lines << tr("数据格式版本：%1").arg(Version::dataFormatVersion());
+    lines << tr("Qt 运行时：%1").arg(QString::fromLatin1(qVersion()));
+    lines << tr("构建模式：%1").arg(Version::buildMode());
+    lines << tr("平台：%1 · %2").arg(QSysInfo::prettyProductName(), QSysInfo::buildCpuArchitecture());
+    if (!Version::compiler().isEmpty())
+        lines << tr("编译器：%1").arg(Version::compiler());
+    if (!Version::buildCommit().isEmpty())
+        lines << tr("Git 提交：%1").arg(Version::buildCommit());
     lines << tr("本机配置目录：%1").arg(m_settings->configDirectory());
     lines.append(m_settings->diagnostics());
     if (!m_workspaceSaveError.isEmpty())

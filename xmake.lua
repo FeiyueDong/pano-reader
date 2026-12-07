@@ -1,5 +1,13 @@
 set_project("pano-reader")
-set_version("0.2.0")
+-- The declarative xmake scope has no file I/O. Run the reader with xmake's
+-- own Lua interpreter so the project version is available on every platform.
+local function version_arg(file)
+    local escaped = path.unix(file):gsub("([%%$()])", "%%%1")
+    return '"' .. escaped .. '"'
+end
+set_version("$(shell " .. version_arg(os.programfile()) .. " lua "
+    .. version_arg(path.join(os.projectdir(), "src/buildcfg/read_version.lua")) .. " "
+    .. version_arg(path.join(os.projectdir(), "VERSION")) .. ")")
 set_license("MIT")
 set_languages("c++20")
 

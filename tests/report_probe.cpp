@@ -1,3 +1,5 @@
+#include "common/DataCompatibility.h"
+#include "common/JsonUtils.h"
 #include "common/TimeUtils.h"
 #include "note/NoteDocumentBuilder.h"
 #include "note/NoteDocumentExporter.h"
@@ -8,6 +10,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QJsonObject>
 #include <QTemporaryDir>
 #include <QTextStream>
 
@@ -102,8 +105,10 @@ int main()
           "publish report with a shortcut image reference");
     check(QFile::exists(QDir(reportDir).filePath(QStringLiteral("report.md"))), "report.md written");
     check(QFile::exists(QDir(reportDir).filePath(QStringLiteral("assets/img.png"))), "asset copied");
-    check(QFile::exists(QDir(reportDir).filePath(QStringLiteral(".pano-report"))),
-          "owned report marker written");
+    QJsonObject marker;
+    check(readJsonObject(QDir(reportDir).filePath(QStringLiteral(".pano-report")), &marker, &error)
+              && checkHeader(marker, QStringLiteral("pano-report")),
+          "owned report marker has the current data version");
     check(!QFile::exists(QDir(reportDir).filePath(QStringLiteral("../secret"))), "no traversal output");
 
     check(!NoteDocumentExporter::writeZip(reportDir,
@@ -153,6 +158,16 @@ int main()
           "unmarked legacy report is refused");
     check(QFile::exists(QDir(legacyBook).filePath(QStringLiteral("export/report"))),
           "legacy report left untouched");
+
+    const QString oldMarker = QDir(legacyBook).filePath(QStringLiteral("export/report/.pano-report"));
+    const QJsonObject oldHeader{{QStringLiteral("format"), QStringLiteral("pano-report")},
+                                {QStringLiteral("schema_version"), 1},
+                                {QStringLiteral("kind"), QStringLiteral("book")}};
+    check(writeJsonObjectAtomic(oldMarker, oldHeader, &error), "seed a development report marker");
+    const QByteArray originalMarker = sha256File(oldMarker);
+    check(!NoteDocumentExporter::publishReport(legacyBook, QStringLiteral("替换报告"), &reportDir, &error)
+              && sha256File(oldMarker) == originalMarker,
+          "development report marker cannot authorize replacement");
 
     NoteTree deepTree;
     QString d1, d2, d3, d4, d5, d6, d7;

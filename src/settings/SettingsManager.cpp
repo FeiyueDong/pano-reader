@@ -1,4 +1,6 @@
 #include "settings/SettingsManager.h"
+
+#include "common/DataCompatibility.h"
 #include "settings/ThemeManager.h"
 
 #include "reader/PageLayout.h"
@@ -26,8 +28,7 @@ QString libraryStartupName(LibraryStartup mode)
 SettingsManager::SettingsManager(QObject *parent)
     : QObject(parent)
 {
-    QString toolWarning;
-    m_toolPresets.load(&toolWarning);
+    m_toolPresets.load(&m_toolsLoadError, &m_toolsDigest);
 }
 
 SettingsManager::Changes SettingsManager::changesBetween(const AppSettings &before,
@@ -65,11 +66,28 @@ void SettingsManager::notifyChanges(Changes changes)
 
 bool SettingsManager::saveToolPresets(const ToolPresets &presets, QString *error)
 {
-    if (!presets.save(error))
+    if (!toolsFileUnchanged(error) || !presets.save(error, &m_toolsDigest))
         return false;
     if (presets.toJson() != m_toolPresets.toJson()) {
         m_toolPresets = presets;
         notifyChanges(ToolSettings);
+    }
+    return true;
+}
+
+bool SettingsManager::toolsFileUnchanged(QString *error) const
+{
+    if (!m_toolsLoadError.isEmpty()) {
+        if (error)
+            *error = m_toolsLoadError;
+        return false;
+    }
+    const QFileInfo file(ToolPresets::filePath());
+    if (file.isSymLink() || (m_toolsDigest.isEmpty() ? file.exists()
+            : sha256File(file.absoluteFilePath()) != m_toolsDigest)) {
+        if (error)
+            *error = tr("工具预设已在外部更改，无法保存：%1").arg(file.absoluteFilePath());
+        return false;
     }
     return true;
 }
@@ -101,8 +119,7 @@ void SettingsManager::load()
     if (general.exists() || general.isSymLink()) {
         const auto &root = m_generalRoot;
         if (!general.isSymLink() && readJsonObject(general.absoluteFilePath(), &m_generalRoot, &error, &m_generalDigest)
-            && root.value(QStringLiteral("schema_version")).toInt(-1) == 1
-            && root.value(QStringLiteral("format")).toString() == QStringLiteral("pano-settings-general")) {
+            && checkHeader(root, QStringLiteral("pano-settings-general"), &error)) {
             const QString theme = root.value(QStringLiteral("theme")).toString();
             if (!theme.isEmpty())
                 m_settings.themeKey = theme;
@@ -113,10 +130,7 @@ void SettingsManager::load()
             m_settings.iconSize = qBound(14, root.value(QStringLiteral("icon_size")).toInt(20), 32);
             m_settings.defaultEditorMode = qBound(0, root.value(QStringLiteral("default_editor_mode")).toInt(1), 2);
             const auto startup = root.value(QStringLiteral("startup_mode"));
-            if (startup.isUndefined()) {
-                m_settings.libraryStartup = root.value(QStringLiteral("restore_last_library")).toBool(true)
-                    ? LibraryStartup::Last : LibraryStartup::Choose;
-            } else if (startup == libraryStartupName(LibraryStartup::Default)) {
+            if (startup == libraryStartupName(LibraryStartup::Default)) {
                 m_settings.libraryStartup = LibraryStartup::Default;
             } else if (startup == libraryStartupName(LibraryStartup::Choose)) {
                 m_settings.libraryStartup = LibraryStartup::Choose;
@@ -180,8 +194,7 @@ bool SettingsManager::save(QString *errorMessage)
         return false;
 
     QJsonObject general = m_generalRoot;
-    general.insert(QStringLiteral("format"), QStringLiteral("pano-settings-general"));
-    general.insert(QStringLiteral("schema_version"), 1);
+    writeHeader(general, QStringLiteral("pano-settings-general"));
     general.insert(QStringLiteral("theme"), m_settings.themeKey);
     general.insert(QStringLiteral("ui_font_size"), m_settings.uiFontSize);
     general.insert(QStringLiteral("editor_font_size"), m_settings.editorFontSize);
@@ -189,7 +202,6 @@ bool SettingsManager::save(QString *errorMessage)
     general.insert(QStringLiteral("icon_size"), m_settings.iconSize);
     general.insert(QStringLiteral("default_editor_mode"), m_settings.defaultEditorMode);
     general.insert(QStringLiteral("startup_mode"), libraryStartupName(m_settings.libraryStartup));
-    general.insert(QStringLiteral("restore_last_library"), m_settings.libraryStartup != LibraryStartup::Choose);
     general.insert(QStringLiteral("restore_open_tabs"), m_settings.restoreOpenTabs);
     general.insert(QStringLiteral("autosave_seconds"), m_settings.autosaveSeconds);
     general.insert(QStringLiteral("default_import_mode"), importModeToString(m_settings.defaultImportMode));

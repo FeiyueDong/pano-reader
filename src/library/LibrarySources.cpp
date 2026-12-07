@@ -144,7 +144,7 @@ bool LibraryManager::isManagedReferencePath(const QString &canonicalPath) const
 void LibraryManager::refreshSourceStatus(BookInfo *book) const
 {
     PerformanceTrace::count("library_source_status_checks");
-    if (!book->schemaVersion)
+    if (!book->documentValid)
         return;
     BookDocument document;
     document.mode = book->mode;
@@ -357,7 +357,7 @@ bool LibraryManager::relocateSource(const QString &bookId, const QString &path, 
 }
 
 bool LibraryManager::convertSource(const QString &bookId, ImportMode targetMode,
-                                   const QString &externalPath, bool allowUpgrade, bool reuseCopy,
+                                   const QString &externalPath, bool reuseCopy,
                                    bool removeCopy, QString *error, QString *notice,
                                    const LibraryIo &io, const QByteArray &expectedManifest)
 {
@@ -375,8 +375,6 @@ bool LibraryManager::convertSource(const QString &bookId, ImportMode targetMode,
         return fail(error, QStringLiteral("清单已变化，请重新预览。"));
     if (document.mode == targetMode)
         return fail(error, QStringLiteral("书籍已经采用目标存储模式。"));
-    if (document.schemaVersion == 1 && !allowUpgrade)
-        return fail(error, QStringLiteral("转换需要明确确认升级书籍清单。"));
 
     QString created;
     QString previousOverride;
@@ -421,7 +419,7 @@ bool LibraryManager::convertSource(const QString &bookId, ImportMode targetMode,
     if (!externalUnchanged)
         fail(error, QStringLiteral("提交前目标 PDF 发生变化，请重新验证。"));
     const bool committed = externalUnchanged && !io.isCancelled()
-        && m_store->writeDocument(record->directory, document, error, allowUpgrade);
+        && m_store->writeDocument(record->directory, document, error);
     if (!committed) {
         if (!created.isEmpty() && !QFile::remove(created) && error)
             *error += QStringLiteral("。未能清理此次创建的内部 PDF：%1").arg(created);
@@ -502,7 +500,7 @@ QVector<SourceMatch> LibraryManager::matchSources(const QVector<BookInfo> &books
             match.bookId = book.id;
             if (io.isCancelled())
                 break;
-            if (!root.isDir() || root.isSymLink() || !book.schemaVersion) {
+            if (!root.isDir() || root.isSymLink() || !book.documentValid) {
                 match.status = SourceMatchStatus::ReadError;
                 match.detail = QStringLiteral("扫描目录不安全或书籍清单无效。");
                 matches.append(match);

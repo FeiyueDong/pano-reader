@@ -36,11 +36,13 @@ public:
 
     QJsonObject toJson() const;
     bool loadExchangeJson(const QJsonObject &root, QString *error);
-    bool load(QString *warningMessage = nullptr);
-    bool save(QString *errorMessage = nullptr) const;
     static QString filePath();
 
 private:
+    friend class SettingsManager;
+    bool load(QString *warningMessage, QByteArray *digest);
+    bool save(QString *errorMessage, QByteArray *digest) const;
+
     QHash<QString, AnnotationStyle> m_styles;
     QHash<QString, QStringList> m_quickColors;
     int m_eraserRadius = 12;

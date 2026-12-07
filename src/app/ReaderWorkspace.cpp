@@ -1,4 +1,6 @@
 #include "app/ReaderWorkspace.h"
+
+#include "common/DataCompatibility.h"
 #include "app/PdfSearchController.h"
 #include "common/PerformanceTrace.h"
 
@@ -2227,14 +2229,13 @@ void ReaderWorkspace::exportBookJson(const QString &path, QString *error)
     for (const Note &note : m_session->notes()->notes())
         notes.append(note.toJson());
     QJsonObject root{
-        {QStringLiteral("format"), QStringLiteral("pano-notes-export")},
-        {QStringLiteral("schema_version"), 1},
         {QStringLiteral("book_id"), m_session->bookId()},
         {QStringLiteral("title"), m_session->title()},
         {QStringLiteral("exported_at"), nowIsoUtc()},
         {QStringLiteral("notes"), notes},
         {QStringLiteral("note_tree"), m_session->noteTree().toJson()},
     };
+    writeHeader(root, QStringLiteral("pano-notes-export"));
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         if (error) *error = QStringLiteral("无法写入：%1").arg(path);
@@ -3313,11 +3314,9 @@ void ReaderWorkspace::schedulePresetSave()
 void ReaderWorkspace::saveToolPresets()
 {
     m_presetTimer->stop();
-    if (auto *presets = m_session->toolPresets()) {
-        QString error;
-        if (!presets->save(&error))
-            showStatus(error);
-    }
+    QString error;
+    if (!m_session->saveToolPresets(&error))
+        showStatus(error);
 }
 
 void ReaderWorkspace::leaveWorkspace()

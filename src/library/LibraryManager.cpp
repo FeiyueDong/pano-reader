@@ -1,5 +1,7 @@
 #include "library/LibraryManager.h"
 
+#include "common/DataCompatibility.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -236,7 +238,7 @@ BookInfo LibraryManager::readBookInfo(const BookRecord &record, bool includeRead
     info.issues = document.issues;
     for (DataIssue &issue : info.issues)
         issue.libraryId = libraryId();
-    info.schemaVersion = document.schemaVersion;
+    info.documentValid = true;
     info.fingerprint = document.fingerprint;
     info.importedAt = document.importedAt;
     info.mode = document.mode;
@@ -303,7 +305,7 @@ QString LibraryManager::sha256ForFile(const QString &path, QString *errorMessage
 }
 
 bool LibraryManager::updateMetadata(const QString &bookId, const BookMetadata &metadata,
-                                    const QByteArray &expectedFingerprint, bool allowUpgrade,
+                                    const QByteArray &expectedFingerprint,
                                     QString *errorMessage)
 {
     const BookRecord *record = m_data.book(bookId);
@@ -337,7 +339,7 @@ bool LibraryManager::updateMetadata(const QString &bookId, const BookMetadata &m
     if (static_cast<const BookMetadata &>(document) == normalized)
         return true;
     static_cast<BookMetadata &>(document) = normalized;
-    if (!m_store->writeDocument(record->directory, document, errorMessage, allowUpgrade))
+    if (!m_store->writeDocument(record->directory, document, errorMessage))
         return false;
     emit bookChanged(bookId, BookChange::Metadata);
     return true;
@@ -556,8 +558,7 @@ bool LibraryManager::deletePermanently(const QString &bookId, QString *errorMess
         const QString operationId = newStableId();
         quarantinePath = QDir(pendingRoot).filePath(operationId);
         markerPath = QDir(pendingRoot).filePath(operationId + QStringLiteral(".operation.json"));
-        marker.insert(QStringLiteral("format"), QStringLiteral("pano-delete-operation"));
-        marker.insert(QStringLiteral("schema_version"), 1);
+        writeHeader(marker, QStringLiteral("pano-delete-operation"));
         marker.insert(QStringLiteral("operation_id"), operationId);
         marker.insert(QStringLiteral("book_id"), bookId);
         marker.insert(QStringLiteral("directory"), record.directory);
@@ -685,9 +686,11 @@ void LibraryManager::recoverPendingDeletes()
         const QString relative = marker.value(QStringLiteral("directory")).toString();
         const QUuid uuid(operationId);
         const QString original = managedBookPath(rootPath(), relative);
-        if (marker.value(QStringLiteral("format")).toString() != QStringLiteral("pano-delete-operation")
-            || marker.value(QStringLiteral("schema_version")).toInt(-1) != 1
-            || uuid.isNull() || uuid.toString(QUuid::WithoutBraces) != operationId
+        if (!checkHeader(marker, QStringLiteral("pano-delete-operation"), &error, markerPath)) {
+            reportRecoveryIssue(error);
+            continue;
+        }
+        if (uuid.isNull() || uuid.toString(QUuid::WithoutBraces) != operationId
             || markerFile.fileName() != operationId + suffix
             || bookId.isEmpty() || original.isEmpty()
             || (stage != QStringLiteral("committed") && stage != QStringLiteral("prepared"))) {
@@ -696,7 +699,7 @@ void LibraryManager::recoverPendingDeletes()
         }
 
         // Derive the quarantine from the current library and operation ID.
-        // The path stored by older versions may refer to a different library location.
+        // The recorded path may refer to a different library location.
         const QString quarantine = root.filePath(operationId);
         if (!validDirectoryPath(quarantine)) {
             reportRecoveryIssue(QStringLiteral("永久删除隔离目录不可用，已保留标记：%1").arg(markerPath));

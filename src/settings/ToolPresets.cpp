@@ -1,5 +1,7 @@
 #include "settings/ToolPresets.h"
 
+#include "common/DataCompatibility.h"
+
 #include <QColor>
 #include <QDir>
 #include <QFileInfo>
@@ -279,23 +281,19 @@ QString ToolPresets::filePath()
     return QDir(appConfigDirectory()).filePath(QStringLiteral("tools.json"));
 }
 
-bool ToolPresets::load(QString *warningMessage)
+bool ToolPresets::load(QString *warningMessage, QByteArray *digest)
 {
     resetAll();
     const QFileInfo info(filePath());
-    if (!info.exists())
+    if (!info.exists() && !info.isSymLink())
         return true;
     QJsonObject object;
     QString error;
-    if (!readJsonObject(filePath(), &object, &error)) {
+    const QString path = info.absoluteFilePath();
+    if (info.isSymLink() || !readJsonObject(path, &object, &error, digest)
+        || !checkHeader(object, QStringLiteral("pano-tool-presets"), &error)) {
         if (warningMessage)
-            *warningMessage = QStringLiteral("工具预设文件无法读取，已使用内置默认值：%1").arg(error);
-        return false;
-    }
-    if (object.value(QStringLiteral("format")).toString() != QStringLiteral("pano-tool-presets")
-        || object.value(QStringLiteral("schema_version")).toInt() != 1) {
-        if (warningMessage)
-            *warningMessage = QStringLiteral("工具预设文件格式或版本不受支持，已保留原文件并使用内置默认值。");
+            *warningMessage = QStringLiteral("工具预设已保护，暂用内置默认值：%1。%2").arg(path, error);
         return false;
     }
     m_eraserRadius = qBound(4, object.value(QStringLiteral("eraser_radius")).toInt(12), 25);
@@ -330,8 +328,7 @@ QJsonObject ToolPresets::toJson() const
         presets.insert(it.key(), styleToJson(it.value(), it.key() == QLatin1String("text_box")
                                                       || it.key() == QLatin1String("link")));
     QJsonObject root;
-    root.insert(QStringLiteral("format"), QStringLiteral("pano-tool-presets"));
-    root.insert(QStringLiteral("schema_version"), 1);
+    writeHeader(root, QStringLiteral("pano-tool-presets"));
     root.insert(QStringLiteral("eraser_radius"), m_eraserRadius);
     root.insert(QStringLiteral("presets"), presets);
     QJsonObject quick;
@@ -353,9 +350,9 @@ bool ToolPresets::loadExchangeJson(const QJsonObject &root, QString *error)
         return false;
     };
     const int radius = root.value(QStringLiteral("eraser_radius")).toInt(-1);
-    if (root.value(QStringLiteral("format")) != QLatin1String("pano-tool-presets")
-        || root.value(QStringLiteral("schema_version")).toInt(-1) != 1
-        || !root.value(QStringLiteral("presets")).isObject()
+    if (!checkHeader(root, QStringLiteral("pano-tool-presets"), error))
+        return false;
+    if (!root.value(QStringLiteral("presets")).isObject()
         || !root.value(QStringLiteral("quick_colors")).isObject() || radius < 4 || radius > 25)
         return invalid(QStringLiteral("tools"));
     ToolPresets candidate;
@@ -413,12 +410,12 @@ bool ToolPresets::loadExchangeJson(const QJsonObject &root, QString *error)
     return true;
 }
 
-bool ToolPresets::save(QString *errorMessage) const
+bool ToolPresets::save(QString *errorMessage, QByteArray *digest) const
 {
     const QString path = filePath();
     if (!ensureDirectory(QFileInfo(path).absolutePath(), errorMessage))
         return false;
-    if (!writeJsonObjectAtomic(path, toJson(), errorMessage))
+    if (!writeJsonObjectAtomic(path, toJson(), errorMessage, digest))
         return false;
     return true;
 }

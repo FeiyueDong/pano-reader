@@ -1,3 +1,5 @@
+#include "common/DataCompatibility.h"
+
 #include <QDir>
 #include <QFile>
 #include <QCryptographicHash>
@@ -53,6 +55,28 @@ int main(int argc, char **argv)
           QStringLiteral("create library: %1").arg(error));
     const QString libraryRoot = manager.rootPath();
 
+    const QDir legacyIndexRoot(QDir(root).filePath(QStringLiteral("old-index")));
+    const QString legacyIndex = legacyIndexRoot.filePath(QStringLiteral("library.json"));
+    const QJsonObject oldLibrary{{QStringLiteral("format"), QStringLiteral("pano-library")},
+                                 {QStringLiteral("schema_version"), 1}, {QStringLiteral("id"), newStableId()},
+                                 {QStringLiteral("books"), QJsonArray{}}};
+    check(writeJsonObjectAtomic(legacyIndex, oldLibrary, &error), QStringLiteral("prepare development index"));
+    const auto indexBefore = readAll(legacyIndex);
+    LibraryManager rejectedLibrary;
+    check(!rejectedLibrary.openLibrary(legacyIndexRoot.path(), &error) && error.contains(QStringLiteral("schema_version"))
+              && !rejectedLibrary.createLibrary(legacyIndexRoot.path(), &error)
+              && readAll(legacyIndex) == indexBefore && !legacyIndexRoot.exists(QStringLiteral("books")),
+          QStringLiteral("development index is preserved without creating a replacement"));
+    auto conflictHeader = oldLibrary;
+    writeHeader(conflictHeader, QStringLiteral("pano-library"));
+    check(!checkHeader(conflictHeader, QStringLiteral("pano-library"), &error)
+              && error.contains(QStringLiteral("冲突")),
+          QStringLiteral("conflicting version fields are rejected"));
+    conflictHeader.remove(QStringLiteral("schema_version"));
+    conflictHeader.insert(QStringLiteral("format_version"), QStringLiteral("0.01.0"));
+    check(!checkHeader(conflictHeader, QStringLiteral("pano-library"), &error),
+          QStringLiteral("noncanonical version strings are rejected"));
+
     QStringList imported;
     QStringList duplicates;
     check(manager.importBooks({sample}, ImportMode::Copy, false, &imported, &duplicates, &error),
@@ -82,53 +106,54 @@ int main(int argc, char **argv)
 
     const QDir bookDir(QDir(libraryRoot).filePath(book.directory));
     const QString manifest = bookDir.filePath(QStringLiteral("document.json"));
-    QJsonObject legacy = QJsonDocument::fromJson(readAll(manifest)).object();
-    check(legacy.value(QStringLiteral("schema_version")).toInt() == 2,
-          QStringLiteral("new imports write manifest schema 2"));
+    QJsonObject current = QJsonDocument::fromJson(readAll(manifest)).object();
+    check(current.value(QStringLiteral("format_version")) == QStringLiteral("0.1.0")
+              && !current.contains(QStringLiteral("schema_version")),
+          QStringLiteral("new imports write the first public data version"));
+    current.insert(QStringLiteral("extension"), QStringLiteral("keep"));
+    QJsonObject legacy = current;
+    legacy.remove(QStringLiteral("format_version"));
     legacy.insert(QStringLiteral("schema_version"), 1);
     for (const QString &field : {QStringLiteral("publication_year"), QStringLiteral("remark"),
                                  QStringLiteral("tags"), QStringLiteral("reading_status")})
         legacy.remove(field);
-    legacy.insert(QStringLiteral("extension"), QStringLiteral("keep"));
     check(writeJsonObjectAtomic(manifest, legacy, &error), QStringLiteral("prepare legacy manifest"));
     const QByteArray legacyBytes = readAll(manifest);
-    book = manager.bookInfo(bookId, false);
     BookMetadata edited = book;
     edited.title = QStringLiteral("Renamed title");
     edited.publicationYear = 2024;
     edited.remark = QStringLiteral("Reading notes");
     edited.tags = {QStringLiteral("教材"), QStringLiteral(" Qt "), QStringLiteral("qt")};
     edited.readingStatus = ReadingStatus::Reading;
-    check(book.schemaVersion == 1 && !book.publicationYear && book.tags.isEmpty()
-              && book.readingStatus == ReadingStatus::Unread && readAll(manifest) == legacyBytes
-              && !manager.updateMetadata(bookId, edited, book.fingerprint, false, &error),
-          QStringLiteral("legacy reads unchanged and upgrades require approval"));
-    check(manager.updateMetadata(bookId, edited, book.fingerprint, true, &error),
-          QStringLiteral("approved metadata upgrade: %1").arg(error));
+    check(!manager.bookInfo(bookId, false).documentValid
+              && !manager.updateMetadata(bookId, edited, book.fingerprint, &error)
+              && readAll(manifest) == legacyBytes
+              && bookDir.entryList({QStringLiteral("document.json.schema1-*.bak")}, QDir::Files).isEmpty(),
+          QStringLiteral("legacy manifests cannot be edited or migrated"));
+    check(writeJsonObjectAtomic(manifest, current, &error), QStringLiteral("restore current manifest"));
+    book = manager.bookInfo(bookId, false);
+    check(manager.updateMetadata(bookId, edited, book.fingerprint, &error),
+          QStringLiteral("update current metadata: %1").arg(error));
     const BookInfo updated = manager.bookInfo(bookId, false);
-    const auto backups = bookDir.entryList({QStringLiteral("document.json.schema1-*.bak")}, QDir::Files);
-    check(updated.schemaVersion == 2 && updated.title == edited.title && updated.id == bookId
+    check(updated.documentValid && updated.title == edited.title && updated.id == bookId
               && updated.directory == book.directory && updated.publicationYear == 2024
               && updated.tags == QStringList({QStringLiteral("教材"), QStringLiteral("Qt")})
-              && updated.readingStatus == ReadingStatus::Reading
-              && updated.sha256 == book.sha256 && backups.size() == 1
-              && readAll(bookDir.filePath(backups.first())) == legacyBytes
-              && manager.diagnostics(true).join(QLatin1Char('\n')).contains(backups.first())
+              && updated.readingStatus == ReadingStatus::Reading && updated.sha256 == book.sha256
               && QJsonDocument::fromJson(readAll(manifest)).object().value(QStringLiteral("extension"))
                     == QStringLiteral("keep"),
-          QStringLiteral("upgrade preserves identity, unknown fields and original bytes"));
-    const QByteArray upgraded = readAll(manifest);
-    check(!manager.updateMetadata(bookId, edited, book.fingerprint, true, &error)
-              && readAll(manifest) == upgraded,
+          QStringLiteral("metadata update preserves identity and unknown fields"));
+    const QByteArray updatedBytes = readAll(manifest);
+    check(!manager.updateMetadata(bookId, edited, book.fingerprint, &error)
+              && readAll(manifest) == updatedBytes,
           QStringLiteral("outdated drafts cannot replace the manifest"));
-    QJsonObject unknown = QJsonDocument::fromJson(upgraded).object();
-    unknown.insert(QStringLiteral("schema_version"), 99);
-    check(writeJsonObjectAtomic(manifest, unknown, &error), QStringLiteral("prepare an unknown manifest"));
+    QJsonObject unknown = QJsonDocument::fromJson(updatedBytes).object();
+    unknown.insert(QStringLiteral("format_version"), QStringLiteral("0.10.0"));
+    check(writeJsonObjectAtomic(manifest, unknown, &error), QStringLiteral("prepare a future manifest"));
     const QByteArray unknownBytes = readAll(manifest);
     check(manager.bookInfo(bookId, false).sourceStatus == SourceStatus::Error
-              && !manager.updateMetadata(bookId, edited, {}, true, &error)
+              && !manager.updateMetadata(bookId, edited, {}, &error)
               && readAll(manifest) == unknownBytes
-              && writeJsonObjectAtomic(manifest, QJsonDocument::fromJson(upgraded).object(), &error),
+              && writeJsonObjectAtomic(manifest, QJsonDocument::fromJson(updatedBytes).object(), &error),
           QStringLiteral("unknown manifests remain visible for diagnosis and reject writes"));
     const QString customCover = QDir(root).filePath(QStringLiteral("custom.png"));
     QImage testCover(16, 24, QImage::Format_RGB32);
@@ -139,7 +164,7 @@ int main(int argc, char **argv)
     const QByteArray customBytes = readAll(book.coverPath);
     check(!manager.changeCover(bookId, manifest, &error) && readAll(book.coverPath) == customBytes
               && manager.changeCover(bookId, {}, &error) && readAll(book.coverPath) != customBytes
-              && readAll(manifest) == upgraded,
+              && readAll(manifest) == updatedBytes,
           QStringLiteral("failed cover update preserves old image and restore leaves manifest unchanged"));
 
     // Shelf hierarchy: 论文 -> 阅读 -> 本周.
@@ -275,12 +300,12 @@ int main(int argc, char **argv)
     check(changedSource && manager.bookInfo(referenceId, false).sourceStatus == SourceStatus::Unverified
               && !manager.verifySource(referenceId, &error)
               && manager.bookInfo(referenceId, false).sourceStatus == SourceStatus::Mismatch
-              && !manager.convertSource(referenceId, ImportMode::Copy, {}, false, false, false, &error)
+              && !manager.convertSource(referenceId, ImportMode::Copy, {}, false, false, &error)
               && readAll(referenceManifest) == bookBytes,
           QStringLiteral("source attribute changes invalidate verification and mismatches block conversion"));
 
     check(manager.setSourcePath(referenceId, alias, &error)
-              && manager.convertSource(referenceId, ImportMode::Copy, {}, false, false, false, &error),
+              && manager.convertSource(referenceId, ImportMode::Copy, {}, false, false, &error),
           QStringLiteral("reference converts to a verified internal copy: %1").arg(error));
     BookInfo copied = manager.bookInfo(referenceId, false);
     const QString internal = copied.pdfPath;
@@ -288,16 +313,16 @@ int main(int argc, char **argv)
               && copied.id == referenceId && copied.directory == reference.directory
               && readAll(alias) == sampleBytes && readAll(replacement) != referencePdfBytes,
           QStringLiteral("mode conversion preserves identity and external files"));
-    check(!manager.convertSource(referenceId, ImportMode::Reference, internal, false, false, false, &error)
+    check(!manager.convertSource(referenceId, ImportMode::Reference, internal, false, false, &error)
               && QFile::remove(internal) && manager.relocateSource(referenceId, alias, &error)
               && readAll(internal) == sampleBytes && !manager.relocateSource(referenceId, alias, &error),
           QStringLiteral("copy recovery restores only missing internal PDFs and rejects managed external paths"));
     QString notice;
-    check(manager.convertSource(referenceId, ImportMode::Reference, alias, false, false, false, &error, &notice)
+    check(manager.convertSource(referenceId, ImportMode::Reference, alias, false, false, &error, &notice)
               && QFileInfo::exists(internal) && !notice.isEmpty()
-              && !manager.convertSource(referenceId, ImportMode::Copy, {}, false, false, false, &error)
-              && manager.convertSource(referenceId, ImportMode::Copy, {}, false, true, false, &error)
-              && manager.convertSource(referenceId, ImportMode::Reference, alias, false, false, true, &error)
+              && !manager.convertSource(referenceId, ImportMode::Copy, {}, false, false, &error)
+              && manager.convertSource(referenceId, ImportMode::Copy, {}, true, false, &error)
+              && manager.convertSource(referenceId, ImportMode::Reference, alias, false, true, &error)
               && !QFileInfo::exists(internal) && readAll(alias) == sampleBytes
               && readAll(annotations) == annotationBytes && readAll(bookmarks) == bookmarkBytes,
           QStringLiteral("round-trip conversion retains or explicitly cleans only the managed PDF"));
@@ -333,16 +358,24 @@ int main(int argc, char **argv)
     const QString quarantine = library.filePath(QStringLiteral(".pending-delete/") + operationId);
     const QString marker = quarantine + QStringLiteral(".operation.json");
     const QString original = library.filePath(book.directory);
-    const QJsonObject prepared{
-        {"format", "pano-delete-operation"}, {"schema_version", 1},
+    QJsonObject prepared{
         {"operation_id", operationId}, {"book_id", bookId}, {"directory", book.directory},
         {"quarantine", QDir(root).filePath(QStringLiteral("former-library/.pending-delete/") + operationId)},
         {"stage", "prepared"}
     };
+    writeHeader(prepared, QStringLiteral("pano-delete-operation"));
+    auto unsupportedDelete = prepared;
+    unsupportedDelete.insert(QStringLiteral("format_version"), QStringLiteral("1.0.0"));
     check(QDir().mkpath(QFileInfo(quarantine).absolutePath())
-              && writeJsonObjectAtomic(marker, prepared, &error)
+              && writeJsonObjectAtomic(marker, unsupportedDelete, &error)
               && QDir().rename(original, quarantine),
-          QStringLiteral("stage a prepared deletion in the current library"));
+          QStringLiteral("stage a deletion with an unsupported header"));
+    const auto markerBefore = sha256File(marker);
+    manager.closeLibrary();
+    check(manager.openLibrary(libraryRoot, &error) && QFileInfo(quarantine).isDir()
+              && !QFileInfo::exists(original) && sha256File(marker) == markerBefore,
+          QStringLiteral("unsupported delete record does not restore or remove its quarantine"));
+    check(writeJsonObjectAtomic(marker, prepared, &error), QStringLiteral("install the current prepared marker"));
     manager.closeLibrary();
     check(manager.openLibrary(libraryRoot, &error) && QFileInfo(original).isDir()
               && !QFileInfo::exists(quarantine) && !QFileInfo::exists(marker),
@@ -364,7 +397,7 @@ int main(int argc, char **argv)
     editedOptional.remark = QStringLiteral("Explicitly edited");
     check(tolerant.sourceAvailable && !tolerant.title.isEmpty() && tolerant.importedAt.isEmpty()
               && tolerant.tags == QStringList{QStringLiteral("保留")} && tolerant.issues.size() == 2
-              && manager.updateMetadata(healthy.id, editedOptional, tolerant.fingerprint, false, &error),
+              && manager.updateMetadata(healthy.id, editedOptional, tolerant.fingerprint, &error),
           QStringLiteral("metadata fallback leaves the verified source available"));
     const auto preserved = QJsonDocument::fromJson(readAll(healthyManifest)).object();
     check(preserved.value(QStringLiteral("tags")) == optional.value(QStringLiteral("tags"))

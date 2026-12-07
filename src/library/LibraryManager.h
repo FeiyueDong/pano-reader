@@ -97,7 +97,7 @@ public:
     BatchResult importBook(const QString &path, ImportMode mode, bool allowDuplicate,
                            QSet<QString> &knownHashes, const LibraryIo &io = {});
     bool updateMetadata(const QString &bookId, const BookMetadata &metadata,
-                        const QByteArray &expectedFingerprint, bool allowUpgrade,
+                        const QByteArray &expectedFingerprint,
                         QString *errorMessage);
     bool extractPdfMetadata(const QString &bookId, BookMetadata *candidates, QString *errorMessage,
                             const LibraryIo &io = {});
@@ -113,7 +113,7 @@ public:
     bool relocateSource(const QString &bookId, const QString &path, QString *errorMessage,
                         const LibraryIo &io = {}, const QByteArray &expectedManifest = {});
     bool convertSource(const QString &bookId, ImportMode targetMode, const QString &externalPath,
-                       bool allowUpgrade, bool reuseCopy, bool removeCopy, QString *errorMessage,
+                       bool reuseCopy, bool removeCopy, QString *errorMessage,
                        QString *notice = nullptr, const LibraryIo &io = {},
                        const QByteArray &expectedManifest = {});
     QVector<SourceMatch> matchSources(const QVector<BookInfo> &books, const QString &directory,

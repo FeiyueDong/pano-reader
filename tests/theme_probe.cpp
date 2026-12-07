@@ -1,3 +1,5 @@
+#include "common/DataCompatibility.h"
+
 #include <QApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -41,6 +43,7 @@ static void waitFor(int ms)
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
+    const bool captureScreenshots = !qEnvironmentVariableIsSet("PANO_PROBE_NO_SCREENSHOTS");
     QApplication::setApplicationName(QStringLiteral("PANO"));
     const QString root = QStringLiteral("build/probe/theme-runtime");
     QDir(root).removeRecursively();
@@ -117,27 +120,33 @@ int main(int argc, char **argv)
         activeSettings->setThemeKey(QStringLiteral("warm"));
         waitFor(200);
         check(qApp->styleSheet().contains(QStringLiteral("#eee6da")), "warm stylesheet applied");
-        window.grab().save(QStringLiteral("build/probe/theme-warm-library.png"));
+        if (captureScreenshots)
+            window.grab().save(QStringLiteral("build/probe/theme-warm-library.png"));
         activeSettings->setThemeKey(QStringLiteral("modern-dark"));
         waitFor(200);
         check(qApp->styleSheet().contains(QStringLiteral("#181c22")), "dark stylesheet applied");
-        window.grab().save(QStringLiteral("build/probe/theme-dark-library.png"));
+        if (captureScreenshots)
+            window.grab().save(QStringLiteral("build/probe/theme-dark-library.png"));
     }
     check(window.openBook(bookId), "open book");
     waitFor(900);
-    window.grab().save(QStringLiteral("build/probe/theme-reader.png"));
+    if (captureScreenshots)
+        window.grab().save(QStringLiteral("build/probe/theme-reader.png"));
     SettingsDialog dialog(activeSettings, themes, &window);
     dialog.show();
     waitFor(120);
-    dialog.grab().save(QStringLiteral("build/probe/settings-dialog.png"));
+    if (captureScreenshots)
+        dialog.grab().save(QStringLiteral("build/probe/settings-dialog.png"));
     if (auto *tabs = dialog.findChild<QTabWidget *>()) {
         if (tabs->count() > 2) {
             tabs->setCurrentIndex(2);
             waitFor(80);
-            dialog.grab().save(QStringLiteral("build/probe/settings-dialog-reading.png"));
+            if (captureScreenshots)
+                dialog.grab().save(QStringLiteral("build/probe/settings-dialog-reading.png"));
             tabs->setCurrentIndex(4);
             waitFor(80);
-            dialog.grab().save(QStringLiteral("build/probe/settings-dialog-note.png"));
+            if (captureScreenshots)
+                dialog.grab().save(QStringLiteral("build/probe/settings-dialog-note.png"));
         }
     }
     const QString originalTheme = activeSettings->settings().themeKey;
@@ -191,7 +200,7 @@ int main(int argc, char **argv)
                   && activeSettings->settings().libraryStartup == LibraryStartup::Choose
                   && activeSettings->lastLibraryId() == lastEntry
                   && sha256File(activeSettings->workspaceFilePath()) == workspaceHash,
-              "legacy startup preference selects the welcome page without exchanging library entries");
+              "startup preference selects the welcome page without exchanging library entries");
         check(activeSettings->importPreferences(bundle, {QStringLiteral("tools")}, &error)
                   && activeSettings->toolPresets()->quickColors(QStringLiteral("text_box")).at(1)
                       == QColor(QStringLiteral("#214375")).name(QColor::HexArgb),
@@ -207,6 +216,24 @@ int main(int argc, char **argv)
                   && sha256File(activeSettings->generalFilePath()) == before
                   && !exported.exportPreferences(exchange, &error),
               "out-of-range preference and existing export target are left untouched");
+        const QString toolsFile = ToolPresets::filePath();
+        auto oldTools = activeSettings->toolPresets()->toJson();
+        oldTools.remove(QStringLiteral("format_version"));
+        oldTools.insert(QStringLiteral("schema_version"), 1);
+        check(writeJsonObjectAtomic(toolsFile, oldTools, &error),
+              "write a development tools fixture");
+        const auto toolsBefore = sha256File(toolsFile);
+        SettingsManager protectedSettings;
+        protectedSettings.load();
+        auto futureBundle = bundle;
+        futureBundle.insert(QStringLiteral("format_version"), QStringLiteral("1.0.0"));
+        check(!protectedSettings.diagnostics().isEmpty()
+                  && !protectedSettings.saveToolPresets(*protectedSettings.toolPresets(), &error)
+                  && !protectedSettings.importPreferences(bundle, {QStringLiteral("tools")}, &error)
+                  && !activeSettings->importPreferences(futureBundle, {QStringLiteral("appearance")}, &error)
+                  && sha256File(toolsFile) == toolsBefore
+                  && sha256File(activeSettings->generalFilePath()) == before,
+              "development tool settings and future preference bundles cannot overwrite local data");
     } else {
         check(false, "active session available for selective preference validation");
     }

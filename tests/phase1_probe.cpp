@@ -1,3 +1,7 @@
+#include "common/DataCompatibility.h"
+
+#include "common/Version.h"
+
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
@@ -62,8 +66,9 @@ QString samplePdf()
 int main(int argc, char **argv)
 {
     QApplication application(argc, argv);
+    const bool captureScreenshots = !qEnvironmentVariableIsSet("PANO_PROBE_NO_SCREENSHOTS");
     QApplication::setApplicationName(QStringLiteral("PANO"));
-    QApplication::setApplicationVersion(QStringLiteral("0.2.0"));
+    QApplication::setApplicationVersion(pano::Version::applicationVersion());
 
     const QString root = QStringLiteral("build/probe/phase1-runtime");
     QDir(root).removeRecursively();
@@ -110,7 +115,8 @@ int main(int argc, char **argv)
     window->show();
     check(window->openLibraryPath(libraryPath, false), "MainWindow open library");
     waitFor(500);
-    window->grab().save(QStringLiteral("build/probe/phase1-library.png"));
+    if (captureScreenshots)
+        window->grab().save(QStringLiteral("build/probe/phase1-library.png"));
     auto *books = window->findChild<QListWidget *>(QStringLiteral("libraryBooks"));
     auto *query = window->findChild<QLineEdit *>(QStringLiteral("librarySearch"));
     auto *filter = window->findChild<QToolButton *>(QStringLiteral("libraryFilterToggle"));
@@ -127,7 +133,8 @@ int main(int argc, char **argv)
         check(books->count() == 0 && !statusFilter->isVisible() && filter->text().contains('1')
                   && clear && clear->isVisible(), "collapsed filter retains criteria and offers empty-result reset");
         QApplication::processEvents();
-        window->grab().save(QStringLiteral("build/probe/library-no-matches.png"));
+        if (captureScreenshots)
+            window->grab().save(QStringLiteral("build/probe/library-no-matches.png"));
         if (clear)
             clear->click();
         check(books->count() == 1 && statusFilter->currentIndex() == 0, "reset restores the library results");
@@ -135,11 +142,9 @@ int main(int argc, char **argv)
         check(false, "library search and filters exist");
     }
     check(window->openBook(bookId), "MainWindow open book");
-    // In an offscreen probe the first paint happens inside grab(), so trigger
-    // one discarded paint to start the asynchronous page render, then wait for
-    // the renderer to put the page into its cache before taking evidence.
     auto *view = window->findChild<pano::PdfView *>();
-    window->grab(); // trigger the first paint so the async render starts
+    if (view)
+        view->viewport()->repaint();
     for (int i = 0; i < 80 && view && view->renderer()->cacheBytes() == 0; ++i)
         waitFor(100);
     waitFor(150);
@@ -174,7 +179,8 @@ int main(int argc, char **argv)
         check(view->annotations()->annotations().size() == 1, "annotation added");
         QMetaObject::invokeMethod(window, "saveCurrent", Qt::DirectConnection);
         waitFor(250);
-        window->grab().save(QStringLiteral("build/probe/phase1-ui.png"));
+        if (captureScreenshots)
+            window->grab().save(QStringLiteral("build/probe/phase1-ui.png"));
         // Exercise reading-state persistence: page, zoom and rotation are saved
         // separately from annotations and restored with the session.
         view->goToPage(1);
@@ -219,10 +225,12 @@ int main(int argc, char **argv)
             }
         }
     } else {
-        window->grab().save(QStringLiteral("build/probe/phase1-ui.png"));
+        if (captureScreenshots)
+            window->grab().save(QStringLiteral("build/probe/phase1-ui.png"));
     }
 
-    std::printf("screenshot: build/probe/phase1-ui.png\n");
+    if (captureScreenshots)
+        std::printf("screenshot: build/probe/phase1-ui.png\n");
     delete window;
     waitFor(200);
 
@@ -249,7 +257,7 @@ int main(int argc, char **argv)
     readingBook.title = QStringLiteral("Selection filter target");
     readingBook.tags = {QStringLiteral("复核")};
     readingBook.readingStatus = pano::ReadingStatus::Reading;
-    check(verify.updateMetadata(other.id, readingBook, other.fingerprint, false, &error),
+    check(verify.updateMetadata(other.id, readingBook, other.fingerprint, &error),
           "prepare metadata for library selection and filter");
     verify.closeLibrary();
     {
@@ -502,6 +510,27 @@ int main(int argc, char **argv)
         check(QDir().mkpath(settingsDir.path()) && pano::writeJsonObjectAtomic(workspace, legacy, &error),
               "prepare legacy workspace with a saved active book");
         const QByteArray original = pano::sha256File(workspace);
+        {
+            pano::SettingsManager protectedSettings;
+            protectedSettings.load();
+            check(!protectedSettings.diagnostics().isEmpty() && protectedSettings.lastLibraryId().isEmpty()
+                      && !protectedSettings.save(&error) && pano::sha256File(workspace) == original
+                      && settingsDir.entryList({QStringLiteral("workspace.json.schema1-*.bak")}, QDir::Files).isEmpty(),
+                  "development workspace is diagnosed and preserved");
+        }
+        QString entryA;
+        QString entryB;
+        {
+            pano::LibraryData identity;
+            pano::SettingsManager seedSettings;
+            check(QFile::remove(workspace)
+                      && pano::LibraryStore::loadLibraryFile(QDir(a).filePath(QStringLiteral("library.json")), &identity, &error),
+                  "prepare a clean workspace for the first public format");
+            entryA = seedSettings.rememberLibrary(a, identity.id, QStringLiteral("a"));
+            seedSettings.setReaderPanelState(true, true, 290, 340);
+            seedSettings.setLibraryTabs(entryA, {first}, first);
+            check(seedSettings.save(&error), "persist a current workspace with an active book");
+        }
         auto waitForBook = [](pano::MainWindow &window, const QString &id) {
             auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("documentTabs"));
             for (int i = 0; i < 120; ++i) {
@@ -512,16 +541,13 @@ int main(int argc, char **argv)
             }
             return false;
         };
-        QString entryA, entryB;
         {
             pano::MainWindow window;
             auto *settings = window.findChild<pano::SettingsManager *>();
             window.restoreStartup();
-            entryA = settings->lastLibraryId();
-            const auto backups = settingsDir.entryList({QStringLiteral("workspace.json.schema1-*.bak")}, QDir::Files);
-            check(waitForBook(window, first) && settings->settings().readerLeftWidth == 290
-                      && backups.size() == 1 && pano::sha256File(settingsDir.filePath(backups.value(0))) == original,
-                  "last-library startup migrates tabs and keeps a byte-identical schema 1 backup");
+            check(entryA == settings->lastLibraryId()
+                      && waitForBook(window, first) && settings->settings().readerLeftWidth == 290,
+                  "last-library startup restores active book and saved pane width");
             settings->setDefaultLibrary(entryA);
             settings->setLibraryStartup(pano::LibraryStartup::Default);
             check(settings->save(&error) && window.openLibraryPath(b) && window.openBook(second, &error),
@@ -599,7 +625,7 @@ int main(int argc, char **argv)
                       && settings.libraryEntry(entryA)->libraryId == mirrorIdentity.id,
                   "the same formal identity in a second directory keeps a separate local entry");
             const QJsonObject future{{QStringLiteral("format"), QStringLiteral("pano-settings-workspace")},
-                                     {QStringLiteral("schema_version"), 999}};
+                                     {QStringLiteral("format_version"), QStringLiteral("1.0.0")}};
             check(pano::writeJsonObjectAtomic(workspace, future, &error), "prepare an unsupported workspace");
             const QByteArray protectedHash = pano::sha256File(workspace);
             check(!settings.saveWorkspace(&error) && pano::sha256File(workspace) == protectedHash,

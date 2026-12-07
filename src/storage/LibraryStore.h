@@ -44,6 +44,7 @@ public:
                                 QString *error);
     static bool loadLibraryFile(const QString &path, LibraryData *data, QString *errorMessage);
     static bool loadShelvesFile(const QString &path, LibraryData *data, QString *errorMessage);
+    static bool decodeShelves(const QJsonObject &root, LibraryData *data, QString *errorMessage);
     static bool loadReadingFile(const QString &path, LibraryData *data, QString *errorMessage);
     static bool decodeReading(const QJsonObject &root, LibraryData *data, QString *errorMessage);
     static bool loadHistoryFile(const QString &path, LibraryData *data, QString *errorMessage);
@@ -52,17 +53,18 @@ public:
     bool readDocument(const QString &bookDirectory, BookDocument *document,
                       QString *errorMessage) const;
     bool writeDocument(const QString &bookDirectory, const BookDocument &document,
-                       QString *errorMessage, bool allowUpgrade = false);
+                       QString *errorMessage);
     bool checkLibraryWrite(QString *errorMessage) const;
     bool snapshotReadOnly() const { return m_snapshotReadOnly; }
     void setSnapshotReadOnly(bool locked) { m_snapshotReadOnly = locked; }
 
     bool readReadingData(const QString &bookDirectory, const QString &bookId,
                          QJsonArray *annotations, QJsonArray *notes, QJsonArray *noteTree,
-                         QString *errorMessage, int *schemaVersion = nullptr) const;
+                         QString *errorMessage) const;
     bool writeReadingData(const QString &bookDirectory, const QString &bookId,
                           const QJsonArray &annotations, const QJsonArray &notes,
-                          const QJsonArray &noteTree, QString *errorMessage);
+                          const QJsonArray &noteTree, QString *errorMessage,
+                          const QByteArray &expectedFingerprint = {});
 
     QString absoluteBookDirectory(const QString &bookDirectory) const;
     bool isManagedBookDirectory(const QString &absolutePath) const;

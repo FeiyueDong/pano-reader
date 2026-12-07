@@ -131,6 +131,8 @@ private:
     void loadWorkspace();
     LibraryWorkspace *editableLibrary(const QString &id);
     bool generalFileUnchanged(QString *error) const;
+    bool toolsFileUnchanged(QString *error) const;
+
     QString m_generalLoadError;
     QJsonObject m_generalRoot;
     QByteArray m_generalDigest;
@@ -139,11 +141,12 @@ private:
     QJsonObject m_workspaceRoot;
     QJsonArray m_invalidLibraryEntries;
     QByteArray m_workspaceDigest;
-    QString m_schema1Backup;
     QVector<LibraryWorkspace> m_libraries;
     QString m_lastLibraryId;
     QString m_defaultLibraryId;
     AppSettings m_settings;
+    QString m_toolsLoadError;
+    QByteArray m_toolsDigest;
     ToolPresets m_toolPresets;
 };
 

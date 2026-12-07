@@ -1,5 +1,7 @@
 #include "BookmarkStore.h"
 
+#include "common/DataCompatibility.h"
+
 #include "common/JsonUtils.h"
 #include "storage/LibraryStore.h"
 
@@ -48,12 +50,8 @@ bool BookmarkStore::load(const QString &bookDirectory, const QString &bookId, QS
     QByteArray digest;
     if (!readJsonObject(m_filePath, &root, errorMessage, &digest))
         return false;
-    if (root.value(QStringLiteral("format")).toString() != QStringLiteral("pano-bookmarks")
-        || root.value(QStringLiteral("schema_version")).toInt() != 1) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("书签文件格式或版本不受支持：%1").arg(m_filePath);
+    if (!checkHeader(root, QStringLiteral("pano-bookmarks"), errorMessage, m_filePath))
         return false;
-    }
     if (root.value(QStringLiteral("book_id")).toString() != bookId) {
         if (errorMessage)
             *errorMessage = QStringLiteral("书签文件属于其他书籍，已停止加载。");
@@ -116,8 +114,7 @@ bool BookmarkStore::save(QString *errorMessage)
         array.append(object);
     }
     QJsonObject root;
-    root.insert(QStringLiteral("format"), QStringLiteral("pano-bookmarks"));
-    root.insert(QStringLiteral("schema_version"), 1);
+    writeHeader(root, QStringLiteral("pano-bookmarks"));
     root.insert(QStringLiteral("book_id"), m_bookId);
     root.insert(QStringLiteral("bookmarks"), array);
 

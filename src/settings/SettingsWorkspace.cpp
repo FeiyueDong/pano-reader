@@ -1,7 +1,8 @@
 #include "settings/SettingsManager.h"
 
+#include "common/DataCompatibility.h"
+
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
 
 #include <utility>
@@ -170,6 +171,8 @@ void SettingsManager::setLibraryTabs(const QString &id, const QStringList &books
 QStringList SettingsManager::diagnostics() const
 {
     QStringList messages = m_workspaceWarnings;
+    if (!m_toolsLoadError.isEmpty())
+        messages.prepend(m_toolsLoadError);
     if (!m_workspaceLoadError.isEmpty())
         messages.prepend(m_workspaceLoadError);
     if (!m_generalLoadError.isEmpty())
@@ -184,7 +187,6 @@ void SettingsManager::loadWorkspace()
     m_workspaceLoadError.clear();
     m_workspaceWarnings.clear();
     m_invalidLibraryEntries = {};
-    m_schema1Backup.clear();
     m_libraries.clear();
     m_lastLibraryId.clear();
     m_defaultLibraryId.clear();
@@ -195,72 +197,48 @@ void SettingsManager::loadWorkspace()
         return;
     QString error;
     if (file.isSymLink() || !readJsonObject(path, &m_workspaceRoot, &error, &m_workspaceDigest)
-        || m_workspaceRoot.value(QStringLiteral("format")) != WorkspaceFormat) {
+        || !checkHeader(m_workspaceRoot, WorkspaceFormat, &error)) {
         m_workspaceLoadError = tr("无法读取工作区配置，已保护原件：%1。%2").arg(path, error);
         return;
     }
     const QJsonObject &root = m_workspaceRoot;
-    const auto schema = root.value(QStringLiteral("schema_version"));
-    if (schema == 1) {
-        const auto oldPathValue = root.value(QStringLiteral("last_library"));
-        const auto activeValue = root.value(QStringLiteral("last_book_id"));
-        const auto booksValue = root.value(QStringLiteral("open_books"));
-        const QString oldPath = oldPathValue.toString();
-        QStringList books = bookIds(booksValue);
-        if ((!oldPathValue.isUndefined() && !oldPathValue.isString())
-            || (!activeValue.isUndefined() && !activeValue.isString())
-            || (!booksValue.isUndefined() && (!booksValue.isArray() || books.size() != booksValue.toArray().size()))
-            || (!oldPath.isEmpty() && !QDir::isAbsolutePath(oldPath))) {
-            m_workspaceLoadError = tr("旧工作区的书库或标签格式无效，已保护原件：%1").arg(path);
-            return;
-        }
-        if (!oldPath.isEmpty()) {
-            const QString normalized = libraryPath(oldPath);
-            m_lastLibraryId = newStableId();
-            const QString active = activeValue.toString();
-            if (books.isEmpty() && !active.isEmpty())
-                books.append(active);
-            const QString name = QDir(normalized).dirName();
-            m_libraries.append({m_lastLibraryId, {}, normalized, name.isEmpty() ? normalized : name, active, books, {}});
-        }
-    } else if (schema == 2 && root.value(QStringLiteral("libraries")).isArray()) {
-        for (const auto &value : root.value(QStringLiteral("libraries")).toArray()) {
-            const QJsonObject item = value.toObject();
-            const auto id = item.value(QStringLiteral("entry_id"));
-            const auto library = item.value(QStringLiteral("library_id"));
-            const auto dir = item.value(QStringLiteral("path"));
-            const auto name = item.value(QStringLiteral("display_name"));
-            const auto active = item.value(QStringLiteral("last_book_id"));
-            const auto books = item.value(QStringLiteral("open_books"));
-            const auto last = item.value(QStringLiteral("last_used"));
-            const auto ids = bookIds(books);
-            if (id.toString().isEmpty() || !library.isString() || !QDir::isAbsolutePath(dir.toString())
-                || dir.toString().isEmpty() || name.toString().trimmed().isEmpty() || !active.isString()
-                || !books.isArray() || ids.size() != books.toArray().size()
-                || (!last.isUndefined() && !last.isString())
-                || libraryEntry(id.toString()) || libraryForPath(dir.toString())) {
-                m_invalidLibraryEntries.append(value);
-                continue;
-            }
-            m_libraries.append({id.toString(), library.toString(), libraryPath(dir.toString()), name.toString(),
-                                active.toString(), ids, last.toString()});
-        }
-        if (!m_invalidLibraryEntries.isEmpty())
-            m_workspaceWarnings.append(tr("%1 条书库入口无效，原记录已保留：%2")
-                                           .arg(m_invalidLibraryEntries.size()).arg(path));
-        const auto reference = [&](const QString &key) {
-            const auto value = root.value(key);
-            if (value.isString() && (value.toString().isEmpty() || libraryEntry(value.toString())))
-                return value.toString();
-            m_workspaceWarnings.append(tr("工作区的 %1 引用无效：%2").arg(key, path));
-            return QString();
-        };
-        m_lastLibraryId = reference(QStringLiteral("last_library"));
-        m_defaultLibraryId = reference(QStringLiteral("default_library"));
-    } else {
-        m_workspaceLoadError = tr("工作区格式不受支持，已保护原件：%1").arg(path);
+    if (!root.value(QStringLiteral("libraries")).isArray()) {
+        m_workspaceLoadError = tr("工作区的书库列表无效，已保护原件：%1").arg(path);
         return;
     }
+    for (const auto &value : root.value(QStringLiteral("libraries")).toArray()) {
+        const QJsonObject item = value.toObject();
+        const auto id = item.value(QStringLiteral("entry_id"));
+        const auto library = item.value(QStringLiteral("library_id"));
+        const auto dir = item.value(QStringLiteral("path"));
+        const auto name = item.value(QStringLiteral("display_name"));
+        const auto active = item.value(QStringLiteral("last_book_id"));
+        const auto books = item.value(QStringLiteral("open_books"));
+        const auto last = item.value(QStringLiteral("last_used"));
+        const auto ids = bookIds(books);
+        if (id.toString().isEmpty() || !library.isString() || !QDir::isAbsolutePath(dir.toString())
+            || dir.toString().isEmpty() || name.toString().trimmed().isEmpty() || !active.isString()
+            || !books.isArray() || ids.size() != books.toArray().size()
+            || (!last.isUndefined() && !last.isString())
+            || libraryEntry(id.toString()) || libraryForPath(dir.toString())) {
+            m_invalidLibraryEntries.append(value);
+            continue;
+        }
+        m_libraries.append({id.toString(), library.toString(), libraryPath(dir.toString()), name.toString(),
+                            active.toString(), ids, last.toString()});
+    }
+    if (!m_invalidLibraryEntries.isEmpty())
+        m_workspaceWarnings.append(tr("%1 条书库入口无效，原记录已保留：%2")
+                                       .arg(m_invalidLibraryEntries.size()).arg(path));
+    const auto reference = [&](const QString &key) {
+        const auto value = root.value(key);
+        if (value.isString() && (value.toString().isEmpty() || libraryEntry(value.toString())))
+            return value.toString();
+        m_workspaceWarnings.append(tr("工作区的 %1 引用无效：%2").arg(key, path));
+        return QString();
+    };
+    m_lastLibraryId = reference(QStringLiteral("last_library"));
+    m_defaultLibraryId = reference(QStringLiteral("default_library"));
 
     m_settings.libraryNavVisible = root.value(QStringLiteral("library_nav_visible")).toBool(true);
     m_settings.libraryInfoVisible = root.value(QStringLiteral("library_info_visible")).toBool(true);
@@ -285,18 +263,6 @@ bool SettingsManager::saveWorkspace(QString *error)
         return fail(error, tr("工作区文件已在外部更改，无法保存：%1").arg(path));
 
     QJsonObject workspace = m_workspaceRoot;
-    if (workspace.value(QStringLiteral("schema_version")) == 1) {
-        if (m_schema1Backup.isEmpty()) {
-            const QString backup = path + QStringLiteral(".schema1-") + newStableId() + QStringLiteral(".bak");
-            if (!QFile::copy(path, backup) || sha256File(backup) != m_workspaceDigest)
-                return fail(error, tr("无法创建或校验旧工作区备份：%1").arg(backup));
-            m_schema1Backup = backup;
-        }
-        if (sha256File(m_schema1Backup) != m_workspaceDigest || sha256File(path) != m_workspaceDigest)
-            return fail(error, tr("旧工作区或备份已变化：%1").arg(path));
-        workspace.remove(QStringLiteral("last_book_id"));
-        workspace.remove(QStringLiteral("open_books"));
-    }
     QJsonArray entries;
     for (const auto &entry : std::as_const(m_libraries)) {
         entries.append(QJsonObject{{QStringLiteral("entry_id"), entry.id},
@@ -307,8 +273,7 @@ bool SettingsManager::saveWorkspace(QString *error)
     }
     for (const auto &invalid : m_invalidLibraryEntries)
         entries.append(invalid);
-    workspace.insert(QStringLiteral("format"), WorkspaceFormat);
-    workspace.insert(QStringLiteral("schema_version"), 2);
+    writeHeader(workspace, WorkspaceFormat);
     workspace.insert(QStringLiteral("last_library"), m_lastLibraryId);
     workspace.insert(QStringLiteral("default_library"), m_defaultLibraryId);
     workspace.insert(QStringLiteral("libraries"), entries);

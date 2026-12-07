@@ -1,0 +1,10 @@
+#pragma once
+
+namespace pano::build {
+
+inline constexpr char ApplicationVersion[] = "${VERSION}";
+inline constexpr char Mode[] = "${mode}";
+inline constexpr bool HasGit = ${PANO_SOURCE_HAS_GIT};
+inline constexpr char Commit[] = "${GIT_COMMIT_LONG}";
+
+} // namespace pano::build

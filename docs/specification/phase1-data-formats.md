@@ -1,4 +1,4 @@
-# PANO Phase 1/2/3.1 数据格式规范
+# PANO 书库与本机数据格式
 
 本规范描述 PANO 正式版书库、书籍、标注与本机配置的持久化格式。实现代码位于
 `src/storage/`、`src/library/`、`src/settings/` 和 `src/annotation/`。
@@ -6,9 +6,8 @@
 ## 1. 通用约定
 
 - 所有文本文件为 UTF-8 编码的 JSON，带缩进和末尾换行，便于人工检查与版本管理。
-- 每个文件都有 `format` 字段标识用途，并有 `schema_version`。当前 `annotations.json`
-  使用版本 `3`，其余书库文件使用版本 `1`；未知版本或未知 `format` 必须拒绝写入，
-  不能猜测、迁移或静默转换。
+- 结构化文件使用稳定的 `format` 和统一的 `format_version: "0.1.0"`。版本规则与
+  旧数据的保护方式见 [版本与数据兼容性](version-compatibility.md)。
 - 写入使用 `QSaveFile` 的提交语义，避免半写入文件。书库级索引写入前还会检查文件是否
   在本次打开后被外部修改。
 - 书库目录以 `.pano.lock` 做单实例保护；锁只保护写入，不改变 PDF 源文件。
@@ -51,7 +50,7 @@
 ```json
 {
   "format": "pano-library",
-  "schema_version": 1,
+  "format_version": "0.1.0",
   "id": "3a0b2c7e-9d55-4b5b-8a91-6a4f4b8a1c2d",
   "books": [
     {
@@ -73,7 +72,7 @@
   成功写入后才清理隔离目录；任一步失败会回滚。启动/打开书库时扫描 .pending-delete
   标记，按操作 ID 在当前书库的隔离区内定位目录。未提交且索引仍匹配的删除恢复原目录，
   已提交且索引不存在的删除清理隔离内容。无法校验或清理的记录保留并在诊断信息中提示。
-  该目录存放内部恢复数据。
+  标记采用 `pano-delete-operation` 的统一协议头。该目录存放内部恢复数据。
 
 ## 4. `document.json`
 
@@ -82,7 +81,7 @@
 ```json
 {
   "format": "pano-document",
-  "schema_version": 2,
+  "format_version": "0.1.0",
   "id": "0e9b4d3a-6f6f-4c86-9d5c-1f0b2f46f1a1",
   "title": "PANO Phase 0 Sample Document",
   "author": "",
@@ -106,21 +105,18 @@
   字段原值。
 - 标签 trim 后忽略空项，按 Unicode 大小写折叠去重，保留首个名称。阅读状态由用户显式设置，
   值为 `unread`、`reading` 或 `finished`。
-- schema 1 可读，新增字段的内存默认值依次为 `null`、空字符串、空数组和 `unread`。
-  首次正式修改清单时须确认升级，原始字节保存在同目录 `document.json.schema1-<UUID>.bak`。
-  修改以清单指纹检查和原子替换提交，拒绝无效格式、未知版本、外部变化及 ID 不匹配，保留未识别字段。
-  升级后请使用支持 schema 2 的 PANO 版本管理书库。
+- 修改以清单指纹检查和原子替换提交，拒绝无效格式、未知版本、外部变化及 ID 不匹配，保留未识别字段。
 - `cover.png` 为正式数据，可从 PDF 首页生成或从限大小、限像素数的本地图片解码并原子保存。
 - `id` 与 `library.json` 中的书籍 ID 一致。
 - `source.mode` 为 `copy` 或 `reference`。
 - `copy` 的 `source.path` 是书籍目录内的相对路径（通常是 `source.pdf`）。
 - `reference` 的 `source.path` 是绝对路径，作为可移植的默认值；本机重定位优先使用
   `sources.json` 中的覆盖路径。
-- 轻量归档恢复的映射书籍使用 schema 3，`source.path` 可为 `null`。可选的绝对
+- 轻量归档恢复的映射书籍可使用 `source.path: null` 表示待定位。可选的绝对
   `source.path_hint` 仅用于定位提示，待定位书籍不读本机覆盖。正式绑定需核验 SHA-256，
   清除该书可能残留的覆盖并写入实际路径。无效提示只产生诊断，修改无关字段时保留原值。
   拷贝书籍可保留内部相对路径并等待补回文件。
-  普通新导入继续使用 schema 2，schema 3 不降级。归档协议见
+  归档协议见
   [数据交换格式](data-exchange-formats.md)。
 - `sha256` 为小写十六进制 SHA-256；导入、打开和更换源文件时必须校验。哈希不一致时
   必须拒绝并提示，不能静默绑定。
@@ -137,7 +133,7 @@
 ```json
 {
   "format": "pano-bookshelves",
-  "schema_version": 1,
+  "format_version": "0.1.0",
   "shelves": [
     {
       "id": "c2a6d1b0-6f6a-4d3a-9f8e-2c3d4e5f6a7b",
@@ -154,7 +150,7 @@
 - 删除书架只删除书架及其成员关系，不删除书籍文件或书籍索引；子书架上移到被删书架
   的父级。
 
-## 6. `annotations.json`（schema 4）
+## 6. `annotations.json`
 
 Phase 3.1 起，标注与笔记分开存储：标注描述页面几何、样式及适用的独立内容，笔记是拥有稳定 ID 的独立
 对象，可放在书库根或笔记树分组下，并可选地关联一个标注。一个标注最多关联一条笔记，
@@ -163,7 +159,7 @@ Phase 3.1 起，标注与笔记分开存储：标注描述页面几何、样式�
 ```json
 {
   "format": "pano-annotations",
-  "schema_version": 4,
+  "format_version": "0.1.0",
   "book_id": "0e9b4d3a-6f6f-4c86-9d5c-1f0b2f46f1a1",
   "annotations": [
     {
@@ -258,10 +254,9 @@ Phase 3.1 起，标注与笔记分开存储：标注描述页面几何、样式�
 Windows 路径保存为正斜杠形式。系统打开仅由明确交互触发。本地文件打开校验存在性、
 普通文件、扩展名与内容类型，首版支持 PDF、纯文本、PNG、JPEG、WebP、BMP。
 
-独立的剪贴板 MIME `application/x-pano-annotation+json` 继续读取旧形状的 schema 1。
-内容标注使用 MIME schema 2，图片另带 `application/x-pano-annotation-image` 字节数据。
-接收书籍导入经校验的图片字节，并重建该书籍的 `assets/` 引用。标准图片 MIME 可用于
-创建图片标注。剪贴板与正式标注文件各自独立版本控制。
+剪贴板 MIME `application/x-pano-annotation+json` 包含 `pano-annotation-clipboard` 协议头
+和 `annotation` 对象。图片另带 `application/x-pano-annotation-image` 字节数据，跨书粘贴时
+在当前书籍目录重新导入图片。系统剪贴板图片仍可直接创建图片标注。
 
 ### 6.2 样式
 
@@ -315,15 +310,11 @@ Windows 路径保存为正斜杠形式。系统打开仅由明确交互触发。
 
 ### 6.6 校验与兼容
 
-- 打开时校验 `format`、`schema_version` 为 3 或 4、`book_id`、标注 ID 唯一、笔记 ID 唯一、
+- 打开时校验 `format`、`format_version`、`book_id`、标注 ID 唯一、笔记 ID 唯一、
   笔记关联目标存在且一对一、树引用存在且无重复/循环、每条笔记恰好出现一次。
 - 阅读数据校验失败后，已通过哈希验证的 PDF 仍可在保护模式下阅读。保护模式停止标注及
   笔记写入，保留原件。独立的有效书签和阅读状态仍可保存。
-- 正式写入统一使用 schema 4。schema 3 只接受既有类型和样式。首次实际编辑在发布修改前
-  确认升级，通过检查后备份并建立合法 schema 4 基线，再继续本次修改和正常自动保存。
-  显式提交笔记时也可把升级和笔记一起原子提交。取消、失败或无实际修改保留原始文件。
-- 保存前创建并校验唯一的 `annotations.json.schema3-*.bak`，确认期间和备份后均重新检查
-  原文件指纹。schema 1、2 及未知版本的阅读数据保持受保护。
+- 发布前整数协议、未知版本或无效协议头进入保护模式。保存仅对通过校验的阅读数据开放。
 - 笔记、树、关联的修改与标注修改共用同一保存事务：外部修改指纹不一致时拒绝覆盖；
   `QSaveFile` 原子写入失败时保留内存中的未保存状态。
 - 书库统计的 `note_count` 取 `notes` 数组长度，`annotation_count` 取 `annotations`
@@ -336,7 +327,7 @@ Windows 路径保存为正斜杠形式。系统打开仅由明确交互触发。
 ```json
 {
   "format": "pano-reading-state",
-  "schema_version": 1,
+  "format_version": "0.1.0",
   "books": {
     "0e9b4d3a-6f6f-4c86-9d5c-1f0b2f46f1a1": {
       "page_index": 1,
@@ -366,7 +357,7 @@ Windows 路径保存为正斜杠形式。系统打开仅由明确交互触发。
 ```json
 {
   "format": "pano-reading-history",
-  "schema_version": 1,
+  "format_version": "0.1.0",
   "books": {
     "0e9b4d3a-6f6f-4c86-9d5c-1f0b2f46f1a1": "2026-11-27T08:40:00.000Z"
   }
@@ -380,7 +371,7 @@ Windows 路径保存为正斜杠形式。系统打开仅由明确交互触发。
 ```json
 {
   "format": "pano-bookmarks",
-  "schema_version": 1,
+  "format_version": "0.1.0",
   "book_id": "0e9b4d3a-6f6f-4c86-9d5c-1f0b2f46f1a1",
   "bookmarks": [
     {
@@ -409,7 +400,7 @@ Windows 路径保存为正斜杠形式。系统打开仅由明确交互触发。
   恢复打开标签、自动保存秒数、默认导入方式、书库封面/列表视图、默认布局、默认缩放
   模式、首页单独、页间距和滚轮翻页。`wheel_turns_page` 新安装默认 `true`，用户显式保存的
   `false` 必须保持不变；滚轮翻页只影响非连续布局。
-- `workspace.json`：`format: pano-settings-workspace`，schema 2。记录默认书库、上次成功打开
+- `workspace.json`：`format: pano-settings-workspace`。记录默认书库、上次成功打开
   的书库、各入口的阅读标签以及书库三栏、阅读器左右栏与 Ribbon 折叠状态。
 - `tools.json`：`format: pano-tool-presets`，按工具保存新标注预设和橡皮半径；不属于书库，不随
   书库分享。字段与该工具的 `AnnotationStyle` 一致（含 `line_style` 与
@@ -420,7 +411,7 @@ Windows 路径保存为正斜杠形式。系统打开仅由明确交互触发。
 ```json
 {
   "format": "pano-local-sources",
-  "schema_version": 1,
+  "format_version": "0.1.0",
   "libraries": {
     "<library id>": {
       "source_overrides": {
@@ -434,30 +425,25 @@ Windows 路径保存为正斜杠形式。系统打开仅由明确交互触发。
 覆盖路径只改变本机解析结果，不写回 `document.json`，因此共享书库时不会把本机绝对
 路径带给其他设备。
 
-### 8.1 书库启动与工作区迁移
+### 8.1 书库启动与工作区
 
 `general.json` 的 `startup_mode` 为 `last_library`、`default_library` 或 `choose_library`。
-未保存该字段时，旧 `restore_last_library` 的 `true` 使用上次书库，`false` 显示选择页。
-`restore_open_tabs` 单独决定启动及切换时是否加载阅读标签。`general.json` 维持 schema 1，
-并写出兼容的 `restore_last_library` 布尔值。
+`restore_open_tabs` 单独决定启动及切换时是否加载阅读标签。
 
 `workspace.json` 的 `last_library`、`default_library` 指向 `libraries` 内的本机 `entry_id`，
 空字符串表示未设置。每条入口包含 `entry_id`、`library_id`、`path`、`display_name`、
 `last_book_id`、`open_books` 和可选 `last_used`。按实际绝对目录去重，Windows 比较忽略大小写，
 同一 Library ID 的不同目录仍可有独立入口。`library_id` 来自经核对的真实清单。
 
-旧 schema 1 的 `last_library` 路径、`last_book_id` 和 `open_books` 在内存中合并为一个入口，
-首次成功打开后记录核实的 Library ID。写入 schema 2 前，程序在同一配置目录保存并校验
-`workspace.json.schema1-<UUID>.bak`。无法解析、未知版本或检测到外部变化时保护原文件。
-旧版 PANO 需要使用备份恢复旧工作区，迁移后新增的入口与标签不会随旧备份回退。
-本机工作区的迁移与书库、阅读和归档协议相互独立。
+配置文件无法解析、版本不受支持或检测到外部变化时保护原件。偏好包可交换的字段见
+[软件偏好交换](data-exchange-formats.md#软件偏好交换)。
 
 工具预设示例：
 
 ```json
 {
   "format": "pano-tool-presets",
-  "schema_version": 1,
+  "format_version": "0.1.0",
   "presets": {
     "pencil": {
       "stroke_color": "#ff344054",
@@ -477,8 +463,8 @@ Windows 路径保存为正斜杠形式。系统打开仅由明确交互触发。
 }
 ```
 
-未知 `schema_version` 或损坏的 `tools.json` 只告警并保留原文件，不静默覆盖；缺失时
-使用内置默认值。
+受保护的 `tools.json` 在运行期间使用内置默认值并给出诊断；设置应用、工具定时保存及偏好
+导入均保护原件。文件缺失时可使用默认值并建立新文件。
 
 ## 9. 完整性、锁与外部修改
 
@@ -513,20 +499,22 @@ Windows 路径保存为正斜杠形式。系统打开仅由明确交互触发。
   旧报告保持不变，并在窗口标记“内容已过期”。清理只能删除带 PANO 标记且经校验的
   派生目录，禁止递归删除未知目录或越界路径。
 - 报告目录内部包含 `.pano-report` 标记文件，内容为
-  `{"format":"pano-report","schema_version":1,"kind":"book|review"}`。该文件是内部
+  `{"format":"pano-report","format_version":"0.1.0","kind":"book|review"}`。该文件是内部
   归属标记，不进入 ZIP、不进入用户笔记，也不能被当作报告正文。整书固定报告只接受
-  `kind=book`；分组/单篇临时报告使用 `kind=review`。没有标记的旧 `export/report/`
-  视为未知目录，发布前拒绝覆盖，必须由用户先备份或移除。
+  `kind=book`；分组/单篇临时报告使用 `kind=review`。缺少标记或含不受支持标记的 `export/report/`
+  由程序保留，发布时拒绝覆盖。
 - ZIP 默认文件名 `<书或范围>_阅读报告.zip`，包内只有一个安全顶层目录（`<名称>_阅读笔记/`），
   其中包含 `report.md` 与 `assets/`。条目必须为 UTF-8 相对路径，禁止绝对路径、`..`、
   符号链接、重复条目和覆盖已有目标；ZIP 先写临时文件再发布。
 - Ribbon 和报告窗口都从当前已提交的书、分组或笔记生成 ZIP，使用独立的报告临时目录，
   导出完成后清理。整书报告查看与刷新继续发布到正式报告目录。
 
-## 11. 兼容性与阶段边界
+独立笔记 JSON 导出使用 `pano-notes-export` 协议头，并记录 `book_id`、`title`、
+`exported_at`、`notes` 和 `note_tree`，供外部消费。报告 Markdown 与 ZIP 容器遵循各自格式。
 
-- Phase 1.1 沿用上述格式并增加可选的阅读锚点与本机工具预设；未知字段在读取时忽略，
-  未知 `format`/`schema_version` 拒绝。
+## 11. 兼容性与功能边界
+
+- 历史阶段文档用于追溯，现行版本规则以 [版本与数据兼容性](version-compatibility.md) 为准。
 - 标注文本选区限制在单页；不支持跨页选择、扫描 PDF OCR、PDF 导出。
 - 公式使用 JKQTMathText；不支持的 TeX 命令以源码或安全占位显示，不静默伪造结果。
 - 笔记报告/ZIP 是 Phase 3.3 新增派生能力；旧书库没有 `export/` 目录时按空报告处理，

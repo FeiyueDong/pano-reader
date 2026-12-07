@@ -1,5 +1,7 @@
 #include "exchange/PackageArchive.h"
 
+#include "common/DataCompatibility.h"
+
 #include "common/PerformanceTrace.h"
 
 #include <QCryptographicHash>
@@ -219,11 +221,13 @@ bool loadManifest(Zip &zip, QJsonObject *manifest, QHash<QString, Member> *files
     const auto mode = root.value(QStringLiteral("mode"));
     const auto declared = root.value(QStringLiteral("files"));
     if (!doc.isObject() || (format != QLatin1String("pano-book-package")
-                           && format != QLatin1String("pano-library-backup"))
-        || root.value(QStringLiteral("schema_version")).toInt(-1) != 1
-        || (mode != QLatin1String("full") && mode != QLatin1String("light"))
+                           && format != QLatin1String("pano-library-backup")))
+        return fail(error, QStringLiteral("归档清单的数据类型无效。"));
+    if (!checkHeader(root, format.toString(), error, Manifest))
+        return false;
+    if ((mode != QLatin1String("full") && mode != QLatin1String("light"))
         || !declared.isArray() || declared.toArray().size() != files->size())
-        return fail(error, QStringLiteral("归档类型、版本、模式或文件数量不一致。"));
+        return fail(error, QStringLiteral("归档模式或文件数量不一致。"));
     for (const auto &value : declared.toArray()) {
         const auto record = value.toObject();
         const QString path = record.value(QStringLiteral("path")).toString();

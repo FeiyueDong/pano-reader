@@ -65,7 +65,6 @@ public:
     bool load(QString *errorMessage);
     bool loadVerified(VerifiedPdfSource source, QString *errorMessage);
     bool saveNow(QString *errorMessage = nullptr);
-    void setUpgradeConfirmation(std::function<bool()> confirm) { m_confirmUpgrade = std::move(confirm); }
     QImage annotationImage(const QString &relativePath);
     qsizetype annotationImageCacheEntries() const { return m_annotationImages.size(); }
     qsizetype annotationImageCacheKiB() const { return m_annotationImages.totalCost(); }
@@ -87,6 +86,7 @@ public:
     ReaderWorkspace *workspace() const { return m_workspace; }
     SettingsManager *settings() const { return m_settings; }
     ToolPresets *toolPresets() const;
+    bool saveToolPresets(QString *error);
     BookmarkStore *bookmarks() { return &m_bookmarkStore; }
     const QString &bookmarkError() const { return m_bookmarkError; }
     bool saveBookmarks(QString *errorMessage = nullptr);
@@ -157,7 +157,6 @@ private:
     bool loadImpl(VerifiedPdfSource source, QString *errorMessage);
     bool loadReadingModels(QString *error);
     bool checkReadingWrite(QString *error) const;
-    bool prepareReadingEdit(QString *error);
     bool commitReadingEdit(const QString &undoText, const std::function<bool(QString *)> &mutation, QString *errorMessage);
     bool validateReadingModels(const QVector<Annotation> &annotations, const NoteModel &notes,
                                const NoteTree &tree, QString *errorMessage) const;
@@ -173,9 +172,6 @@ private:
     QString m_readingProtection;
     QString m_readingPositionSaveError;
     QString m_historySaveError;
-    int m_annotationSchema = 0;
-    QString m_schemaBackup;
-    std::function<bool()> m_confirmUpgrade;
     QCache<QString, QImage> m_annotationImages{32768}; // KiB
     QSet<QString> m_annotationAssets;
 

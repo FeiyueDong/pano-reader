@@ -1,5 +1,7 @@
 #include "note/NoteDocumentExporter.h"
 
+#include "common/DataCompatibility.h"
+#include "common/JsonUtils.h"
 #include "note/MarkdownRenderer.h"
 
 #include <QDir>
@@ -114,37 +116,29 @@ constexpr const char *kReportMarkerName = ".pano-report";
 bool writeReportMarker(const QString &directory, const QString &kind, QString *error)
 {
     QJsonObject marker;
-    marker.insert(QStringLiteral("format"), QStringLiteral("pano-report"));
-    marker.insert(QStringLiteral("schema_version"), 1);
+    writeHeader(marker, QStringLiteral("pano-report"));
     marker.insert(QStringLiteral("kind"), kind);
-    QSaveFile file(QDir(directory).filePath(QString::fromLatin1(kReportMarkerName)));
-    if (!file.open(QIODevice::WriteOnly)) {
-        if (error) *error = QStringLiteral("无法写入报告归属标记。");
-        return false;
-    }
-    file.write(QJsonDocument(marker).toJson(QJsonDocument::Indented));
-    if (!file.commit()) {
-        if (error) *error = QStringLiteral("无法提交报告归属标记。");
-        return false;
-    }
-    return true;
+    return writeJsonObjectAtomic(QDir(directory).filePath(QString::fromLatin1(kReportMarkerName)),
+                                 marker, error);
 }
 
-bool validReportMarker(const QString &directory, QString *kind = nullptr)
+bool validReportMarker(const QString &directory, QString *kind, QString *error)
 {
     const QFileInfo dirInfo(directory);
     if (!dirInfo.isDir() || dirInfo.isSymLink())
         return false;
-    QFile file(QDir(directory).filePath(QString::fromLatin1(kReportMarkerName)));
-    if (!file.open(QIODevice::ReadOnly))
+    const QString path = QDir(directory).filePath(QString::fromLatin1(kReportMarkerName));
+    const QFileInfo info(path);
+    constexpr qint64 maximumSize = 4096;
+    QFile file(path);
+    if (!info.isFile() || info.isSymLink() || info.size() > maximumSize || !file.open(QIODevice::ReadOnly))
         return false;
-    QJsonParseError parseError{};
-    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
-    if (parseError.error != QJsonParseError::NoError || !document.isObject())
+    const QByteArray bytes = file.read(maximumSize + 1);
+    const QJsonDocument document = QJsonDocument::fromJson(bytes);
+    if (bytes.size() > maximumSize || file.error() != QFileDevice::NoError || !document.isObject())
         return false;
     const QJsonObject marker = document.object();
-    if (marker.value(QStringLiteral("format")).toString() != QStringLiteral("pano-report")
-        || marker.value(QStringLiteral("schema_version")).toInt() != 1)
+    if (!checkHeader(marker, QStringLiteral("pano-report"), error, path))
         return false;
     const QString value = marker.value(QStringLiteral("kind")).toString();
     if (value != QStringLiteral("book") && value != QStringLiteral("review"))
@@ -408,9 +402,13 @@ bool NoteDocumentExporter::publishReport(const QString &bookDirectory, const QSt
     const QFileInfo targetInfo(target);
     if (targetInfo.exists()) {
         QString markerKind;
-        if (targetInfo.isSymLink() || !validReportMarker(target, &markerKind)) {
-            if (error)
-                *error = QStringLiteral("检测到未由 PANO 标记的旧报告目录，已停止发布。请先备份或移除该目录后重试。");
+        QString markerError;
+        if (targetInfo.isSymLink() || !validReportMarker(target, &markerKind, &markerError)) {
+            if (error) {
+                *error = markerError.isEmpty()
+                    ? QStringLiteral("无法确认报告目录归属，已保留原目录：%1").arg(target)
+                    : markerError;
+            }
             return false;
         }
         if (markerKind != QStringLiteral("book")) {
@@ -463,11 +461,13 @@ bool NoteDocumentExporter::removeTemporaryReport(const QString &bookDirectory,
         QDir(bookDirectory).filePath(QStringLiteral("export")));
     const QString clean = canonicalForExisting(directory);
     QString markerKind;
+    QString markerError;
     if (exportRoot.isEmpty() || clean.isEmpty() || !isInside(exportRoot, clean)
         || clean == exportRoot
         || !QFileInfo(clean).fileName().startsWith(QStringLiteral(".review-"))
-        || !validReportMarker(clean, &markerKind) || markerKind != QStringLiteral("review")) {
-        if (error) *error = QStringLiteral("拒绝删除未知目录。");
+        || !validReportMarker(clean, &markerKind, &markerError) || markerKind != QStringLiteral("review")) {
+        if (error)
+            *error = markerError.isEmpty() ? QStringLiteral("无法确认报告目录归属，已保留原目录。") : markerError;
         return false;
     }
     if (QFileInfo(clean).isSymLink() || !QDir(clean).removeRecursively()) {
@@ -481,8 +481,10 @@ bool NoteDocumentExporter::writeZip(const QString &reportDirectory, const QStrin
                                      const QString &rootName, QString *error)
 {
     const QFileInfo reportInfo(reportDirectory);
-    if (!reportInfo.isDir() || reportInfo.isSymLink() || !validReportMarker(reportDirectory)) {
-        if (error) *error = QStringLiteral("报告目录不可用或不是 PANO 生成的报告。");
+    QString markerError;
+    if (!reportInfo.isDir() || reportInfo.isSymLink() || !validReportMarker(reportDirectory, nullptr, &markerError)) {
+        if (error)
+            *error = markerError.isEmpty() ? QStringLiteral("无法读取或确认报告目录归属。") : markerError;
         return false;
     }
     if (QFileInfo::exists(zipPath)) {

@@ -1,3 +1,7 @@
+#include "common/DataCompatibility.h"
+
+#include "common/Version.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -49,8 +53,8 @@ void largeZip64(const QDir &root)
         return;
     data.close();
     const QString archive = root.filePath(QStringLiteral("大文件.panobook"));
-    const QJsonObject header{{QStringLiteral("format"), QStringLiteral("pano-book-package")},
-        {QStringLiteral("schema_version"), 1}, {QStringLiteral("mode"), QStringLiteral("light")}};
+    QJsonObject header = makeHeader(QStringLiteral("pano-book-package"));
+    header.insert(QStringLiteral("mode"), QStringLiteral("light"));
     QString error;
     if (!check(PackageArchive::write(archive, header, {{QStringLiteral("book/大文件.bin"), large, {}, {}}}, {}, &error),
                QStringLiteral("ZIP64 streaming writes >4 GiB member: %1").arg(error)))
@@ -68,7 +72,7 @@ void largeZip64(const QDir &root)
 int main(int argc, char **argv)
 {
     QGuiApplication app(argc, argv);
-    QCoreApplication::setApplicationVersion(QStringLiteral("0.2.0"));
+
     QTemporaryDir sandbox(QDir(QDir::tempPath()).filePath(QStringLiteral("pano-exchange-probe-XXXXXX")));
     if (!check(sandbox.isValid(), QStringLiteral("create isolated test workspace")))
         return 1;
@@ -166,6 +170,35 @@ int main(int argc, char **argv)
     const QString destination = root.filePath(QStringLiteral("destination"));
     if (!check(target.createLibrary(destination, &error), QStringLiteral("create an independent target library")))
         return 1;
+    QTemporaryDir stagedFixture(root.filePath(QStringLiteral("version-members-XXXXXX")));
+    QJsonObject currentManifest;
+    if (check(stagedFixture.isValid() && PackageArchive::unpack(light, stagedFixture.path(), &currentManifest, {}, &error)
+                  && currentManifest.value(QStringLiteral("application_version")) == Version::applicationVersion()
+                  && checkHeader(currentManifest, QStringLiteral("pano-book-package")),
+              QStringLiteral("archive manifest has current data and producer versions"))) {
+        const QDir staged(stagedFixture.path());
+        const auto annotationMember = QStringLiteral("book/annotations.json");
+        const auto annotationPath = staged.filePath(annotationMember);
+        QJsonObject previous;
+        check(readJsonObject(annotationPath, &previous, &error), QStringLiteral("read staged annotation data"));
+        previous.remove(QStringLiteral("format_version"));
+        previous.insert(QStringLiteral("schema_version"), 4);
+        check(writeJsonObjectAtomic(annotationPath, previous, &error),
+              QStringLiteral("replace staged annotation header with development format"));
+        QVector<ArchiveInput> members;
+        for (const auto &entry : currentManifest.value(QStringLiteral("files")).toArray()) {
+            const auto member = entry.toObject().value(QStringLiteral("path")).toString();
+            members.append({member, staged.filePath(member), {}, {}});
+        }
+        const QString invalidMember = root.filePath(QStringLiteral("old-member.panobook"));
+        const QByteArray targetIndex = sha256File(QDir(destination).filePath(QStringLiteral("library.json")));
+        BookPackage rejectedBook;
+        check(PackageArchive::write(invalidMember, currentManifest, members, {}, &error)
+                  && !DataExchange::prepareBook(invalidMember, destination, &rejectedBook, {}, &error)
+                  && error.contains(QStringLiteral("schema_version"))
+                  && sha256File(QDir(destination).filePath(QStringLiteral("library.json"))) == targetIndex,
+              QStringLiteral("a valid archive manifest cannot authorize an unsupported member"));
+    }
     BookPackage incoming;
     if (check(DataExchange::prepareBook(full, destination, &incoming, {}, &error),
               QStringLiteral("prepare full book package: %1").arg(error))) {
@@ -193,7 +226,7 @@ int main(int argc, char **argv)
               && target.publishBookPackage(unbound, nullptr, &error),
               QStringLiteral("publish independent book with remapped sidecars"));
         const auto restored = target.bookInfo(independentId, false);
-        check(restored.schemaVersion == 3 && restored.sourceUnbound && !restored.sourceAvailable
+        check(restored.documentValid && restored.sourceUnbound && !restored.sourceAvailable
                   && target.relocateSource(independentId, pdf, &error)
                   && target.bookInfo(independentId, false).sourceAvailable,
               QStringLiteral("unbound references ignore stale overrides until explicit SHA-256 binding"));
@@ -207,12 +240,12 @@ int main(int argc, char **argv)
         {QStringLiteral("page_index"), 0}, {QStringLiteral("zoom"), 1.0},
         {QStringLiteral("rotation"), 0}, {QStringLiteral("zoom_mode"), QStringLiteral("fixed")},
         {QStringLiteral("updated_at"), QStringLiteral("2020-01-01T00:00:00.000Z")}};
-    const QJsonObject tx{
-        {QStringLiteral("format"), QStringLiteral("pano-book-import-operation")},
-        {QStringLiteral("schema_version"), 1}, {QStringLiteral("book_id"), id},
+    QJsonObject tx{
+        {QStringLiteral("book_id"), id},
         {QStringLiteral("directory"), target.bookInfo(id, false).directory},
         {QStringLiteral("created_at"), utcNowIso()}, {QStringLiteral("reading"), txReading},
         {QStringLiteral("history"), QStringLiteral("2020-01-01T00:00:00.000Z")}};
+    writeHeader(tx, QStringLiteral("pano-book-import-operation"));
     const QString targetReading = targetRoot.filePath(QStringLiteral("state/reading.json"));
     const QString targetHistory = targetRoot.filePath(QStringLiteral("state/history.json"));
     const QByteArray localReading = sha256File(targetReading);
@@ -228,6 +261,7 @@ int main(int argc, char **argv)
               && sha256File(targetReading) == localReading && sha256File(targetHistory) == localHistory,
           QStringLiteral("already applied import resolution leaves sidecars byte-identical"));
     QJsonObject conflict = tx;
+    conflict.insert(QStringLiteral("format_version"), QStringLiteral("1.0.0"));
     conflict.insert(QStringLiteral("directory"), QStringLiteral("books/wrong"));
     check(writeJsonObjectAtomic(marker, conflict, &error)
               && !target.pendingBookImports().value(0).recoverable() && !target.checkExchangeReady(&error)
@@ -257,14 +291,13 @@ int main(int argc, char **argv)
     auto binding = manifest.value(QStringLiteral("source")).toObject();
     binding.insert(QStringLiteral("path_hint"), 42);
     manifest.insert(QStringLiteral("source"), binding);
-    manifest.insert(QStringLiteral("schema_version"), 3);
     check(writeJsonObjectAtomic(copiedDocument, manifest, &error)
               && LibraryStore::inspectDocument(copiedDocument, &manifest, &decoded, &error)
               && decoded.sourcePathHint.isEmpty() && !decoded.issues.isEmpty() && target.bookInfo(id, false).sourceAvailable,
           QStringLiteral("invalid path hint is diagnosed while the core binding remains readable"));
     BookMetadata updated = decoded;
     updated.remark = QStringLiteral("unrelated change");
-    check(target.updateMetadata(id, updated, decoded.fingerprint, false, &error)
+    check(target.updateMetadata(id, updated, decoded.fingerprint, &error)
               && LibraryStore::inspectDocument(copiedDocument, &manifest, &decoded, &error)
               && manifest.value(QStringLiteral("source")).toObject().value(QStringLiteral("path_hint")) == 42,
           QStringLiteral("metadata edits preserve the original auxiliary hint"));
@@ -382,6 +415,8 @@ int main(int argc, char **argv)
           QStringLiteral("quick inspection does not run storage or hash scans"));
     const QString readingPath = QDir(library).filePath(QStringLiteral("state/reading.json"));
     const QString historyPath = QDir(library).filePath(QStringLiteral("state/history.json"));
+    QJsonObject readingBefore;
+    check(readJsonObject(readingPath, &readingBefore, &error), QStringLiteral("read current reading data fixture"));
     QFile corruptReading(readingPath);
     check(corruptReading.open(QIODevice::WriteOnly | QIODevice::Truncate) && corruptReading.write("{") == 1
               && QFile::remove(historyPath), QStringLiteral("corrupt position and absent history fixture"));
@@ -400,6 +435,12 @@ int main(int argc, char **argv)
                   && sha256File(readingPath) == corruptHash,
               QStringLiteral("single-book export warns, respects confirmation and preserves corrupt originals: %1").arg(error));
     }
+    const QString damagedLibrary = QDir(root).filePath(QStringLiteral("bad-reading.panolib"));
+    check(!DataExchange::backupLibrary(snapshot(manager), ExchangeMode::Light, damagedLibrary, true,
+                                       &warnings, {}, &error)
+              && !QFileInfo::exists(damagedLibrary) && sha256File(readingPath) == corruptHash
+              && writeJsonObjectAtomic(readingPath, readingBefore, &error),
+          QStringLiteral("a member without a readable header blocks library backup and remains intact"));
     const QString shelvesPath = QDir(library).filePath(QStringLiteral("shelves/shelves.json"));
     const QString noShelvesArchive = QDir(root).filePath(QStringLiteral("no-shelves.panolib"));
     const QString noShelvesRoot = QDir(root).filePath(QStringLiteral("no-shelves-restore"));

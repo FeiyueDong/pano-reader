@@ -377,18 +377,6 @@ void LibraryView::deletePermanently()
         }, true);
 }
 
-bool LibraryView::confirmUpgrades(const QVector<BookInfo> &books, bool *approved)
-{
-    QStringList legacy;
-    for (const BookInfo &book : books) {
-        if (book.schemaVersion == 1)
-            legacy.append(book.id);
-    }
-    *approved = !legacy.isEmpty();
-    return legacy.isEmpty() || confirmBooks(tr("升级书籍清单"),
-        tr("这些书籍的清单将升级至 schema 2，并逐本保留原始清单副本。"), legacy);
-}
-
 void LibraryView::editTags(bool remove)
 {
     const auto books = selectedBooks();
@@ -425,19 +413,14 @@ void LibraryView::editTags(bool remove)
         return;
 
     QHash<QString, BookInfo> changing;
-    QVector<BookInfo> upgrades;
     for (const BookInfo &book : books) {
         const bool contains = std::any_of(book.tags.cbegin(), book.tags.cend(), [&](const QString &item) {
             return item.toCaseFolded() == tag.toCaseFolded();
         });
         if (contains == remove) {
             changing.insert(book.id, book);
-            upgrades.append(book);
         }
     }
-    bool upgrade;
-    if (!confirmUpgrades(upgrades, &upgrade))
-        return;
     applyToBooks(action, selectedBookIds(),
         [&, this](const BookInfo &book, const LibraryIo &, QString *error, QString *) {
             if (!changing.contains(book.id))
@@ -451,8 +434,7 @@ void LibraryView::editTags(bool remove)
             } else {
                 metadata.tags.append(tag);
             }
-            return m_manager->updateMetadata(book.id, metadata, base.fingerprint,
-                                              upgrade && base.schemaVersion == 1, error);
+            return m_manager->updateMetadata(book.id, metadata, base.fingerprint, error);
         });
 }
 
@@ -472,16 +454,11 @@ void LibraryView::setReadingStatus()
         return;
     const ReadingStatus status = ReadingStatus(options.indexOf(choice));
     QHash<QString, BookInfo> changing;
-    QVector<BookInfo> upgrades;
     for (const BookInfo &book : books) {
-        if (book.readingStatus != status || !book.schemaVersion) {
+        if (book.readingStatus != status || !book.documentValid) {
             changing.insert(book.id, book);
-            upgrades.append(book);
         }
     }
-    bool upgrade;
-    if (!confirmUpgrades(upgrades, &upgrade))
-        return;
     applyToBooks(tr("设置阅读状态"), selectedBookIds(),
         [&, this](const BookInfo &book, const LibraryIo &, QString *error, QString *) {
             if (!changing.contains(book.id))
@@ -489,8 +466,7 @@ void LibraryView::setReadingStatus()
             const BookInfo base = changing.value(book.id);
             BookMetadata metadata = base;
             metadata.readingStatus = status;
-            return m_manager->updateMetadata(book.id, metadata, base.fingerprint,
-                                              upgrade && base.schemaVersion == 1, error);
+            return m_manager->updateMetadata(book.id, metadata, base.fingerprint, error);
         });
 }
 
@@ -656,7 +632,7 @@ void LibraryView::changeSource()
     QVector<BookInfo> eligible;
     QHash<QString, QByteArray> fingerprints;
     for (const BookInfo &book : selected) {
-        if (book.schemaVersion && !book.deleted && (book.mode == ImportMode::Reference
+        if (book.documentValid && !book.deleted && (book.mode == ImportMode::Reference
                                                    || book.sourceStatus == SourceStatus::Missing)) {
             eligible.append(book);
             fingerprints.insert(book.id, book.fingerprint);
@@ -695,7 +671,7 @@ void LibraryView::convertSelectedSources()
     const bool copy = choice == options.first();
     QVector<BookInfo> eligible;
     for (const BookInfo &book : selected) {
-        if (book.schemaVersion && !book.deleted && book.mode != (copy ? ImportMode::Copy : ImportMode::Reference))
+        if (book.documentValid && !book.deleted && book.mode != (copy ? ImportMode::Copy : ImportMode::Reference))
             eligible.append(book);
     }
     if (eligible.isEmpty()) {
@@ -714,9 +690,6 @@ void LibraryView::convertSelectedSources()
         }
     }
     if (ids.isEmpty())
-        return;
-    bool upgrade;
-    if (!confirmUpgrades(targets, &upgrade))
         return;
 
     QStringList reuseApproved;
@@ -753,7 +726,7 @@ void LibraryView::convertSelectedSources()
         [&, this](const BookInfo &book, const LibraryIo &io, QString *error, QString *notice) {
             const BookInfo base = snapshots.value(book.id);
             return m_manager->convertSource(book.id, copy ? ImportMode::Copy : ImportMode::Reference,
-                mappings.value(book.id), upgrade && base.schemaVersion == 1, reuseApproved.contains(book.id), remove,
+                mappings.value(book.id), reuseApproved.contains(book.id), remove,
                 error, notice, io, base.fingerprint);
         }, true);
 }

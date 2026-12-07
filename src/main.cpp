@@ -1,3 +1,5 @@
+#include "common/Version.h"
+
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QTimer>
@@ -9,7 +11,7 @@ int main(int argc, char **argv)
     QApplication application(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("PANO"));
     QApplication::setApplicationName(QStringLiteral("PANO"));
-    QApplication::setApplicationVersion(QStringLiteral("0.2.0"));
+    QApplication::setApplicationVersion(pano::Version::applicationVersion());
     QApplication::setApplicationDisplayName(QStringLiteral("PANO"));
 
     QCommandLineParser parser;

@@ -81,12 +81,6 @@ bool MainWindow::initializeBook(const QString &bookId, VerifiedPdfSource source,
         return false;
     }
     sessionLoad.finish();
-    session->setUpgradeConfirmation([this, session] {
-        return QMessageBox::question(this, tr("升级标注文件"),
-            tr("编辑《%1》前需要升级标注协议。PANO 会先保留旧文件备份。"
-               "旧版 PANO 将无法读取升级后的标注。是否继续？").arg(session->title()),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
-    });
     session->setAutosaveSeconds(m_settings->settings().autosaveSeconds);
     PerformanceTimer workspace("workspace_attach");
     attachSession(session, loadingTab);

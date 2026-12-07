@@ -1,8 +1,10 @@
 #include "exchange/DataExchange.h"
 
+#include "common/DataCompatibility.h"
+
 #include "common/PerformanceTrace.h"
 
-#include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -21,6 +23,7 @@
 #include "annotation/AnnotationImage.h"
 #include "pdf/PdfDocument.h"
 #include "common/JsonUtils.h"
+#include "common/Version.h"
 #include "note/MarkdownRenderer.h"
 #include "note/NoteModel.h"
 #include "note/NoteTree.h"
@@ -75,7 +78,7 @@ bool stableId(const QString &id)
     return !uuid.isNull() && uuid.toString(QUuid::WithoutBraces) == id;
 }
 
-bool readBoundedJson(const QString &path, QJsonObject *root, QString *error)
+bool readBoundedJson(const QString &path, QJsonObject *root, QString *error, QByteArray *digest = nullptr)
 {
     QFile file(path);
     constexpr qint64 limit = 64 * 1024 * 1024;
@@ -86,6 +89,8 @@ bool readBoundedJson(const QString &path, QJsonObject *root, QString *error)
     if (file.error() != QFileDevice::NoError || bytes.size() > limit || !json.isObject())
         return fail(error, QStringLiteral("无法确认 JSON 结构和归属：%1").arg(path));
     *root = json.object();
+    if (digest)
+        *digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
     return true;
 }
 
@@ -98,29 +103,27 @@ bool recognizedBackup(const QString &name)
 
 bool checkReading(const QString &directory, const QString &id, QSet<QString> *references,
                   bool *protectedReading, QStringList *warnings, QString *error,
-                  const QSizeF *pageSizes = nullptr, int pageCount = -1)
+                  const QSizeF *pageSizes = nullptr, int pageCount = -1, QByteArray *digest = nullptr)
 {
     const QString path = QDir(directory).filePath(AnnotationsFile);
     if (!hasEntry(path))
         return true;
     QJsonObject root;
-    if (!readBoundedJson(path, &root, error))
+    if (!readBoundedJson(path, &root, error, digest)
+        || !checkHeader(root, QStringLiteral("pano-annotations"), error, path))
         return false;
-    if (root.value(QStringLiteral("format")) != QLatin1String("pano-annotations")
-        || root.value(QStringLiteral("book_id")) != id)
+    if (root.value(QStringLiteral("book_id")) != id)
         return fail(error, QStringLiteral("无法确认阅读数据的书籍归属：%1").arg(path));
 
-    const int schema = root.value(QStringLiteral("schema_version")).toInt(-1);
     const auto entries = root.value(QStringLiteral("annotations"));
     const auto notes = root.value(QStringLiteral("notes"));
     const auto tree = root.value(QStringLiteral("note_tree"));
-    bool valid = (schema == 3 || schema == 4) && entries.isArray() && notes.isArray() && tree.isArray();
+    bool valid = entries.isArray() && notes.isArray() && tree.isArray();
     QSet<QString> annotationIds;
     for (const auto &entry : entries.toArray()) {
         const auto raw = entry.toObject();
         Annotation annotation;
         if (!Annotation::fromJson(raw, &annotation, nullptr) || annotationIds.contains(annotation.id)
-            || (schema == 3 && (annotation.isContentType() || raw.contains(QStringLiteral("content"))))
             || (pageCount >= 0 && annotation.pageIndex >= pageCount)
             || (pageSizes && annotation.isContentType()
                 && !QRectF(QPointF(), pageSizes[annotation.pageIndex]).adjusted(-0.01, -0.01, 0.01, 0.01)
@@ -176,19 +179,18 @@ bool checkReading(const QString &directory, const QString &id, QSet<QString> *re
 }
 
 bool checkBookmarks(const QString &directory, const QString &id, bool *protectedReading,
-                    QStringList *warnings, QString *error)
+                    QStringList *warnings, QString *error, QByteArray *digest = nullptr)
 {
     const QString path = QDir(directory).filePath(BookmarksFile);
     if (!hasEntry(path))
         return true;
     QJsonObject root;
-    if (!readBoundedJson(path, &root, error))
+    if (!readBoundedJson(path, &root, error, digest)
+        || !checkHeader(root, QStringLiteral("pano-bookmarks"), error, path))
         return false;
-    if (root.value(QStringLiteral("format")) != QLatin1String("pano-bookmarks")
-        || root.value(QStringLiteral("book_id")) != id)
+    if (root.value(QStringLiteral("book_id")) != id)
         return fail(error, QStringLiteral("无法确认书签的书籍归属：%1").arg(path));
-    if (root.value(QStringLiteral("schema_version")).toInt(-1) != 1
-        || !LibraryStore::validateBookmarkEntries(root.value(QStringLiteral("bookmarks")), nullptr)) {
+    if (!LibraryStore::validateBookmarkEntries(root.value(QStringLiteral("bookmarks")), nullptr)) {
         warnings->append(QStringLiteral("%1：保留受保护的原始书签文件。").arg(id));
         *protectedReading = true;
     }
@@ -255,24 +257,27 @@ bool collectBook(const ExchangeSnapshot &snapshot, const BookInfo &book, const Q
         return fail(error, QStringLiteral("书籍清单身份或指纹变化：%1").arg(book.directory));
     QSet<QString> references;
     bool protectedReading = false;
-    if (!checkReading(directory, book.id, &references, &protectedReading, warnings, error)
-        || !checkBookmarks(directory, book.id, &protectedReading, warnings, error))
+    QByteArray annotationHash;
+    QByteArray bookmarkHash;
+    if (!checkReading(directory, book.id, &references, &protectedReading, warnings, error, nullptr, -1, &annotationHash)
+        || !checkBookmarks(directory, book.id, &protectedReading, warnings, error, &bookmarkHash))
         return false;
     const auto drafts = snapshot.draftAssets.value(book.id);
     if (protectedReading && !drafts.isEmpty())
         return fail(error, QStringLiteral("受保护数据无法确认草稿资源归属，请先明确处理此书的编辑草稿。"));
 
-    const auto append = [&](const QString &relative) {
+    const auto append = [&](const QString &relative, const QByteArray &digest = QByteArray()) {
         const QString path = bookDir.filePath(relative);
         if (!safeFile(path))
             return fail(error, QStringLiteral("正式书籍文件不可安全读取：%1").arg(path));
-        files->append({memberDirectory + QLatin1Char('/') + relative, path, {}, {}});
+        files->append({memberDirectory + QLatin1Char('/') + relative, path, {}, QString::fromLatin1(digest.toHex())});
         return true;
     };
-    for (const auto &name : {DocumentFile, AnnotationsFile, BookmarksFile, CoverFile}) {
-        if (hasEntry(bookDir.filePath(name)) && !append(name))
-            return false;
-    }
+    if (!append(DocumentFile, document.fingerprint)
+        || (!annotationHash.isEmpty() && !append(AnnotationsFile, annotationHash))
+        || (!bookmarkHash.isEmpty() && !append(BookmarksFile, bookmarkHash))
+        || (hasEntry(bookDir.filePath(CoverFile)) && !append(CoverFile)))
+        return false;
     const QString assets = bookDir.filePath(QStringLiteral("assets"));
     if (hasEntry(assets)) {
         if (!QFileInfo(assets).isDir() || !canonicalPath(assets))
@@ -362,9 +367,8 @@ bool validatePackageBook(const QDir &stage, const QJsonObject &description, bool
             ? book->document.sourcePath : book->document.sourcePathHint;
         if (!hint.isEmpty())
             binding.insert(QStringLiteral("path_hint"), hint);
-        raw.insert(QStringLiteral("schema_version"), 3);
     }
-    if (binding != raw.value(QStringLiteral("source")).toObject() || raw.value(QStringLiteral("schema_version")).toInt() != book->document.schemaVersion) {
+    if (binding != raw.value(QStringLiteral("source")).toObject()) {
         raw.insert(QStringLiteral("source"), binding);
         if (!writeJsonObjectAtomic(QDir(book->directory).filePath(DocumentFile), raw, error))
             return false;
@@ -404,11 +408,11 @@ bool validateTarget(const QString &target, const ExchangeSnapshot &snapshot, QSt
 
 QJsonObject newManifest(const QString &format, ExchangeMode mode)
 {
-    return {{QStringLiteral("format"), format},
-            {QStringLiteral("schema_version"), 1},
-            {QStringLiteral("application_version"), QCoreApplication::applicationVersion()},
-            {QStringLiteral("created_at"), utcNowIso()},
-            {QStringLiteral("mode"), mode == ExchangeMode::Full ? QStringLiteral("full") : QStringLiteral("light")}};
+    QJsonObject root = makeHeader(format);
+    root.insert(QStringLiteral("application_version"), Version::applicationVersion());
+    root.insert(QStringLiteral("created_at"), utcNowIso());
+    root.insert(QStringLiteral("mode"), mode == ExchangeMode::Full ? QStringLiteral("full") : QStringLiteral("light"));
+    return root;
 }
 
 } // namespace
@@ -478,14 +482,16 @@ bool DataExchange::prepareBook(const QString &archive, const QString &targetRoot
         return false;
     LibraryData data;
     if (hasEntry(root.filePath(ReadingFile))) {
-        if (!LibraryStore::loadReadingFile(root.filePath(ReadingFile), &data, error)
-            || data.reading.size() != 1 || !data.reading.contains(id))
+        if (!LibraryStore::loadReadingFile(root.filePath(ReadingFile), &data, error))
+            return false;
+        if (data.reading.size() != 1 || !data.reading.contains(id))
             return fail(error, QStringLiteral("归档阅读位置不属于该书。"));
         candidate.reading = data.reading.value(id);
     }
     if (hasEntry(root.filePath(HistoryFile))) {
-        if (!LibraryStore::loadHistoryFile(root.filePath(HistoryFile), &data, error)
-            || data.history.size() != 1 || !data.history.contains(id))
+        if (!LibraryStore::loadHistoryFile(root.filePath(HistoryFile), &data, error))
+            return false;
+        if (data.history.size() != 1 || !data.history.contains(id))
             return fail(error, QStringLiteral("归档阅读历史不属于该书。"));
         candidate.history = data.history.value(id);
     }
@@ -498,8 +504,11 @@ bool DataExchange::sameBook(const BookPackage &incoming, const QString &activeBo
 {
     QJsonObject target;
     QJsonObject existing;
-    if (!readBoundedJson(QDir(incoming.directory).filePath(DocumentFile), &target, nullptr)
-        || !readBoundedJson(QDir(activeBookDirectory).filePath(DocumentFile), &existing, nullptr))
+    BookDocument incomingDocument;
+    BookDocument activeDocument;
+    if (!LibraryStore::inspectDocument(QDir(incoming.directory).filePath(DocumentFile), &target, &incomingDocument, nullptr)
+        || !LibraryStore::inspectDocument(QDir(activeBookDirectory).filePath(DocumentFile), &existing, &activeDocument, nullptr)
+        || incomingDocument.id != incoming.document.id || activeDocument.id != incoming.document.id)
         return false;
     const auto removeBinding = [](QJsonObject &root) {
         auto source = root.value(QStringLiteral("source")).toObject();
@@ -508,7 +517,6 @@ bool DataExchange::sameBook(const BookPackage &incoming, const QString &activeBo
         source.remove(QStringLiteral("path_hint"));
         root.insert(QStringLiteral("source"), source);
         root.remove(QStringLiteral("imported_at"));
-        root.remove(QStringLiteral("schema_version"));
     };
     removeBinding(target);
     removeBinding(existing);
@@ -534,12 +542,17 @@ bool DataExchange::remapBook(BookPackage *package, const QString &newId, QString
     if (package->protectedReading || !stableId(newId))
         return fail(error, QStringLiteral("受保护的阅读数据无法安全改为新书籍 ID。"));
     const QDir directory(package->directory);
-    for (const QString &file : {DocumentFile, AnnotationsFile, BookmarksFile}) {
+    const QList<std::pair<QString, QString>> headers{
+        {DocumentFile, QStringLiteral("pano-document")},
+        {AnnotationsFile, QStringLiteral("pano-annotations")},
+        {BookmarksFile, QStringLiteral("pano-bookmarks")}
+    };
+    for (const auto &[file, format] : headers) {
         const QString path = directory.filePath(file);
         if (!hasEntry(path))
             continue;
         QJsonObject raw;
-        if (!readBoundedJson(path, &raw, error))
+        if (!readBoundedJson(path, &raw, error) || !checkHeader(raw, format, error, path))
             return false;
         const QString field = file == DocumentFile ? QStringLiteral("id") : QStringLiteral("book_id");
         if (raw.value(field) != package->document.id)
@@ -574,15 +587,19 @@ bool auxiliaryBookReferences(const LibraryData &index, const LibraryData &auxili
 }
 
 bool inspectAuxiliary(const QDir &root, const LibraryData &index, QStringList *warnings,
-                      QVector<ArchiveInput> *inputs, QString *error)
+                      QVector<ArchiveInput> *inputs, QString *error, bool diagnosticOnly = false)
 {
-    using Loader = bool (*)(const QString &, LibraryData *, QString *);
-    const QList<std::pair<QString, Loader>> loaders{
-        {ShelvesFile, LibraryStore::loadShelvesFile},
-        {ReadingFile, LibraryStore::loadReadingFile},
-        {HistoryFile, LibraryStore::loadHistoryFile}
+    using Decoder = bool (*)(const QJsonObject &, LibraryData *, QString *);
+    const struct {
+        QString relative;
+        QString format;
+        Decoder decode;
+    } sidecars[] = {
+        {ShelvesFile, QStringLiteral("pano-bookshelves"), LibraryStore::decodeShelves},
+        {ReadingFile, QStringLiteral("pano-reading-state"), LibraryStore::decodeReading},
+        {HistoryFile, QStringLiteral("pano-reading-history"), LibraryStore::decodeHistory}
     };
-    for (const auto &[relative, loader] : loaders) {
+    for (const auto &[relative, format, decode] : sidecars) {
         const QString path = root.filePath(relative);
         const QString parent = QFileInfo(path).absolutePath();
         if (hasEntry(parent) && (!QFileInfo(parent).isDir() || !QFileInfo(parent).isReadable() || !canonicalPath(parent)))
@@ -592,18 +609,22 @@ bool inspectAuxiliary(const QDir &root, const LibraryData &index, QStringList *w
                 warnings->append(QStringLiteral("书架文件缺失，归档保留缺失状态：%1").arg(relative));
             continue;
         }
-        QFile readable(path);
-        if (!safeFile(path) || QFileInfo(path).size() > 64 * 1024 * 1024 || !readable.open(QIODevice::ReadOnly))
-            return fail(error, QStringLiteral("正式书库文件超限或无法安全收集：%1").arg(relative));
-        readable.close();
+        QJsonObject object;
+        QByteArray digest;
+        if (!readBoundedJson(path, &object, error, inputs ? &digest : nullptr)
+            || !checkHeader(object, format, error, path)) {
+            if (inputs || !diagnosticOnly)
+                return false;
+            if (error)
+                warnings->append(*error);
+            continue;
+        }
         LibraryData auxiliary;
         QString reason;
-        if (!loader(path, &auxiliary, &reason)
-            || !auxiliaryBookReferences(index, auxiliary)) {
+        if (!decode(object, &auxiliary, &reason) || !auxiliaryBookReferences(index, auxiliary))
             warnings->append(QStringLiteral("原样保留有异常的 %1。%2").arg(relative, reason));
-        }
         if (inputs)
-            inputs->append({relative, path, {}, {}});
+            inputs->append({relative, path, {}, QString::fromLatin1(digest.toHex())});
     }
     return true;
 }
@@ -612,9 +633,12 @@ bool loadPackageIndex(const QDir &root, const QString &id, LibraryData *index, Q
                       bool requirePortablePaths = true)
 {
     const QString path = root.filePath(IndexFile);
-    if (!safeFile(path) || QFileInfo(path).size() > 64 * 1024 * 1024 || !stableId(id)
-        || !LibraryStore::loadLibraryFile(path, index, error) || index->id != id)
-        return fail(error, QStringLiteral("归档书库索引的身份、路径或格式无效。"));
+    if (!safeFile(path) || QFileInfo(path).size() > 64 * 1024 * 1024 || !stableId(id))
+        return fail(error, QStringLiteral("归档书库索引的路径或身份无效。"));
+    if (!LibraryStore::loadLibraryFile(path, index, error))
+        return false;
+    if (index->id != id)
+        return fail(error, QStringLiteral("归档书库索引的书库 ID 不匹配。"));
     for (const auto &book : index->books) {
         if (!stableId(book.id) || !book.directory.startsWith(QStringLiteral("books/"))
             || (requirePortablePaths && !PackageArchive::safeMember(book.directory)))
@@ -798,7 +822,8 @@ bool DataExchange::restoreLibrary(const QString &archive, const QString &destina
     if (independent) {
         const QString index = newRoot.filePath(IndexFile);
         QJsonObject raw;
-        if (!readBoundedJson(index, &raw, error))
+        if (!readBoundedJson(index, &raw, error)
+            || !checkHeader(raw, QStringLiteral("pano-library"), error, index))
             return false;
         raw.insert(QStringLiteral("id"), newStableId());
         if (!writeJsonObjectAtomic(index, raw, error))
@@ -933,7 +958,7 @@ DataCheck DataExchange::check(const ExchangeSnapshot &snapshot, bool full, bool 
         return result;
     }
     QStringList auxiliaries;
-    if (!inspectAuxiliary(root, index, &auxiliaries, nullptr, &error))
+    if (!inspectAuxiliary(root, index, &auxiliaries, nullptr, &error, true))
         auxiliaries.append(error);
     for (const auto &message : std::as_const(auxiliaries)) {
         addIssue(result, snapshot, {}, QStringLiteral("library.auxiliary"), DataSeverity::Error,
@@ -950,7 +975,7 @@ DataCheck DataExchange::check(const ExchangeSnapshot &snapshot, bool full, bool 
             control.progress(book.title, 0, 0);
         ++result.checked;
         result.storage.trashed += book.deleted ? 1 : 0;
-        if (book.mode == ImportMode::Reference && book.schemaVersion > 0 && book.sourceAvailable)
+        if (book.mode == ImportMode::Reference && book.documentValid && book.sourceAvailable)
             result.storage.mappedLogical += book.sourceActualSize;
         result.issues += book.issues;
         if (!PackageArchive::safeMember(book.directory))
@@ -964,7 +989,7 @@ DataCheck DataExchange::check(const ExchangeSnapshot &snapshot, bool full, bool 
         }
         if (storage)
             countStoredBook(snapshot, book, directory, result, control);
-        if (!full || book.schemaVersion == 0)
+        if (!full || !book.documentValid)
             continue;
 
         QVector<QSizeF> sizes;
