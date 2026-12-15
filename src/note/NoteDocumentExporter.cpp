@@ -2,11 +2,13 @@
 
 #include "common/DataCompatibility.h"
 #include "common/JsonUtils.h"
+#include "note/MarkdownEscaping.h"
 #include "note/MarkdownRenderer.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -221,8 +223,10 @@ bool NoteDocumentExporter::copyReferencedAssets(const QString &bookDirectory,
         }
         sources.removeDuplicates();
         for (const QString &ref : sources) {
-            if (isExternalImage(ref))
-                continue;
+            if (isExternalImage(ref)) {
+                if (error) *error = QStringLiteral("导出不支持外部、内嵌或空图片引用：%1").arg(ref);
+                return false;
+            }
             QString source;
             QString relative;
             QString reason;
@@ -237,7 +241,19 @@ bool NoteDocumentExporter::copyReferencedAssets(const QString &bookDirectory,
 #endif
             if (copied.contains(key))
                 continue;
-            total += QFileInfo(source).size();
+            const QFileInfo sourceInfo(source);
+            QImageReader reader(source);
+            reader.setAutoTransform(true);
+            const QSize declared = reader.size();
+            const QImage decoded = reader.read();
+            if (sourceInfo.size() > kMaxAssetBytes || !declared.isValid()
+                || !MarkdownRenderer::isUsableImageSize(declared.width(), declared.height())
+                || decoded.isNull()
+                || !MarkdownRenderer::isUsableImageSize(decoded.width(), decoded.height())) {
+                if (error) *error = QStringLiteral("图片资源损坏或超出尺寸限制：%1").arg(ref);
+                return false;
+            }
+            total += sourceInfo.size();
             if (copied.size() >= kMaxAssetCount || total > kMaxTotalAssetBytes) {
                 if (error) *error = QStringLiteral("导出资源数量或总大小超过限制。");
                 return false;
@@ -355,12 +371,7 @@ bool NoteDocumentExporter::writeNoteMarkdown(const QString &bookDirectory, const
     }
     if (!body.endsWith(QLatin1Char('\n')))
         body.append(QLatin1Char('\n'));
-    QString heading;
-    for (const QChar character : title.simplified()) {
-        if (QStringLiteral("\\[]!*_`<>&#").contains(character))
-            heading.append(QLatin1Char('\\'));
-        heading.append(character);
-    }
+    const QString heading = MarkdownText::escapeHeading(title);
     const QString stagedMarkdown = staged.filePath(QStringLiteral("note.md"));
     if (!writeFile(stagedMarkdown,
                    (QStringLiteral("# ") + heading + QStringLiteral("\n\n") + body).toUtf8(), error)) {

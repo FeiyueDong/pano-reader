@@ -1,5 +1,7 @@
 #include "note/NoteDocumentBuilder.h"
 
+#include "note/MarkdownEscaping.h"
+
 #include <QRegularExpression>
 #include <QSet>
 
@@ -11,16 +13,7 @@ namespace {
 
 QString escapeTitle(QString value)
 {
-    value = value.trimmed();
-    if (value.isEmpty())
-        value = QStringLiteral("未命名");
-    QString escaped;
-    for (const QChar ch : value) {
-        if (QStringLiteral("\\`*_{}[]<>#|").contains(ch))
-            escaped += QLatin1Char('\\');
-        escaped += ch;
-    }
-    return escaped;
+    return MarkdownText::escapeHeading(value);
 }
 
 bool isFence(const QString &line, QString *marker)

@@ -78,6 +78,8 @@
 #include "document/BookmarkStore.h"
 #include "document/DocumentSession.h"
 #include "note/MarkdownPreview.h"
+#include "note/MarkdownRenderer.h"
+#include "note/MarkdownEscaping.h"
 #include "note/NoteDocumentExporter.h"
 #include "pdf/PageRenderer.h"
 #include "reader/PageLayout.h"
@@ -595,16 +597,7 @@ NoteEditDialog *ReaderWorkspace::excerptTarget(ExcerptTarget target, const QStri
 
 static QString quoteExcerpt(const QString &text)
 {
-    QString escaped = text;
-    escaped.replace('\\', QStringLiteral("\\\\"));
-    escaped.replace('$', QStringLiteral("\\$"));
-    escaped.replace('#', QStringLiteral("\\#"));
-    escaped.replace('*', QStringLiteral("\\*"));
-    escaped.replace('`', QStringLiteral("\\`"));
-    QStringList lines = escaped.split('\n');
-    for (QString &line : lines)
-        line.prepend(QStringLiteral("> "));
-    return lines.join('\n');
+    return MarkdownText::quoteBlock(text);
 }
 
 void ReaderWorkspace::insertTextExcerpt(ExcerptTarget target)
@@ -2106,30 +2099,6 @@ void ReaderWorkspace::exportBookMarkdown(const QString &directory, QString *erro
     std::function<bool(const QString &, const QDir &, const QString &)> writeGroup =
         [&](const QString &parentId, const QDir &dir, const QString &assetPrefix) {
             QStringList childIds = m_session->noteTree().childIds(parentId);
-            const int sortMode = m_noteSortCombo ? m_noteSortCombo->currentIndex() : 0;
-            if (sortMode == 1) {
-                std::sort(childIds.begin(), childIds.end(), [this](const QString &a, const QString &b) {
-                    const NoteTreeNode *na = m_session->noteTree().findNode(a);
-                    const NoteTreeNode *nb = m_session->noteTree().findNode(b);
-                    const QString ta = na && na->type == NoteNodeType::Note && m_session->note(na->noteId)
-                                           ? m_session->note(na->noteId)->displayTitle()
-                                           : (na ? na->title : QString());
-                    const QString tb = nb && nb->type == NoteNodeType::Note && m_session->note(nb->noteId)
-                                           ? m_session->note(nb->noteId)->displayTitle()
-                                           : (nb ? nb->title : QString());
-                    return QString::localeAwareCompare(ta, tb) < 0;
-                });
-            } else if (sortMode == 2) {
-                std::sort(childIds.begin(), childIds.end(), [this](const QString &a, const QString &b) {
-                    const NoteTreeNode *na = m_session->noteTree().findNode(a);
-                    const NoteTreeNode *nb = m_session->noteTree().findNode(b);
-                    const Note *noteA = na && na->type == NoteNodeType::Note ? m_session->note(na->noteId) : nullptr;
-                    const Note *noteB = nb && nb->type == NoteNodeType::Note ? m_session->note(nb->noteId) : nullptr;
-                    if (noteA && noteB)
-                        return noteA->modifiedAt > noteB->modifiedAt;
-                    return noteA != nullptr;
-                });
-            }
             for (const QString &nodeId : childIds) {
                 const NoteTreeNode *node = m_session->noteTree().findNode(nodeId);
                 if (!node)
@@ -2166,7 +2135,7 @@ void ReaderWorkspace::exportBookMarkdown(const QString &directory, QString *erro
                     }
                     QTextStream stream(&file);
                     stream.setEncoding(QStringConverter::Utf8);
-                    stream << "# " << note->displayTitle() << "\n\n"
+                    stream << "# " << MarkdownText::escapeHeading(note->displayTitle()) << "\n\n"
                            << body;
                     if (!note->markdown.endsWith(QLatin1Char('\n')))
                         stream << '\n';
@@ -3461,19 +3430,37 @@ void ReaderWorkspace::insertImageIntoNote()
         tr("图片 (*.png *.jpg *.jpeg *.webp *.gif *.bmp);;所有文件 (*)"));
     if (path.isEmpty())
         return;
+    const QFileInfo fileInfo(path);
+    if (!fileInfo.isFile() || fileInfo.size() > 20 * 1024 * 1024) {
+        showStatus(tr("图片必须小于 20 MiB"));
+        return;
+    }
     QImageReader reader(path);
     reader.setAutoTransform(true);
+    const QSize declared = reader.size();
+    if (!declared.isValid() || !MarkdownRenderer::isUsableImageSize(declared.width(), declared.height())) {
+        showStatus(tr("图片尺寸或像素数超过限制（最长边 8000 像素，且不超过 4000 万像素）"));
+        return;
+    }
     const QImage image = reader.read();
     if (image.isNull()) {
         showStatus(tr("无法读取图片：%1").arg(reader.errorString()));
         return;
     }
+    if (!MarkdownRenderer::isUsableImageSize(image.width(), image.height())) {
+        showStatus(tr("图片尺寸或像素数超过限制（最长边 8000 像素，且不超过 4000 万像素）"));
+        return;
+    }
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly) || file.size() > 20 * 1024 * 1024) {
+    if (!file.open(QIODevice::ReadOnly)) {
         showStatus(tr("图片必须小于 20 MiB"));
         return;
     }
     const QByteArray bytes = file.readAll();
+    if (bytes.size() > 20 * 1024 * 1024) {
+        showStatus(tr("图片必须小于 20 MiB"));
+        return;
+    }
     const QString extension = QFileInfo(path).suffix().toLower();
     QString relative;
     QString error;
@@ -3767,6 +3754,7 @@ void ReaderWorkspace::refreshSearchResults(const QList<int> &pages)
         return first;
     };
     const auto &matches = m_search->matches();
+    const QString query = m_searchEdit ? m_searchEdit->text().trimmed() : QString();
     QSet<int> changed;
     for (int page : pages) {
         const auto entry = matches.constFind(page);
@@ -3789,12 +3777,34 @@ void ReaderWorkspace::refreshSearchResults(const QList<int> &pages)
                 delete old;
             }
             const auto &link = links.at(index);
-            QString excerpt = link.contextBefore() + link.contextAfter();
-            excerpt.replace(QChar::ObjectReplacementCharacter, QLatin1Char(' '));
-            excerpt.replace(QChar(0x23CE), QLatin1Char(' '));
-            excerpt.replace(controls, QStringLiteral(" "));
+            const auto cleanContext = [&](QString value) {
+                value.replace(QChar::ObjectReplacementCharacter, QLatin1Char(' '));
+                value.replace(QChar(0x23CE), QLatin1Char(' '));
+                value.replace(controls, QStringLiteral(" "));
+                return value.simplified();
+            };
+            const QString before = cleanContext(link.contextBefore());
+            const QString after = cleanContext(link.contextAfter());
+            QString shownQuery = query.simplified();
+            if (shownQuery.size() > 46)
+                shownQuery = shownQuery.left(45) + QStringLiteral("…");
+            const int remaining = qMax(0, 90 - int(shownQuery.size()));
+            const int beforeBudget = qMin(int(before.size()), qMin(30, remaining / 2));
+            QString excerpt;
+            if (!before.isEmpty() && beforeBudget > 0) {
+                excerpt += beforeBudget < before.size()
+                    ? QStringLiteral("…") + before.right(qMax(0, beforeBudget - 1))
+                    : before;
+            }
+            excerpt += shownQuery;
+            const int afterBudget = qMin(int(after.size()), remaining - (excerpt.size() - shownQuery.size()));
+            if (!after.isEmpty() && afterBudget > 0) {
+                excerpt += afterBudget < after.size()
+                    ? after.left(qMax(0, afterBudget - 1)) + QStringLiteral("…")
+                    : after;
+            }
             auto *item = new QListWidgetItem(
-                tr("第 %1 页  %2").arg(page + 1).arg(excerpt.simplified().left(90)));
+                tr("第 %1 页  %2").arg(page + 1).arg(excerpt.left(90)));
             item->setData(Qt::UserRole, key);
             item->setData(Qt::UserRole + 1, page);
             item->setData(Qt::UserRole + 2, index);

@@ -85,6 +85,30 @@ void paintHighlighter(QPainter &painter, const Annotation &annotation,
 
     const QSize maskSize(qMax(1, qCeil(maskRect.width() * devicePixelRatio)),
                          qMax(1, qCeil(maskRect.height() * devicePixelRatio)));
+    constexpr qint64 MaxMaskPixels = 16LL * 1024 * 1024;
+    if (qint64(maskSize.width()) * maskSize.height() > MaxMaskPixels) {
+        // Extremely zoomed or high-DPI viewports: fall back to a direct vector
+        // stroke instead of allocating a viewport-sized mask for every repaint.
+        painter.save();
+        painter.setClipRect(pageRectInView);
+        painter.setOpacity(qBound<qreal>(0.0, annotation.style.opacity, 1.0));
+        painter.setCompositionMode(compositionMode(annotation.style.blend));
+        painter.setWorldTransform(pageToView);
+        QPen fallback(annotation.style.strokeColor, penWidth);
+        fallback.setCapStyle(Qt::RoundCap);
+        fallback.setJoinStyle(Qt::RoundJoin);
+        if (annotation.path.size() == 1) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(annotation.style.strokeColor);
+            painter.drawEllipse(annotation.path.first(), penWidth / 2.0, penWidth / 2.0);
+        } else {
+            painter.setPen(fallback);
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPath(path);
+        }
+        painter.restore();
+        return;
+    }
     QImage mask(maskSize, QImage::Format_ARGB32_Premultiplied);
     mask.setDevicePixelRatio(devicePixelRatio);
     mask.fill(Qt::transparent);

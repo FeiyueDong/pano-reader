@@ -531,7 +531,15 @@ bool LibraryManager::deletePermanently(const QString &bookId, QString *errorMess
         // book. Moving that directory into quarantine would break the binding.
         for (const BookRecord &other : m_data.books) {
             BookDocument binding;
-            if (!loadBookDocument(other, &binding, nullptr) || binding.mode != ImportMode::Reference)
+            if (!loadBookDocument(other, &binding, nullptr)) {
+                // An unreadable manifest may still be a reference into this directory.
+                // Fail closed instead of deleting a PDF another book may depend on.
+                if (errorMessage)
+                    *errorMessage = QStringLiteral("无法验证另一本书籍的源文件绑定，已停止永久删除：%1")
+                                        .arg(other.directory);
+                return false;
+            }
+            if (binding.mode != ImportMode::Reference)
                 continue;
             const QString override = m_store->sourceOverride(other.id);
             if (isPathInside(binding.sourcePath, directory)

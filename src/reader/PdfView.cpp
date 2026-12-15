@@ -1125,8 +1125,11 @@ void PdfView::paintEvent(QPaintEvent *event)
             continue;
         const QTransform pageToView = pageToViewTransform(annotation.pageIndex);
         const QRectF pageViewRect = pageRectInView(annotation.pageIndex);
+        const QRectF visiblePageRect = pageViewRect.intersected(QRectF(viewport()->rect()));
+        if (visiblePageRect.isEmpty())
+            continue;
         const auto image = imageForAnnotation(annotation);
-        AnnotationRenderer::paint(painter, annotation, pageToView, pageViewRect, devicePixelRatioF(), image);
+        AnnotationRenderer::paint(painter, annotation, pageToView, visiblePageRect, devicePixelRatioF(), image);
         if (tracing) {
             ++annotationsDrawn;
             if (!image.isNull()) {
@@ -1146,9 +1149,11 @@ void PdfView::paintEvent(QPaintEvent *event)
                                          || m_dragMode == DragMode::ResizeAnnotation)
                                         && m_draft.pageIndex >= 0;
     if (previewingNewStroke || previewingEditedObject) {
+        const QRectF previewRect = pageRectInView(m_draft.pageIndex)
+                                       .intersected(QRectF(viewport()->rect()));
         AnnotationRenderer::paint(painter, m_draft,
                                   pageToViewTransform(m_draft.pageIndex),
-                                  pageRectInView(m_draft.pageIndex), devicePixelRatioF(),
+                                  previewRect, devicePixelRatioF(),
                                   imageForAnnotation(m_draft));
     }
 
@@ -2793,7 +2798,19 @@ bool PdfView::pasteAnnotation(const QPointF &viewPos)
 
     const QRectF bounds = annotation.bounds();
     annotation.pageIndex = page;
-    annotation.translate(point - bounds.center());
+    const QSizeF pageSize = m_pageSizes.value(page);
+    QPointF delta = point - bounds.center();
+    if (bounds.width() <= pageSize.width())
+        delta.setX(qBound(-bounds.left(), delta.x(), pageSize.width() - bounds.right()));
+    else
+        delta.setX(-bounds.left());
+    if (bounds.height() <= pageSize.height())
+        delta.setY(qBound(-bounds.top(), delta.y(), pageSize.height() - bounds.bottom()));
+    else
+        delta.setY(-bounds.top());
+    annotation.translate(delta);
+    if (!requestAnnotationEdit())
+        return false;
     annotation.id = newAnnotationId();
     annotation.createdAt = nowIsoUtc();
     annotation.modifiedAt = annotation.createdAt;

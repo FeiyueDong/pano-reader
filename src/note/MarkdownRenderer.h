@@ -33,6 +33,14 @@ struct MarkdownRenderResult
 class MarkdownRenderer
 {
 public:
+    static constexpr int MaxImageEdge = 8000;
+    static constexpr qint64 MaxImagePixels = 40000000;
+    static bool isUsableImageSize(int width, int height)
+    {
+        return width > 0 && height > 0 && width <= MaxImageEdge && height <= MaxImageEdge
+               && qint64(width) * height <= MaxImagePixels;
+    }
+
     static MarkdownRenderResult render(const QString &markdown, const QString &baseDirectory,
                                        qreal fontPt = 11.0,
                                        const QColor &textColor = QColor(QStringLiteral("#20242b")));

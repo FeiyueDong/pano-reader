@@ -9,7 +9,9 @@
 #include "miniz.h"
 
 #include <QDir>
+#include <QColor>
 #include <QFile>
+#include <QImage>
 #include <QJsonObject>
 #include <QTemporaryDir>
 #include <QTextStream>
@@ -89,10 +91,9 @@ int main()
     const QString bookDir = temp.path();
     check(QDir(bookDir).mkpath(QStringLiteral("assets")), "create book assets");
     const QString imagePath = QDir(bookDir).filePath(QStringLiteral("assets/img.png"));
-    QFile image(imagePath);
-    check(image.open(QIODevice::WriteOnly), "create image");
-    image.write("PNG");
-    image.close();
+    QImage image(8, 8, QImage::Format_ARGB32_Premultiplied);
+    image.fill(QColor(QStringLiteral("#336699")));
+    check(image.save(imagePath, "PNG"), "create image");
 
     QFile unrelated(QDir(bookDir).filePath(QStringLiteral("assets/unrelated.png")));
     check(unrelated.open(QIODevice::WriteOnly) && unrelated.write("other note") > 0,
@@ -198,6 +199,17 @@ int main()
     check(!missing, "missing referenced asset rejects report publish");
     check(QFile::exists(QDir(NoteDocumentExporter::reportDirectory(bookDir))
                             .filePath(QStringLiteral("report.md"))), "old report retained on failure");
+
+    QFile broken(QDir(bookDir).filePath(QStringLiteral("assets/broken.png")));
+    check(broken.open(QIODevice::WriteOnly) && broken.write("not an image") > 0,
+          "create broken image fixture");
+    broken.close();
+    check(!NoteDocumentExporter::publishReport(
+              bookDir, QStringLiteral("![broken](assets/broken.png)\n"), &reportDir, &error),
+          "undecodable image rejects report publish");
+    check(!NoteDocumentExporter::publishReport(
+              bookDir, QStringLiteral("![remote](https://example.com/a.png)\n"), &reportDir, &error),
+          "external image rejects report publish");
 
     std::fprintf(stderr, failures ? "report probe failed (%d failures)\n" : "report probe passed\n",
                  failures);

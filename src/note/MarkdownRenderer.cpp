@@ -364,8 +364,7 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
                     QImageReader reader(path);
                     reader.setAutoTransform(true);
                     const QImage image = reader.read();
-                    if (image.isNull() || image.width() > 8000 || image.height() > 8000
-                        || qint64(image.width()) * image.height() > 40000000) {
+                    if (image.isNull() || !isUsableImageSize(image.width(), image.height())) {
                         ++result.missingImages;
                         result.warnings.append(QStringLiteral("图片无法解码或尺寸过大：%1").arg(src));
                         replaced += QStringLiteral("<span class=\"asset-missing\">[图片无法解码：%1]</span>")

@@ -41,6 +41,7 @@
 #include "annotation/Annotation.h"
 #include "document/DocumentSession.h"
 #include "note/MarkdownPreview.h"
+#include "note/MarkdownEscaping.h"
 #include "note/MarkdownRenderer.h"
 #include "reader/PdfView.h"
 
@@ -415,18 +416,7 @@ bool NoteEditDialog::openNewNote(const QString &parentGroupId, const QString &an
         if (const Annotation *annotation = m_session->view()->annotations()->find(annotationId)) {
             const QString excerpt = annotation->text.trimmed();
             if (!excerpt.isEmpty()) {
-                QString quoted;
-                const QStringList lines = excerpt.split(QLatin1Char('\n'));
-                for (const QString &line : lines) {
-                    QString escaped;
-                    for (const QChar ch : line) {
-                        if (QStringLiteral("\\`*_{}[]()#+-.!>|$").contains(ch))
-                            escaped += QLatin1Char('\\');
-                        escaped += ch;
-                    }
-                    quoted += QStringLiteral("> ") + escaped + QLatin1Char('\n');
-                }
-                m_note.markdown = quoted + QLatin1Char('\n');
+                m_note.markdown = MarkdownText::quoteBlock(excerpt) + QStringLiteral("\n\n");
             }
         }
     }
@@ -805,13 +795,18 @@ void NoteEditDialog::insertAssetMarkdown(const QString &relativePath, const QStr
     if (relativePath.isEmpty())
         return;
     m_draftAssets.insert(relativePath);
-    insertMarkdown(QStringLiteral("![%1](%2)\n").arg(altText, relativePath));
+    insertMarkdown(QStringLiteral("![%1](%2)\n").arg(MarkdownText::escapeInline(altText), relativePath));
 }
 
 void NoteEditDialog::insertImageData(const QImage &image)
 {
     if (image.isNull() || !m_session)
         return;
+    if (!MarkdownRenderer::isUsableImageSize(image.width(), image.height())) {
+        QMessageBox::warning(this, tr("插入图片失败"),
+                             tr("图片尺寸或像素数超过限制（最长边 8000 像素，且不超过 4000 万像素）"));
+        return;
+    }
     QByteArray bytes;
     QBuffer buffer(&bytes);
     buffer.open(QIODevice::WriteOnly);

@@ -221,17 +221,25 @@ bool NoteTree::removeNode(const QString &id, bool promoteChildren, QString *erro
     }
 
     const QString parentId = node.parentId;
-    QVector<QString> promoted;
+    QVector<const NoteTreeNode *> children;
     for (const NoteTreeNode &child : m_nodes) {
-        if (child.parentId == id) {
-            if (!promoteChildren) {
-                if (error)
-                    *error = QStringLiteral("分组非空，不能直接删除。");
-                return false;
-            }
-            promoted.append(child.id);
-        }
+        if (child.parentId == id)
+            children.append(&child);
     }
+    if (!children.isEmpty() && !promoteChildren) {
+        if (error)
+            *error = QStringLiteral("分组非空，不能直接删除。");
+        return false;
+    }
+    std::stable_sort(children.begin(), children.end(), [](const NoteTreeNode *a, const NoteTreeNode *b) {
+        if (a->order != b->order)
+            return a->order < b->order;
+        return a->id < b->id;
+    });
+    QVector<QString> promoted;
+    promoted.reserve(children.size());
+    for (const NoteTreeNode *child : children)
+        promoted.append(child->id);
     m_nodes.removeAt(index);
     int order = nextOrder(parentId);
     for (const QString &childId : promoted) {

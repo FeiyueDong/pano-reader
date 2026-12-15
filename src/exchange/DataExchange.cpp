@@ -179,7 +179,8 @@ bool checkReading(const QString &directory, const QString &id, QSet<QString> *re
 }
 
 bool checkBookmarks(const QString &directory, const QString &id, bool *protectedReading,
-                    QStringList *warnings, QString *error, QByteArray *digest = nullptr)
+                    QStringList *warnings, QString *error, QByteArray *digest = nullptr,
+                    int pageCount = -1)
 {
     const QString path = QDir(directory).filePath(BookmarksFile);
     if (!hasEntry(path))
@@ -193,6 +194,14 @@ bool checkBookmarks(const QString &directory, const QString &id, bool *protected
     if (!LibraryStore::validateBookmarkEntries(root.value(QStringLiteral("bookmarks")), nullptr)) {
         warnings->append(QStringLiteral("%1：保留受保护的原始书签文件。").arg(id));
         *protectedReading = true;
+    } else if (pageCount >= 0) {
+        for (const auto &entry : root.value(QStringLiteral("bookmarks")).toArray()) {
+            if (entry.toObject().value(QStringLiteral("page_index")).toInt(-1) >= pageCount) {
+                warnings->append(QStringLiteral("%1：书签页码超出现有 PDF，已保留受保护的原始书签文件。").arg(id));
+                *protectedReading = true;
+                break;
+            }
+        }
     }
     return true;
 }
@@ -351,8 +360,22 @@ bool validatePackageBook(const QDir &stage, const QJsonObject &description, bool
     }
 
     QSet<QString> references;
-    if (!checkReading(book->directory, id, &references, &book->protectedReading, &book->warnings, error)
-        || !checkBookmarks(book->directory, id, &book->protectedReading, &book->warnings, error))
+    QVector<QSizeF> pageSizes;
+    if (full) {
+        QPdfDocument pdf;
+        pdf.load(stage.filePath(pdfPath.toString()));
+        if (pdf.error() != QPdfDocument::Error::None || pdf.pageCount() <= 0)
+            return fail(error, QStringLiteral("无法读取完整包中的 PDF 以校验阅读数据：%1").arg(directory));
+        pageSizes.reserve(pdf.pageCount());
+        for (int page = 0; page < pdf.pageCount(); ++page)
+            pageSizes.append(pdf.pagePointSize(page));
+    }
+    const QSizeF *pages = pageSizes.isEmpty() ? nullptr : pageSizes.constData();
+    const int pageCount = pageSizes.isEmpty() ? -1 : int(pageSizes.size());
+    if (!checkReading(book->directory, id, &references, &book->protectedReading, &book->warnings, error,
+                      pages, pageCount)
+        || !checkBookmarks(book->directory, id, &book->protectedReading, &book->warnings, error,
+                           nullptr, pageCount))
         return false;
 
     QJsonObject binding = raw.value(QStringLiteral("source")).toObject();
@@ -1036,7 +1059,8 @@ DataCheck DataExchange::check(const ExchangeSnapshot &snapshot, bool full, bool 
         }
         QStringList bookmarkWarnings;
         bool protectedBookmarks = false;
-        if (!checkBookmarks(absolute, book.id, &protectedBookmarks, &bookmarkWarnings, &reason))
+        if (!checkBookmarks(absolute, book.id, &protectedBookmarks, &bookmarkWarnings, &reason, nullptr,
+                            sizes.isEmpty() ? -1 : int(sizes.size())))
             bookmarkWarnings.append(reason);
         for (const auto &message : std::as_const(bookmarkWarnings)) {
             addIssue(result, snapshot, book.id, QStringLiteral("bookmarks.validation"), DataSeverity::Warning,
