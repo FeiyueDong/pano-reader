@@ -39,6 +39,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace pano {
@@ -98,6 +99,18 @@ QColor withAlpha(QColor color, int alpha)
     return color;
 }
 
+// Geometry that a drag or a handle resize is allowed to change.  A release
+// that did not actually move the object must never produce an undo entry.
+bool sameAnnotationGeometry(const Annotation &a, const Annotation &b)
+{
+    return a.type == b.type && a.pageIndex == b.pageIndex && a.rect == b.rect
+        && a.p1 == b.p1 && a.p2 == b.p2 && a.path == b.path && a.polygons == b.polygons;
+}
+
+// A press and release within this many view pixels is treated as a click even
+// when the platform reports a tiny pointer jitter.
+constexpr qreal kAnnotationDragSlopPx = 3.0;
+
 } // namespace
 
 PdfView::PdfView(QWidget *parent)
@@ -147,6 +160,11 @@ PdfView::PdfView(QWidget *parent)
         viewport()->update();
         emit annotationsChanged();
     });
+    // Full-snapshot reading commands are large; keep the history bounded.
+    m_undoStack.setUndoLimit(200);
+    // One 128 MiB raster budget per open book added up quickly with several
+    // tabs; keep a smaller per-view budget while retaining LRU reuse.
+    m_renderer.setCacheLimit(64LL * 1024 * 1024);
 
     viewport()->setCursor(Qt::ArrowCursor);
 }
@@ -204,7 +222,9 @@ void PdfView::initializeDocumentView(const InitialViewState &initial)
     m_pageSizes.reserve(m_document.pageCount());
     for (int i = 0; i < m_document.pageCount(); ++i) {
         QSizeF size = m_document.pagePointSize(i);
-        if (size.width() <= 0.0 || size.height() <= 0.0)
+        if (!std::isfinite(size.width()) || !std::isfinite(size.height())
+            || size.width() <= 0.0 || size.height() <= 0.0
+            || size.width() > 1000000.0 || size.height() > 1000000.0)
             size = QSizeF(595.0, 842.0);
         m_pageSizes.append(size);
     }
@@ -288,6 +308,21 @@ void PdfView::closeDocument()
     m_selectedId.clear();
     m_textSelection.reset();
     m_textSelectionPage = -1;
+    m_regionSelection = QRectF();
+    m_regionSelectionPage = -1;
+    m_regionCapture = false;
+    m_multiActive = false;
+    m_multiPoints.clear();
+    m_multiPage = -1;
+    m_draft = Annotation();
+    m_editId.clear();
+    m_resizeHandle = -1;
+    m_dragPage = -1;
+    m_textSelecting = false;
+    m_searchHighlights.clear();
+    m_searchCurrentPage = -1;
+    m_searchCurrentRects.clear();
+    m_textHitValid = false;
     m_dragMode = DragMode::None;
     m_document.close();
     m_pageSizes.clear();
@@ -961,12 +996,24 @@ void PdfView::applyStyleToAnnotation(const QString &annotationId, const Annotati
     const Annotation *annotation = m_annotations.find(annotationId);
     if (!annotation)
         return;
+    // Style controls clamp their input to the editable range (5% opacity,
+    // 0.25 pt).  A historical annotation may hold a legal value below that
+    // range (the schema allows 0..1 and any positive width); when the control
+    // still shows its clamped minimum, the user did not touch that field, so
+    // preserve the stored value instead of silently rewriting it.
+    AnnotationStyle requested = style;
+    if (annotation->style.opacity < 0.05 && qAbs(requested.opacity - 0.05) < 1e-9)
+        requested.opacity = annotation->style.opacity;
+    if (annotation->style.strokeWidthPt < 0.25
+        && qAbs(requested.strokeWidthPt - 0.25) < 1e-6)
+        requested.strokeWidthPt = annotation->style.strokeWidthPt;
+    if (annotation->style.strokeColor.alpha() == 0 && requested.strokeColor.alpha() == 255
+        && requested.strokeColor.rgb() == annotation->style.strokeColor.rgb())
+        requested.strokeColor.setAlpha(0);
     Annotation after = *annotation;
-    after.style = style;
-    after.style.opacity = qBound(0.05, after.style.opacity, 1.0);
-    after.style.strokeWidthPt = qBound(0.25, after.style.strokeWidthPt, 200.0);
-    if (after.style.strokeColor.alpha() == 0)
-        after.style.strokeColor.setAlpha(255);
+    after.style = requested;
+    after.style.opacity = qBound(0.0, after.style.opacity, 1.0);
+    after.style.strokeWidthPt = qBound(0.01, after.style.strokeWidthPt, 200.0);
     after.modifiedAt = nowIsoUtc();
     if (after.style.equals(annotation->style) || !requestAnnotationEdit())
         return;
@@ -1385,8 +1432,12 @@ void PdfView::updateScrollBars()
     const QSizeF content = m_layout.contentSize();
     const QSize view = viewport()->size();
     if (content.width() > 0.0 && content.height() > 0.0) {
-        horizontalScrollBar()->setRange(0, qMax(0, qCeil(content.width() - view.width())));
-        verticalScrollBar()->setRange(0, qMax(0, qCeil(content.height() - view.height())));
+        const auto boundedRange = [](qreal value) {
+            return int(qBound<qreal>(0.0, std::ceil(value),
+                                     qreal(std::numeric_limits<int>::max())));
+        };
+        horizontalScrollBar()->setRange(0, boundedRange(content.width() - view.width()));
+        verticalScrollBar()->setRange(0, boundedRange(content.height() - view.height()));
     } else {
         horizontalScrollBar()->setRange(0, 0);
         verticalScrollBar()->setRange(0, 0);
@@ -1614,6 +1665,7 @@ void PdfView::wheelEvent(QWheelEvent *event)
                     emit zoomModeChanged(m_zoomMode);
                 }
                 rebuildLayoutAndKeepAnchor(target, m_layout.rotation(), event->position());
+                m_initialView.reset();
                 emit zoomChanged(m_layout.zoom());
             }
             m_wheelAngleAccum = 0;
@@ -1743,7 +1795,7 @@ void PdfView::keyPressEvent(QKeyEvent *event)
         event->accept();
         return;
     }
-    if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
+    if (event->key() == Qt::Key_Backspace) {
         if (m_tool == Tool::Select) {
             deleteSelected();
             event->accept();
@@ -1814,6 +1866,12 @@ void PdfView::mousePressEvent(QMouseEvent *event)
     m_dragMoved = false;
 
     if (pageIndex < 0) {
+        if (m_tool == Tool::Hand) {
+            // Start the pan from this press point too; otherwise the first
+            // move after pressing outside a page jumps by the stale offset.
+            m_handLastView = viewPos;
+            viewport()->setCursor(Qt::ClosedHandCursor);
+        }
         if (m_tool == Tool::Select) {
             selectAnnotation(QString());
             clearTemporarySelections();
@@ -2582,6 +2640,10 @@ bool PdfView::cancelTransientInteraction()
         return true;
     }
     if (m_dragMode != DragMode::None || m_multiActive) {
+        // Esc during a region/text drag cancels the gesture itself: the
+        // in-progress selection must not survive as if it had been completed.
+        if (m_dragMode == DragMode::TextSelection || m_dragMode == DragMode::RegionSelection)
+            clearTemporarySelections();
         m_dragMode = DragMode::None;
         m_multiActive = false;
         m_multiPoints.clear();
@@ -3251,6 +3313,15 @@ void PdfView::updateAnnotationDrag(const QPointF &viewPos)
 {
     if (m_editId.isEmpty() || m_dragPage < 0)
         return;
+    // A click on a resize handle (or on an object) must not rewrite the stored
+    // geometry.  Movement is measured in view pixels so the threshold is the
+    // same at every zoom level and for every resize branch below.
+    if ((viewPos - m_dragStartView).manhattanLength() < kAnnotationDragSlopPx) {
+        m_draft = m_editOriginal;
+        m_dragMoved = false;
+        viewport()->update();
+        return;
+    }
     const QPointF point = clampToPage(viewToPage(viewPos, m_dragPage), m_dragPage);
 
     if (m_dragMode == DragMode::DragAnnotation) {
@@ -3347,7 +3418,8 @@ void PdfView::updateAnnotationDrag(const QPointF &viewPos)
 
 void PdfView::finishAnnotationDrag()
 {
-    const bool changed = m_dragMoved && !m_editId.isEmpty();
+    const bool changed = m_dragMoved && !m_editId.isEmpty()
+        && !sameAnnotationGeometry(m_draft, m_editOriginal);
     if (changed && requestAnnotationEdit()) {
         m_draft.modifiedAt = nowIsoUtc();
         m_undoStack.push(new ModifyAnnotationCommand(&m_annotations, m_editOriginal, m_draft));

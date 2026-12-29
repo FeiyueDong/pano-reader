@@ -101,6 +101,8 @@ public:
     const Note *note(const QString &noteId) const;
 
     bool commitNoteDraft(const NoteDraft &draft, QString *noteId, QString *errorMessage);
+    bool undoReadingEdit(QString *errorMessage = nullptr);
+    bool redoReadingEdit(QString *errorMessage = nullptr);
     bool deleteAnnotationAndNote(const QString &annotationId, QString *errorMessage);
     bool createNote(Note note, const QString &parentGroupId, QString *noteId,
                     QString *errorMessage);

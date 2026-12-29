@@ -101,10 +101,10 @@ void NoteReviewWindow::buildUi()
     toolbar->addWidget(m_searchEdit);
     m_searchLabel = new QLabel(QStringLiteral("0 / 0"), toolbar);
     toolbar->addWidget(m_searchLabel);
-    auto *prev = toolbar->addAction(IconManager::instance()->icon(QStringLiteral("chevron-right"), QColor(), 16),
+    auto *prev = toolbar->addAction(IconManager::instance()->icon(QStringLiteral("chevron-left"), 16),
                                     tr("上一处"));
     prev->setToolTip(tr("上一处匹配 (Shift+F3)"));
-    auto *next = toolbar->addAction(IconManager::instance()->icon(QStringLiteral("chevron-right"), QColor(), 16),
+    auto *next = toolbar->addAction(IconManager::instance()->icon(QStringLiteral("chevron-right"), 16),
                                     tr("下一处"));
     next->setToolTip(tr("下一处匹配 (F3)"));
     connect(prev, &QAction::triggered, this, [this] { stepSearch(false); });

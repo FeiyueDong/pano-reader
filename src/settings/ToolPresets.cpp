@@ -284,6 +284,7 @@ QString ToolPresets::filePath()
 bool ToolPresets::load(QString *warningMessage, QByteArray *digest)
 {
     resetAll();
+    m_loadedRoot = {};
     const QFileInfo info(filePath());
     if (!info.exists() && !info.isSymLink())
         return true;
@@ -296,6 +297,7 @@ bool ToolPresets::load(QString *warningMessage, QByteArray *digest)
             *warningMessage = QStringLiteral("工具预设已保护，暂用内置默认值：%1。%2").arg(path, error);
         return false;
     }
+    m_loadedRoot = object;
     m_eraserRadius = qBound(4, object.value(QStringLiteral("eraser_radius")).toInt(12), 25);
     const QJsonObject presets = object.value(QStringLiteral("presets")).toObject();
     for (auto it = presets.begin(); it != presets.end(); ++it) {
@@ -349,46 +351,25 @@ bool ToolPresets::loadExchangeJson(const QJsonObject &root, QString *error)
             *error = QStringLiteral("工具偏好字段无效：%1").arg(field);
         return false;
     };
-    const int radius = root.value(QStringLiteral("eraser_radius")).toInt(-1);
     if (!checkHeader(root, QStringLiteral("pano-tool-presets"), error))
         return false;
-    if (!root.value(QStringLiteral("presets")).isObject()
-        || !root.value(QStringLiteral("quick_colors")).isObject() || radius < 4 || radius > 25)
+    const QJsonValue radiusValue = root.value(QStringLiteral("eraser_radius"));
+    const int radius = radiusValue.isUndefined() ? 12 : radiusValue.toInt(-1);
+    if ((!root.value(QStringLiteral("presets")).isUndefined() && !root.value(QStringLiteral("presets")).isObject())
+        || (!root.value(QStringLiteral("quick_colors")).isUndefined() && !root.value(QStringLiteral("quick_colors")).isObject())
+        || radius < 4 || radius > 25)
         return invalid(QStringLiteral("tools"));
     ToolPresets candidate;
     candidate.setEraserRadius(radius);
+    // Import deliberately uses the same tolerance as the runtime loader:
+    // unknown tools/fields and short or long quick-color arrays are ignored
+    // or padded instead of making an otherwise valid local tools.json
+    // unimportable.
     const auto presets = root.value(QStringLiteral("presets")).toObject();
-    const QSet<QString> known{
-        QStringLiteral("stroke_color"), QStringLiteral("stroke_width_pt"), QStringLiteral("fill_color"),
-        QStringLiteral("opacity"), QStringLiteral("blend_mode"), QStringLiteral("line_style"),
-        QStringLiteral("stroke_enabled"), QStringLiteral("start_ending"), QStringLiteral("end_ending"),
-        QStringLiteral("font_family"), QStringLiteral("font_size_pt"), QStringLiteral("text_alignment"),
-        QStringLiteral("text_color")
-    };
     for (auto it = presets.constBegin(); it != presets.constEnd(); ++it) {
         if (!isValidToolId(it.key()) || !it.value().isObject())
-            return invalid(it.key());
+            continue;
         const auto styleObject = it.value().toObject();
-        const auto fill = styleObject.value(QStringLiteral("fill_color"));
-        BlendMode blend;
-        LineEnding ending;
-        const double width = styleObject.value(QStringLiteral("stroke_width_pt")).toDouble(-1);
-        const double opacity = styleObject.value(QStringLiteral("opacity")).toDouble(-1);
-        if (!QColor(styleObject.value(QStringLiteral("stroke_color")).toString()).isValid()
-            || (!fill.isNull() && !QColor(fill.toString()).isValid())
-            || width < 0.25 || width > 200 || opacity < 0.05 || opacity > 1
-            || !styleObject.value(QStringLiteral("stroke_enabled")).isBool()
-            || !blendModeFromString(styleObject.value(QStringLiteral("blend_mode")).toString(), &blend)
-            || !lineStyleFromString(styleObject.value(QStringLiteral("line_style")).toString(), nullptr))
-            return invalid(it.key());
-        for (const QString &key : styleObject.keys()) {
-            if (!known.contains(key))
-                return invalid(it.key() + QLatin1Char('/') + key);
-        }
-        for (const QString &key : {QStringLiteral("start_ending"), QStringLiteral("end_ending")}) {
-            if (styleObject.contains(key) && !lineEndingFromString(styleObject.value(key).toString(), &ending))
-                return invalid(key);
-        }
         AnnotationStyle style;
         if (!styleFromJson(styleObject, &style))
             return invalid(it.key());
@@ -396,14 +377,13 @@ bool ToolPresets::loadExchangeJson(const QJsonObject &root, QString *error)
     }
     const auto allColors = root.value(QStringLiteral("quick_colors")).toObject();
     for (auto it = allColors.constBegin(); it != allColors.constEnd(); ++it) {
+        if (!isValidToolId(it.key()) || !it.value().isArray())
+            continue;
         const auto colors = it.value().toArray();
-        if (!isValidToolId(it.key()) || !it.value().isArray() || colors.size() != 7)
-            return invalid(it.key());
-        for (int i = 0; i < colors.size(); ++i) {
+        for (int i = 0; i < colors.size() && i < 7; ++i) {
             const QColor color(colors.at(i).toString());
-            if (!color.isValid())
-                return invalid(it.key());
-            candidate.setQuickColor(it.key(), i, color);
+            if (color.isValid())
+                candidate.setQuickColor(it.key(), i, color);
         }
     }
     *this = std::move(candidate);
@@ -415,7 +395,43 @@ bool ToolPresets::save(QString *errorMessage, QByteArray *digest) const
     const QString path = filePath();
     if (!ensureDirectory(QFileInfo(path).absolutePath(), errorMessage))
         return false;
-    if (!writeJsonObjectAtomic(path, toJson(), errorMessage, digest))
+    QJsonObject root = m_loadedRoot;
+    writeHeader(root, QStringLiteral("pano-tool-presets"));
+    root.insert(QStringLiteral("eraser_radius"), m_eraserRadius);
+    QJsonObject presets = root.value(QStringLiteral("presets")).toObject();
+    const QSet<QString> styleKeys{
+        QStringLiteral("stroke_color"), QStringLiteral("stroke_width_pt"), QStringLiteral("fill_color"),
+        QStringLiteral("opacity"), QStringLiteral("blend_mode"), QStringLiteral("line_style"),
+        QStringLiteral("stroke_enabled"), QStringLiteral("start_ending"), QStringLiteral("end_ending"),
+        QStringLiteral("font_family"), QStringLiteral("font_size_pt"), QStringLiteral("text_alignment"),
+        QStringLiteral("text_color")
+    };
+    for (auto it = m_styles.constBegin(); it != m_styles.constEnd(); ++it) {
+        QJsonObject object = presets.value(it.key()).toObject();
+        const QJsonObject known = styleToJson(it.value(), it.key() == QLatin1String("text_box")
+                                                       || it.key() == QLatin1String("link"));
+        for (const QString &key : styleKeys) {
+            if (known.contains(key))
+                object.insert(key, known.value(key));
+            else
+                object.remove(key);
+        }
+        for (auto knownIt = known.constBegin(); knownIt != known.constEnd(); ++knownIt)
+            object.insert(knownIt.key(), knownIt.value());
+        presets.insert(it.key(), object);
+    }
+    root.insert(QStringLiteral("presets"), presets);
+    QJsonObject quick = root.value(QStringLiteral("quick_colors")).toObject();
+    for (auto it = m_quickColors.constBegin(); it != m_quickColors.constEnd(); ++it) {
+        QJsonArray colors = quick.value(it.key()).toArray();
+        while (colors.size() < it.value().size())
+            colors.append(QJsonValue());
+        for (int i = 0; i < it.value().size(); ++i)
+            colors[i] = it.value().at(i);
+        quick.insert(it.key(), colors);
+    }
+    root.insert(QStringLiteral("quick_colors"), quick);
+    if (!writeJsonObjectAtomic(path, root, errorMessage, digest))
         return false;
     return true;
 }

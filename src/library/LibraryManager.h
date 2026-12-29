@@ -46,8 +46,11 @@ struct PendingBookImport {
     QString detail;
     QByteArray recordFingerprint;
     QByteArray manifestFingerprint;
+    // False when the crash happened before the book directory and index were
+    // published.  The auxiliary record can then only be archived, never merged.
+    bool bodyPublished = false;
 
-    bool recoverable() const { return !manifestFingerprint.isEmpty(); }
+    bool recoverable() const { return !recordFingerprint.isEmpty(); }
 };
 
 enum class SourceMatchStatus { Unique, Ambiguous, Missing, Mismatch, ReadError };

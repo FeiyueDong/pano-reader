@@ -40,35 +40,38 @@ QIcon IconManager::icon(const QString &name, const QColor &color, int size)
         return cached.value();
 
     QSvgRenderer renderer;
-    if (QFile::exists(QStringLiteral(":/icons/icons/lucide/%1.svg").arg(name)))
+    const bool tintable = QFile::exists(QStringLiteral(":/icons/icons/lucide/%1.svg").arg(name));
+    if (tintable)
         renderer.load(QStringLiteral(":/icons/icons/lucide/%1.svg").arg(name));
     else
         renderer.load(QStringLiteral(":/icons/icons/pano/%1.svg").arg(name));
     if (!renderer.isValid())
         return QIcon();
 
-    auto render = [&](const QColor &tint) {
+    auto render = [&](const QColor &tint, qreal opacity) {
         const int scale = 2;
         QImage image(size * scale, size * scale, QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
         QPainter painter(&image);
         painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setOpacity(opacity);
         renderer.render(&painter, QRectF(0, 0, size * scale, size * scale));
-        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        painter.fillRect(image.rect(), tint);
+        if (tintable) {
+            painter.setOpacity(1.0);
+            painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+            painter.fillRect(image.rect(), tint);
+        }
         painter.end();
         image.setDevicePixelRatio(scale);
         return QPixmap::fromImage(image);
     };
 
     QIcon result;
-    result.addPixmap(render(color), QIcon::Normal);
-    QColor disabled = color;
-    disabled.setAlpha(100);
-    result.addPixmap(render(disabled), QIcon::Disabled);
-    QColor selected = color;
-    selected.setAlpha(230);
-    result.addPixmap(render(selected), QIcon::Selected);
+    // Brand SVGs under pano/ keep their original colours; only the Lucide
+    // glyph subset is tinted with the theme foreground colour.
+    result.addPixmap(render(color, 1.0), QIcon::Normal);
+    result.addPixmap(render(color, 0.40), QIcon::Disabled);
+    result.addPixmap(render(color, 0.90), QIcon::Selected);
     m_cache.insert(key, result);
     return result;
 }

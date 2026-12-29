@@ -161,8 +161,7 @@ BatchResult LibraryManager::importBook(const QString &path, ImportMode mode, boo
                                 document.sha256, document.sizeBytes, &result.detail, io)) {
             if (io.isCancelled())
                 result.outcome = BatchOutcome::Cancelled;
-            result.stop = result.detail.contains(QStringLiteral("磁盘空间不足"))
-                || !m_store->checkLibraryWrite(nullptr);
+            result.stop = m_store->storageExhausted() || !m_store->checkLibraryWrite(nullptr);
             cleanup();
             return result;
         }
@@ -325,20 +324,50 @@ QVector<PendingBookImport> LibraryManager::pendingBookImports() const
         if (!readImportRecord(root, pending.bookId, &record, &error)) {
             pending.detail = error.isEmpty()
                 ? tr("事务记录或路径无效。请保留原件并人工检查：%1").arg(file) : error;
-        } else if (!indexed || indexed->directory != record.directory
-                   || !loadBookDocument(*indexed, &document, nullptr)
-                   || document.id != pending.bookId) {
-            pending.detail = tr("无法确认主体已发布。请保留索引、目录及事务记录并人工检查：%1").arg(file);
-        } else {
+        } else if (indexed && indexed->directory == record.directory
+                   && loadBookDocument(*indexed, &document, nullptr)
+                   && document.id == pending.bookId) {
             pending.title = document.title;
+            pending.bodyPublished = true;
+            pending.recordFingerprint = record.fingerprint;
+            if (writeError.isEmpty())
+                pending.manifestFingerprint = document.fingerprint;
             pending.detail = writeError.isEmpty()
                 ? tr("书籍主体已发布。待核对辅助数据：%1。")
                       .arg(record.reading.valid && record.history.isValid() ? tr("阅读位置、阅读历史")
                          : record.reading.valid ? tr("阅读位置") : record.history.isValid() ? tr("阅读历史") : tr("无"))
                 : writeError;
-            pending.recordFingerprint = record.fingerprint;
-            if (writeError.isEmpty())
-                pending.manifestFingerprint = document.fingerprint;
+        } else if (!indexed) {
+            // The record is written before the directory is moved into books/
+            // and the index is committed. Inspect the published directory to
+            // decide whether publication can still be completed or the record
+            // has to be archived as never published.
+            const QFileInfo publishedDir(root.filePath(record.directory));
+            if (publishedDir.exists() || publishedDir.isSymLink()) {
+                BookRecord probe;
+                probe.id = pending.bookId;
+                probe.directory = record.directory;
+                if (!publishedDir.isDir() || publishedDir.isSymLink() || !safeImportPath(publishedDir)) {
+                    pending.detail = tr("已发布目录不安全，请保留索引、目录及事务记录并人工检查：%1").arg(file);
+                } else if (!loadBookDocument(probe, &document, nullptr)) {
+                    pending.detail = tr("书籍目录存在但无法核对，请保留索引、目录及事务记录并人工检查：%1").arg(file);
+                } else {
+                    pending.title = document.title;
+                    pending.bodyPublished = true;
+                    pending.recordFingerprint = record.fingerprint;
+                    if (writeError.isEmpty())
+                        pending.manifestFingerprint = document.fingerprint;
+                    pending.detail = tr("书籍目录已发布但索引尚未登记。可核对并重试完成登记。");
+                }
+            } else {
+                // Directory was never published. Nothing can be merged, but the
+                // stale record can be archived so it stops blocking exchange.
+                pending.recordFingerprint = record.fingerprint;
+                pending.bodyPublished = false;
+                pending.detail = tr("书籍主体尚未发布，可确认结束该待处理事项并归档原记录。");
+            }
+        } else {
+            pending.detail = tr("索引中的书籍与事务记录不一致，请保留索引、目录及事务记录并人工检查：%1").arg(file);
         }
         result.append(pending);
     }
@@ -359,6 +388,45 @@ bool LibraryManager::resolvePendingBookImport(const PendingBookImport &pending, 
     ImportRecord record;
     if (!readImportRecord(root, pending.bookId, &record) || record.fingerprint != pending.recordFingerprint)
         return fail(tr("事务记录已变化，或无法安全读取。请重新检查。"));
+
+    const QString archivedDirectory = root.filePath(ImportHistoryDirectory);
+    const QFileInfo archiveInfo(archivedDirectory);
+    if ((archiveInfo.exists() || archiveInfo.isSymLink())
+        && (!archiveInfo.isDir() || !safeImportPath(archiveInfo)))
+        return fail(tr("事务历史目录不安全，活动记录已保留。"));
+    if (!root.mkpath(ImportHistoryDirectory) || !safeImportPath(QFileInfo(archivedDirectory)))
+        return fail(tr("无法创建安全的事务历史目录，活动记录已保留。"));
+
+    const QString &id = pending.bookId;
+    if (!pending.bodyPublished) {
+        if (!discardAuxiliary)
+            return fail(tr("书籍主体尚未发布，无法恢复辅助数据。可确认结束待处理事项并归档原记录。"));
+        const QString archived = QDir(archivedDirectory).filePath(
+            QStringLiteral("%1-unpublished-%2.json").arg(id, newStableId()));
+        if (QFileInfo(archived).isSymLink() || !QFile::rename(record.path, archived))
+            return fail(tr("无法归档事务原件，活动记录已保留。"));
+        emit bookChanged(id, BookChange::History);
+        return true;
+    }
+    // The directory was already moved into books/ but the index commit was
+    // interrupted. Completing the registration makes the record recoverable.
+    if (!m_data.book(id)) {
+        const QFileInfo publishedDir(root.filePath(record.directory));
+        if (!safeImportPath(publishedDir))
+            return fail(tr("书籍目录已变化，无法完成发布登记。请重新检查。"));
+        BookRecord probe;
+        probe.id = id;
+        probe.directory = record.directory;
+        BookDocument document;
+        if (!loadBookDocument(probe, &document, nullptr)
+            || document.fingerprint != pending.manifestFingerprint)
+            return fail(tr("书籍清单已变化，无法完成发布登记。请重新检查。"));
+        LibraryData candidate = m_data;
+        candidate.books.append(probe);
+        if (!commitLibrary(candidate, error))
+            return false;
+        emit libraryChanged();
+    }
     const auto verify = [&] {
         const auto *indexed = m_data.book(pending.bookId);
         BookDocument document;
@@ -372,15 +440,6 @@ bool LibraryManager::resolvePendingBookImport(const PendingBookImport &pending, 
     if (!verify())
         return fail(tr("书库、书籍清单或事务记录发生变化。请保留原件并重新检查。"));
 
-    const QString archivedDirectory = root.filePath(ImportHistoryDirectory);
-    const QFileInfo archiveInfo(archivedDirectory);
-    if ((archiveInfo.exists() || archiveInfo.isSymLink())
-        && (!archiveInfo.isDir() || !safeImportPath(archiveInfo)))
-        return fail(tr("事务历史目录不安全，活动记录已保留。"));
-    if (!root.mkpath(ImportHistoryDirectory) || !safeImportPath(QFileInfo(archivedDirectory)))
-        return fail(tr("无法创建安全的事务历史目录，活动记录已保留。"));
-
-    const QString &id = pending.bookId;
     if (!discardAuxiliary) {
         if ((record.reading.valid && !m_store->checkFileWrite(ReadingStateFile, error))
             || (record.history.isValid() && !m_store->checkFileWrite(ReadingHistoryFile, error)))

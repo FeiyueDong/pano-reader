@@ -110,9 +110,26 @@ void MainWindow::restoreStartup(const QString &path)
         return;
     }
     const QString startupId = m_settings->startupLibraryId();
-    if (!startupId.isEmpty())
-        openLibraryEntry(startupId);
-    else if (m_settings->settings().libraryStartup == LibraryStartup::Default)
+    if (!startupId.isEmpty()) {
+        const auto *entry = m_settings->libraryEntry(startupId);
+        QString error;
+        LibraryData candidate;
+        if (!entry || !QFileInfo(QDir(entry->path).filePath(QStringLiteral("library.json"))).isFile()
+            || !readLibraryIdentity(entry->path, &candidate, &error)) {
+            // A moved/deleted library must not turn every launch into the same
+            // modal error.  Stay on the selection page and surface the reason.
+            setStatus(tr("上次使用的书库不可用，请从“我的书库”重新定位或选择其他书库。"));
+            m_workspaceDiagnostic->setText(error.isEmpty()
+                ? tr("上次使用的书库目录已不可用。") : error);
+            m_workspaceDiagnostic->show();
+        } else if (entry->libraryId.isEmpty() || candidate.id != entry->libraryId) {
+            setStatus(tr("已记录的书库入口身份不符，请从“我的书库”重新定位：%1").arg(entry->path));
+            m_workspaceDiagnostic->setText(tr("该目录中的书库身份与本机记录不一致，未自动打开。"));
+            m_workspaceDiagnostic->show();
+        } else {
+            openLibraryEntry(startupId);
+        }
+    } else if (m_settings->settings().libraryStartup == LibraryStartup::Default)
         setStatus(tr("尚未设置默认书库，可在“我的书库”中选择。"));
 }
 

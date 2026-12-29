@@ -51,10 +51,14 @@ SettingsDialog::SettingsDialog(SettingsManager *settings, ThemeManager *themes, 
                                          this);
     connect(buttons, &QDialogButtonBox::accepted, this, [this]() {
         commitSettings();
+        const ToolPresets previousPresets = *m_settings->toolPresets();
         if (!flushPresetEdits())
             return;
         QString error;
         if (!m_settings->save(&error)) {
+            QString rollbackError;
+            if (!m_settings->saveToolPresets(previousPresets, &rollbackError) && !rollbackError.isEmpty())
+                error += QStringLiteral("\n") + rollbackError;
             QMessageBox::warning(this, tr("保存设置失败"), error);
             return;
         }
@@ -64,13 +68,18 @@ SettingsDialog::SettingsDialog(SettingsManager *settings, ThemeManager *themes, 
     connect(buttons, &QDialogButtonBox::rejected, this, &SettingsDialog::rejectSettings);
     connect(buttons->button(QDialogButtonBox::Apply), &QPushButton::clicked, this, [this]() {
         commitSettings();
+        const ToolPresets previousPresets = *m_settings->toolPresets();
         if (!flushPresetEdits())
             return;
         QString error;
-        if (!m_settings->save(&error))
+        if (!m_settings->save(&error)) {
+            QString rollbackError;
+            if (!m_settings->saveToolPresets(previousPresets, &rollbackError) && !rollbackError.isEmpty())
+                error += QStringLiteral("\n") + rollbackError;
             QMessageBox::warning(this, tr("保存设置失败"), error);
-        else
+        } else {
             m_appliedSettings = m_settings->settings();
+        }
     });
     layout->addWidget(buttons);
 
@@ -415,7 +424,15 @@ void SettingsDialog::loadValues()
         m_readFontSpin->setValue(settings.readFontSize);
     if (m_iconSizeCombo) {
         const int idx = m_iconSizeCombo->findData(settings.iconSize);
-        m_iconSizeCombo->setCurrentIndex(idx >= 0 ? idx : 1);
+        if (idx >= 0) {
+            m_iconSizeCombo->setCurrentIndex(idx);
+        } else {
+            // The data layer accepts 14..32 px while the usual presets are
+            // 16/20/24.  Keep an imported or hand-edited value selectable so
+            // simply confirming the dialog does not silently rewrite it to 20.
+            m_iconSizeCombo->addItem(tr("自定义 (%1 px)").arg(settings.iconSize), settings.iconSize);
+            m_iconSizeCombo->setCurrentIndex(m_iconSizeCombo->count() - 1);
+        }
     }
     if (m_editorModeCombo) {
         const int idx = m_editorModeCombo->findData(settings.defaultEditorMode);
@@ -539,20 +556,62 @@ bool SettingsDialog::flushPresetEdits()
     return true;
 }
 
+AppSettings SettingsDialog::settingsFromControls() const
+{
+    AppSettings next = m_settings->settings();
+    if (m_themeCombo)
+        next.themeKey = m_themeCombo->currentData().toString();
+    if (m_fontSpin)
+        next.uiFontSize = m_fontSpin->value();
+    if (m_editorFontSpin)
+        next.editorFontSize = m_editorFontSpin->value();
+    if (m_readFontSpin)
+        next.readFontSize = m_readFontSpin->value();
+    if (m_iconSizeCombo)
+        next.iconSize = m_iconSizeCombo->currentData().toInt();
+    if (m_editorModeCombo)
+        next.defaultEditorMode = m_editorModeCombo->currentData().toInt();
+    if (m_startupMode)
+        next.libraryStartup = static_cast<LibraryStartup>(m_startupMode->currentData().toInt());
+    if (m_restoreTabs)
+        next.restoreOpenTabs = m_restoreTabs->isChecked();
+    if (m_autosaveSpin)
+        next.autosaveSeconds = m_autosaveSpin->value();
+    if (m_layoutCombo) {
+        next.defaultLayoutMode = pageLayoutModeToString(
+            static_cast<PageLayoutMode>(m_layoutCombo->currentData().toInt()));
+        next.defaultZoomMode = static_cast<ZoomMode>(m_defaultZoomCombo->currentData().toInt());
+        next.firstPageAlone = m_firstPageCheck->isChecked();
+        next.pageGap = m_pageGapSpin->value();
+        next.wheelTurnsPage = m_wheelTurnsCheck->isChecked();
+    }
+    if (m_importModeCombo)
+        next.defaultImportMode = static_cast<ImportMode>(m_importModeCombo->currentData().toInt());
+    return next;
+}
+
 void SettingsDialog::applyLiveSettings()
 {
     if (!m_settings || !m_themes || m_loading)
         return;
-    m_settings->setThemeKey(m_themeCombo->currentData().toString());
-    m_settings->setUiFontSize(m_fontSpin->value());
+    // Live preview only affects appearance and note fonts.  Values edited on
+    // other tabs are committed as one snapshot when the dialog is accepted, so
+    // a single control change emits one combined notification instead of
+    // rebuilding the theme once per field.
+    AppSettings next = m_settings->settings();
+    if (m_themeCombo)
+        next.themeKey = m_themeCombo->currentData().toString();
+    if (m_fontSpin)
+        next.uiFontSize = m_fontSpin->value();
     if (m_editorFontSpin)
-        m_settings->setEditorFontSize(m_editorFontSpin->value());
+        next.editorFontSize = m_editorFontSpin->value();
     if (m_readFontSpin)
-        m_settings->setReadFontSize(m_readFontSpin->value());
+        next.readFontSize = m_readFontSpin->value();
     if (m_iconSizeCombo)
-        m_settings->setIconSize(m_iconSizeCombo->currentData().toInt());
+        next.iconSize = m_iconSizeCombo->currentData().toInt();
     if (m_editorModeCombo)
-        m_settings->setDefaultEditorMode(m_editorModeCombo->currentData().toInt());
+        next.defaultEditorMode = m_editorModeCombo->currentData().toInt();
+    m_settings->applySettings(next);
     syncPreviewAppearance();
 }
 
@@ -560,22 +619,8 @@ void SettingsDialog::commitSettings()
 {
     if (!m_settings || m_loading)
         return;
-    applyLiveSettings();
-    m_settings->setLibraryStartup(LibraryStartup(m_startupMode->currentData().toInt()));
-    m_settings->setRestoreOpenTabs(m_restoreTabs->isChecked());
-    m_settings->setAutosaveSeconds(m_autosaveSpin->value());
-    if (m_layoutCombo) {
-        PageLayoutMode layoutMode = static_cast<PageLayoutMode>(
-            m_layoutCombo->currentData().toInt());
-        const ZoomMode zoomMode = static_cast<ZoomMode>(m_defaultZoomCombo->currentData().toInt());
-        m_settings->setDefaultReadingLayout(pageLayoutModeToString(layoutMode),
-                                            zoomMode, m_firstPageCheck->isChecked());
-        m_settings->setPageGap(m_pageGapSpin->value());
-        m_settings->setWheelTurnsPage(m_wheelTurnsCheck->isChecked());
-    }
-    if (m_importModeCombo)
-        m_settings->setDefaultImportMode(
-            static_cast<ImportMode>(m_importModeCombo->currentData().toInt()));
+    m_settings->applySettings(settingsFromControls());
+    syncPreviewAppearance();
 }
 
 void SettingsDialog::syncPreviewAppearance()
@@ -604,21 +649,23 @@ void SettingsDialog::rejectSettings()
 void SettingsDialog::restoreAppliedSettings()
 {
     if (m_settings) {
-        m_settings->setThemeKey(m_appliedSettings.themeKey);
-        m_settings->setUiFontSize(m_appliedSettings.uiFontSize);
-        m_settings->setEditorFontSize(m_appliedSettings.editorFontSize);
-        m_settings->setReadFontSize(m_appliedSettings.readFontSize);
-        m_settings->setIconSize(m_appliedSettings.iconSize);
-        m_settings->setDefaultEditorMode(m_appliedSettings.defaultEditorMode);
-        m_settings->setLibraryStartup(m_appliedSettings.libraryStartup);
-        m_settings->setRestoreOpenTabs(m_appliedSettings.restoreOpenTabs);
-        m_settings->setAutosaveSeconds(m_appliedSettings.autosaveSeconds);
-        m_settings->setDefaultImportMode(m_appliedSettings.defaultImportMode);
-        m_settings->setDefaultReadingLayout(m_appliedSettings.defaultLayoutMode,
-                                            m_appliedSettings.defaultZoomMode,
-                                            m_appliedSettings.firstPageAlone);
-        m_settings->setPageGap(m_appliedSettings.pageGap);
-        m_settings->setWheelTurnsPage(m_appliedSettings.wheelTurnsPage);
+        AppSettings next = m_settings->settings();
+        next.themeKey = m_appliedSettings.themeKey;
+        next.uiFontSize = m_appliedSettings.uiFontSize;
+        next.editorFontSize = m_appliedSettings.editorFontSize;
+        next.readFontSize = m_appliedSettings.readFontSize;
+        next.iconSize = m_appliedSettings.iconSize;
+        next.defaultEditorMode = m_appliedSettings.defaultEditorMode;
+        next.libraryStartup = m_appliedSettings.libraryStartup;
+        next.restoreOpenTabs = m_appliedSettings.restoreOpenTabs;
+        next.autosaveSeconds = m_appliedSettings.autosaveSeconds;
+        next.defaultImportMode = m_appliedSettings.defaultImportMode;
+        next.defaultLayoutMode = m_appliedSettings.defaultLayoutMode;
+        next.defaultZoomMode = m_appliedSettings.defaultZoomMode;
+        next.firstPageAlone = m_appliedSettings.firstPageAlone;
+        next.pageGap = m_appliedSettings.pageGap;
+        next.wheelTurnsPage = m_appliedSettings.wheelTurnsPage;
+        m_settings->applySettings(next);
     }
     syncPreviewAppearance();
 }

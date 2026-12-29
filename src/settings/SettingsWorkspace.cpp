@@ -89,7 +89,7 @@ QString SettingsManager::startupLibraryId() const
 QString SettingsManager::rememberLibrary(const QString &path, const QString &verifiedId, const QString &name)
 {
     if (const auto *known = libraryForPath(path)) {
-        if (!known->libraryId.isEmpty() && known->libraryId != verifiedId)
+        if (known->libraryId.isEmpty() || known->libraryId != verifiedId || verifiedId.isEmpty())
             return {};
         m_lastLibraryId = known->id;
         auto *entry = editableLibrary(m_lastLibraryId);
@@ -170,7 +170,7 @@ void SettingsManager::setLibraryTabs(const QString &id, const QStringList &books
 
 QStringList SettingsManager::diagnostics() const
 {
-    QStringList messages = m_workspaceWarnings;
+    QStringList messages = m_generalWarnings + m_workspaceWarnings;
     if (!m_toolsLoadError.isEmpty())
         messages.prepend(m_toolsLoadError);
     if (!m_workspaceLoadError.isEmpty())
@@ -216,7 +216,8 @@ void SettingsManager::loadWorkspace()
         const auto books = item.value(QStringLiteral("open_books"));
         const auto last = item.value(QStringLiteral("last_used"));
         const auto ids = bookIds(books);
-        if (id.toString().isEmpty() || !library.isString() || !QDir::isAbsolutePath(dir.toString())
+        if (id.toString().isEmpty() || !library.isString() || library.toString().isEmpty()
+            || !QDir::isAbsolutePath(dir.toString())
             || dir.toString().isEmpty() || name.toString().trimmed().isEmpty() || !active.isString()
             || !books.isArray() || ids.size() != books.toArray().size()
             || (!last.isUndefined() && !last.isString())

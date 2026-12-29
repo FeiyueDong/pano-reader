@@ -85,7 +85,9 @@ void paintHighlighter(QPainter &painter, const Annotation &annotation,
 
     const QSize maskSize(qMax(1, qCeil(maskRect.width() * devicePixelRatio)),
                          qMax(1, qCeil(maskRect.height() * devicePixelRatio)));
-    constexpr qint64 MaxMaskPixels = 16LL * 1024 * 1024;
+    // 4M pixels keeps one highlighter mask at ~16 MiB ARGB32 even at high DPI;
+    // larger strokes use the vector fallback below.
+    constexpr qint64 MaxMaskPixels = 4LL * 1024 * 1024;
     if (qint64(maskSize.width()) * maskSize.height() > MaxMaskPixels) {
         // Extremely zoomed or high-DPI viewports: fall back to a direct vector
         // stroke instead of allocating a viewport-sized mask for every repaint.

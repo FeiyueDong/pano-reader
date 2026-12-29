@@ -37,10 +37,10 @@ public:
                             const AnnotationStyle &style);
     bool openExistingNote(const QString &noteId);
     QString currentNoteId() const { return m_note.id; }
-    bool hasUnsavedChanges() const { return m_dirty; }
+    bool hasUnsavedChanges() const { return m_dirty || m_createNotePoint; }
     const QSet<QString> &draftAssets() const { return m_draftAssets; }
     bool commitIfDirty(QString *errorMessage);
-    bool prepareToClose(QString *errorMessage);
+    bool prepareToClose(QString *errorMessage, QWidget *promptParent = nullptr);
     void insertMarkdown(const QString &text);
     void insertAssetMarkdown(const QString &relativePath, const QString &altText);
     DocumentSession *session() const { return m_session; }

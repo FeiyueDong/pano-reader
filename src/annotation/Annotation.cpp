@@ -216,6 +216,20 @@ QRectF Annotation::bounds() const
     }
 }
 
+bool annotationFitsPage(const Annotation &annotation, const QSizeF &pageSize, qreal tolerance)
+{
+    if (!std::isfinite(pageSize.width()) || !std::isfinite(pageSize.height())
+        || pageSize.width() <= 0.0 || pageSize.height() <= 0.0 || tolerance < 0.0)
+        return false;
+    const QRectF bounds = annotation.bounds().normalized();
+    if (!std::isfinite(bounds.x()) || !std::isfinite(bounds.y())
+        || !std::isfinite(bounds.width()) || !std::isfinite(bounds.height()))
+        return false;
+    return bounds.left() >= -tolerance && bounds.top() >= -tolerance
+        && bounds.right() <= pageSize.width() + tolerance
+        && bounds.bottom() <= pageSize.height() + tolerance;
+}
+
 void Annotation::translate(const QPointF &delta)
 {
     rect.translate(delta);

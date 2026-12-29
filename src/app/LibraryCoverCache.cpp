@@ -117,6 +117,16 @@ void LibraryCoverCache::finish(const Key &key, const QImage &image, qint64 decod
         PerformanceTrace::count("library_cover_decode_failures");
     if (auto *trace = PerformanceTrace::current())
         trace->duration("library_cover_decode", decodeNs);
+    if (image.isNull()) {
+        // A transient failure (for example the cover being atomically replaced)
+        // must not be cached as a ready, permanently empty cover.  Forgetting
+        // the request lets a later view update try again.
+        PerformanceTrace::count("library_cover_decode_failures");
+        m_requested.remove(key);
+        m_updated(key);
+        startAvailable();
+        return;
+    }
     if (m_requested.contains(key)) {
         auto *converted = new QPixmap(QPixmap::fromImage(image));
         if (!converted->isNull())

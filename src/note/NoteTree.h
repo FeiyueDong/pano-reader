@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QJsonArray>
+#include <QHash>
 #include <QSet>
 #include <QString>
 #include <QVector>
@@ -24,9 +25,8 @@ struct NoteTreeNode {
 class NoteTree
 {
 public:
-    void clear() { m_nodes.clear(); }
+    void clear() { m_nodes.clear(); m_index.clear(); }
     const QVector<NoteTreeNode> &nodes() const { return m_nodes; }
-    QVector<NoteTreeNode> &nodes() { return m_nodes; }
     bool isEmpty() const { return m_nodes.isEmpty(); }
 
     int indexOf(const QString &id) const;
@@ -54,8 +54,10 @@ public:
 private:
     void normalizeChildren(const QString &parentId);
     int nextOrder(const QString &parentId) const;
+    void rebuildIndex();
 
     QVector<NoteTreeNode> m_nodes;
+    QHash<QString, int> m_index;
 };
 
 } // namespace pano

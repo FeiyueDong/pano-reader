@@ -245,6 +245,9 @@ ReaderWorkspace::ReaderWorkspace(DocumentSession *session, QWidget *parent)
     });
     m_noteDialog = nullptr;
     m_thumbRenderer = new PageRenderer(this);
+    // Thumbnail rasters are small and regenerable; keep only a modest budget
+    // instead of another full 128 MiB cache per open book.
+    m_thumbRenderer->setCacheLimit(16LL * 1024 * 1024);
 
     m_styleTimer = new QTimer(this);
     m_styleTimer->setSingleShot(true);
@@ -463,7 +466,7 @@ void ReaderWorkspace::buildFloatingToolBars()
     makeButton(m_textFloat, tr("波浪线"), tr("用当前波浪线预设创建标注"),
                [this] { applyTextMarkup(AnnotationType::Squiggly); });
     makeButton(m_textFloat, tr("笔记"), tr("为选中文字创建标注并添加笔记"),
-               [this] { applyTextMarkup(AnnotationType::Squiggly, true); });
+               [this] { applyTextMarkup(AnnotationType::Highlight, true); });
     makeButton(m_textFloat, tr("复制"), tr("复制选中的原文"),
                [this] { m_view->copySelectedText(); });
     auto *textExcerpt = new QToolButton(m_textFloat);
@@ -617,6 +620,10 @@ void ReaderWorkspace::insertRegionExcerpt(const QImage &image, int sourcePage, E
 {
     if (image.isNull() || sourcePage < 0)
         return;
+    if (!MarkdownRenderer::isUsableImageSize(image.width(), image.height())) {
+        showStatus(tr("区域截图尺寸超过笔记图片上限（最长边 8000 像素，且不超过 4000 万像素）"));
+        return;
+    }
     QByteArray bytes;
     QBuffer buffer(&bytes);
     buffer.open(QIODevice::WriteOnly);
@@ -823,7 +830,9 @@ void ReaderWorkspace::buildToolStyleWidget()
                 m_view->setEraserRadius(radius);
                 if (m_session && m_session->settings()) {
                     m_session->settings()->toolPresets()->setEraserRadius(radius);
-                    m_session->settings()->save();
+                    // Persist through the debounced tool-preset writer: tools.json
+                    // is separate from general/workspace and save() does not write it.
+                    schedulePresetSave();
                 }
             });
     layout->addWidget(m_eraserWidget, 0, 0);
@@ -884,8 +893,15 @@ QWidget *ReaderWorkspace::buildLeftDock()
     m_leftTabs->tabBar()->setStyleSheet(QStringLiteral(
         "QTabBar::tab { padding-left: 3px; padding-right: 3px; }"));
     connect(m_leftTabs, &QTabWidget::currentChanged, this, [this](int) {
-        if (m_leftTabs->currentWidget() != m_searchBar && m_searchBar)
+        const bool enteringSearch = m_leftTabs->currentWidget() == m_searchBar;
+        if (!enteringSearch && m_searchBar) {
             resetSearch();
+        } else if (enteringSearch && m_searchEdit && !m_searchEdit->text().trimmed().isEmpty()) {
+            // Leaving the tab clears transient results but keeps the query;
+            // when the user comes back, run that query again so the panel does
+            // not show a query with an empty result list.
+            runSearch();
+        }
         refreshAuxiliaryPanels(true);
     });
     m_leftTabs->setMinimumWidth(160);
@@ -1901,6 +1917,7 @@ void ReaderWorkspace::refreshNoteTree()
     if (!m_noteTreeWidget)
         return;
     const QString selected = selectedNoteNodeId();
+    const bool firstInitialization = !m_noteTreeInitialized;
     QSet<QString> expandedNodes;
     if (m_noteTreeInitialized) {
         QTreeWidgetItemIterator it(m_noteTreeWidget);
@@ -1955,7 +1972,7 @@ void ReaderWorkspace::refreshNoteTree()
                     item->setIcon(0, IconManager::instance()->icon(QStringLiteral("folder"), 18));
                     item->setData(0, Qt::UserRole, node->id);
                     addChildren(node->id, item);
-                    item->setExpanded(expandedNodes.isEmpty() || expandedNodes.contains(node->id));
+                    item->setExpanded(firstInitialization || expandedNodes.contains(node->id));
                 } else {
                     const Note *note = m_session->note(node->noteId);
                     if (!note)
@@ -2191,7 +2208,9 @@ void ReaderWorkspace::exportBookJson(const QString &path, QString *error)
     }
     const QFileInfo target(path);
     if (target.exists() || !externalExportPath(m_session->libraryDirectory(), target)) {
-        if (error) *error = QStringLiteral("导出目标已存在或不允许写入该路径。");
+        if (error) *error = target.exists()
+            ? QStringLiteral("导出目标已存在，请选择其他文件名（本软件不覆盖已有文件）。")
+            : QStringLiteral("不允许写入该导出路径。");
         return;
     }
     QJsonArray notes;
@@ -2503,10 +2522,11 @@ bool ReaderWorkspace::prepareToClose()
     flushPendingStyle();
     if (m_presetTimer->isActive())
         saveToolPresets();
-    if (!m_noteDialog || !m_noteDialog->isVisible() || !m_noteDialog->hasUnsavedChanges())
+    if (!m_noteDialog || !m_noteDialog->hasUnsavedChanges())
         return true;
     QString error;
-    if (!m_noteDialog->prepareToClose(&error)) {
+    QWidget *promptParent = m_noteDialog->isVisible() ? static_cast<QWidget *>(m_noteDialog) : window();
+    if (!m_noteDialog->prepareToClose(&error, promptParent)) {
         if (!error.isEmpty())
             showStatus(error);
         return false;
@@ -2695,7 +2715,7 @@ void ReaderWorkspace::chooseBookJson()
 {
     const QString path = QFileDialog::getSaveFileName(
         this, tr("导出笔记数据"), QStringLiteral("notes.json"),
-        tr("JSON (*.json)"));
+        tr("JSON (*.json)"), nullptr, QFileDialog::DontConfirmOverwrite);
     if (path.isEmpty())
         return;
     QString error;
@@ -2760,6 +2780,10 @@ void ReaderWorkspace::unlinkSelectedNote()
     const Annotation *linked = m_session->view()->annotations()->find(note->annotationId);
     QString error;
     if (linked && linked->type == AnnotationType::NotePoint) {
+        if (QMessageBox::question(this, tr("解除关联"),
+                tr("该笔记通过页面上的便签图钉关联。解除关联会删除这个图钉标注（笔记正文保留），是否继续？"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+            return;
         if (!m_session->deleteAnnotationKeepingNote(linked->id, &error)) {
             showStatus(error);
         } else {
@@ -3785,7 +3809,11 @@ void ReaderWorkspace::refreshSearchResults(const QList<int> &pages)
             };
             const QString before = cleanContext(link.contextBefore());
             const QString after = cleanContext(link.contextAfter());
-            QString shownQuery = query.simplified();
+            // Prefer the text the PDF engine actually matched; the search box
+            // may have been edited or cleared since this page was searched.
+            QString shownQuery = cleanContext(link.toString()).simplified();
+            if (shownQuery.isEmpty())
+                shownQuery = query.simplified();
             if (shownQuery.size() > 46)
                 shownQuery = shownQuery.left(45) + QStringLiteral("…");
             const int remaining = qMax(0, 90 - int(shownQuery.size()));

@@ -156,6 +156,19 @@ private:
     class Task;
     void setStatus(const QString &message);
     BookInfo selectedBook() const;
+    // Returns the already loaded row for a book without re-reading and
+    // re-parsing document.json from disk.  Used by batch operations whose
+    // targets are normally visible in the library list.
+    const BookInfo *cachedBook(const QString &id) const
+    {
+        const auto it = m_bookIndexes.constFind(id);
+        if (it == m_bookIndexes.cend())
+            return nullptr;
+        const qsizetype index = it.value();
+        if (index < 0 || index >= m_bookCache.size() || m_bookCache.at(index).id != id)
+            return nullptr;
+        return &m_bookCache.at(index);
+    }
     bool askImportMode(ImportMode *mode);
     QWidget *buildInfoPane();
     void applyViewMode(bool cover);

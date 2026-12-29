@@ -14,6 +14,9 @@
 #include <QLockFile>
 #include <QSet>
 #include <QTemporaryDir>
+#include <QUuid>
+
+#include <cmath>
 
 #include "common/JsonUtils.h"
 
@@ -38,10 +41,16 @@ bool validateBookDirectory(const QString &directory)
     return isSafeLibraryRelativePath(directory) && directory.startsWith(QLatin1String("books/"));
 }
 
+bool validStableId(const QString &id)
+{
+    const QUuid uuid(id);
+    return !uuid.isNull() && uuid.toString(QUuid::WithoutBraces) == id;
+}
+
 bool decodeDocument(const QJsonObject &root, BookDocument *document)
 {
     BookDocument result;
-    if (!readNonEmptyString(root, "id", &result.id))
+    if (!readNonEmptyString(root, "id", &result.id) || !validStableId(result.id))
         return false;
 
     const auto warn = [&](const QString &field) {
@@ -431,7 +440,7 @@ bool LibraryStore::loadLibraryFile(const QString &path, LibraryData *data, QStri
         return false;
     if (!checkHeader(root, QStringLiteral("pano-library"), errorMessage, path))
         return false;
-    if (!readNonEmptyString(root, "id", &data->id)) {
+    if (!readNonEmptyString(root, "id", &data->id) || !validStableId(data->id)) {
         if (errorMessage)
             *errorMessage = QStringLiteral("library.json 缺少书库 ID。");
         return false;
@@ -453,20 +462,24 @@ bool LibraryStore::loadLibraryFile(const QString &path, LibraryData *data, QStri
         }
         const QJsonObject object = value.toObject();
         BookRecord book;
-        if (!readNonEmptyString(object, "id", &book.id)
+        if (!readNonEmptyString(object, "id", &book.id) || !validStableId(book.id)
             || !readNonEmptyString(object, "directory", &book.directory)
             || !validateBookDirectory(book.directory)) {
             if (errorMessage)
                 *errorMessage = QStringLiteral("library.json 包含非法书籍 ID 或目录。");
             return false;
         }
-        if (ids.contains(book.id) || directories.contains(book.directory)) {
+        QString directoryKey = book.directory;
+#ifdef Q_OS_WIN
+        directoryKey = directoryKey.toCaseFolded();
+#endif
+        if (ids.contains(book.id) || directories.contains(directoryKey)) {
             if (errorMessage)
                 *errorMessage = QStringLiteral("library.json 包含重复书籍 ID/目录。");
             return false;
         }
         ids.insert(book.id);
-        directories.insert(book.directory);
+        directories.insert(directoryKey);
         book.favorite = object.value(QStringLiteral("favorite")).toBool(false);
         const QJsonValue deleted = object.value(QStringLiteral("deleted_at"));
         if (!deleted.isNull() && !deleted.isUndefined()) {
@@ -778,8 +791,11 @@ bool LibraryStore::validateBookmarkEntries(const QJsonValue &entries, QString *e
         const auto row = rows.at(i).toObject();
         const auto id = row.value(QStringLiteral("id")).toString();
         const auto position = row.value(QStringLiteral("position")).toObject();
+        const QJsonValue positionX = position.value(QStringLiteral("x"));
+        const QJsonValue positionY = position.value(QStringLiteral("y"));
         if (id.isEmpty() || ids.contains(id) || row.value(QStringLiteral("page_index")).toInt(-1) < 0
-            || !position.value(QStringLiteral("x")).isDouble() || !position.value(QStringLiteral("y")).isDouble()
+            || !positionX.isDouble() || !positionY.isDouble()
+            || !std::isfinite(positionX.toDouble()) || !std::isfinite(positionY.toDouble())
             || !row.value(QStringLiteral("title")).isString() || !row.value(QStringLiteral("created_at")).isString()) {
             if (errorMessage)
                 *errorMessage = QStringLiteral("第 %1 条书签格式无效。").arg(i + 1);
@@ -920,7 +936,13 @@ bool LibraryStore::readReadingData(const QString &bookDirectory, const QString &
     *annotations = QJsonArray();
     *notes = QJsonArray();
     *noteTree = QJsonArray();
-    const QString path = QDir(absoluteBookDirectory(bookDirectory)).filePath(QStringLiteral("annotations.json"));
+    const QString directory = absoluteBookDirectory(bookDirectory);
+    if (directory.isEmpty() || !isManagedBookDirectory(directory)) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("书籍目录缺失或不安全：%1").arg(bookDirectory);
+        return false;
+    }
+    const QString path = QDir(directory).filePath(QStringLiteral("annotations.json"));
     if (QFileInfo(path).isSymLink()) {
         if (errorMessage)
             *errorMessage = QStringLiteral("annotations.json 不能是符号链接。");
@@ -1013,7 +1035,10 @@ QString LibraryStore::absoluteBookDirectory(const QString &bookDirectory) const
 {
     if (m_rootPath.isEmpty() || !isSafeLibraryRelativePath(bookDirectory))
         return QString();
-    return QDir(m_rootPath).filePath(bookDirectory);
+    const QString absolute = QDir(m_rootPath).filePath(bookDirectory);
+    if (QFileInfo(absolute).isSymLink())
+        return QString();
+    return absolute;
 }
 
 bool LibraryStore::isManagedBookDirectory(const QString &absolutePath) const
@@ -1145,6 +1170,21 @@ bool LibraryStore::checkFileWrite(const QString &relativePath, QString *errorMes
 {
     return checkLibraryWrite(errorMessage)
         && checkExternalChange(QDir(m_rootPath).filePath(relativePath), errorMessage);
+}
+
+bool LibraryStore::hasProtectedSharedState() const
+{
+    if (m_rootPath.isEmpty())
+        return false;
+    const QDir root(m_rootPath);
+    for (const QString &relative : {QStringLiteral("library.json"),
+                                    QStringLiteral("shelves/shelves.json"),
+                                    QStringLiteral("state/reading.json"),
+                                    QStringLiteral("state/history.json")}) {
+        if (m_protectedFiles.contains(root.filePath(relative)))
+            return true;
+    }
+    return !m_sourcesPath.isEmpty() && m_protectedFiles.contains(m_sourcesPath);
 }
 
 bool LibraryStore::writeChecked(const QString &path, const QJsonObject &object, QString *errorMessage)

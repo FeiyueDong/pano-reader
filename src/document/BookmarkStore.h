@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QObject>
 #include <QPointF>
+#include <QSizeF>
 #include <QString>
 #include <QVector>
 
@@ -31,7 +32,10 @@ class BookmarkStore : public QObject
 public:
     explicit BookmarkStore(QObject *parent = nullptr);
 
-    bool load(const QString &bookDirectory, const QString &bookId, QString *errorMessage = nullptr);
+    // When pageSizes is supplied, every bookmark must point to an existing page
+    // and carry a finite position inside that page (unrotated pt coordinates).
+    bool load(const QString &bookDirectory, const QString &bookId, QString *errorMessage = nullptr,
+              const QVector<QSizeF> *pageSizes = nullptr);
     bool save(QString *errorMessage = nullptr);
     bool isLoaded() const { return m_loaded; }
     bool isDirty() const { return m_dirty; }

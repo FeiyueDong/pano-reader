@@ -12,6 +12,7 @@
 #include <algorithm>
 
 #include "common/JsonUtils.h"
+#include "exchange/DataExchange.h"
 #include "storage/LibraryStore.h"
 
 namespace pano {
@@ -238,8 +239,10 @@ bool LibraryManager::copyVerifiedSource(const QString &source, const QString &ta
         || !m_store->isManagedBookDirectory(targetInfo.absolutePath()))
         return fail(error, QStringLiteral("内部 PDF 路径不安全或已存在：%1").arg(target));
     const QStorageInfo volume(targetInfo.absolutePath());
-    if (volume.isValid() && volume.bytesAvailable() >= 0 && volume.bytesAvailable() < size)
+    if (volume.isValid() && volume.bytesAvailable() >= 0 && volume.bytesAvailable() < size) {
+        m_store->noteStorageExhausted();
         return fail(error, QStringLiteral("书库磁盘空间不足。"));
+    }
 
     QTemporaryFile stage(QDir(targetInfo.absolutePath()).filePath(QStringLiteral(".pano-source-XXXXXX")));
     if (!stage.open())
@@ -265,9 +268,12 @@ bool LibraryManager::copyVerifiedSource(const QString &source, const QString &ta
             if (count == 0)
                 break;
             if (output.write(buffer.constData(), count) != count) {
-                fail(error, output.error() == QFileDevice::ResourceError
-                    ? QStringLiteral("书库磁盘空间不足。")
-                    : QStringLiteral("无法写入 PDF 临时文件：%1").arg(output.errorString()));
+                if (output.error() == QFileDevice::ResourceError) {
+                    m_store->noteStorageExhausted();
+                    fail(error, QStringLiteral("书库磁盘空间不足。"));
+                } else {
+                    fail(error, QStringLiteral("无法写入 PDF 临时文件：%1").arg(output.errorString()));
+                }
                 return;
             }
             total += count;
@@ -353,6 +359,19 @@ bool LibraryManager::relocateSource(const QString &bookId, const QString &path, 
     }
     m_verification.remove(bookId);
     emit bookChanged(bookId, BookChange::Source);
+    // A source may have been bound after the reading data was written for a
+    // different file.  Re-check page ranges and page bounds against the newly
+    // bound PDF now; the open path also enforces the same unified rule.
+    ExchangeSnapshot snapshot;
+    snapshot.root = rootPath();
+    snapshot.libraryId = libraryId();
+    snapshot.books = {bookInfo(bookId, false)};
+    const DataCheck checked = DataExchange::check(snapshot, true, false, false, ArchiveControl{});
+    for (const DataIssue &issue : checked.issues) {
+        if (issue.code.startsWith(QStringLiteral("reading."))
+            || issue.code.startsWith(QStringLiteral("bookmarks.")))
+            reportRecoveryIssue(tr("源文件重新绑定后阅读数据需要检查：%1").arg(issue.message));
+    }
     return true;
 }
 

@@ -7,6 +7,7 @@
 
 #include "common/PerformanceTrace.h"
 #include "app/NoteEditDialog.h"
+#include "app/IconManager.h"
 #include "note/MarkdownPreview.h"
 
 #include <QAction>
@@ -334,16 +335,24 @@ void MainWindow::buildActions()
     m_undoAction->setShortcut(QKeySequence::Undo);
     m_undoAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     connect(m_undoAction, &QAction::triggered, this, [this]() {
-        if (currentSession())
-            currentSession()->view()->undoStack()->undo();
+        DocumentSession *session = currentSession();
+        if (!session)
+            return;
+        QString error;
+        if (!session->undoReadingEdit(&error) && !error.isEmpty())
+            setStatus(error);
     });
 
     m_redoAction = new QAction(tr("重做"), this);
     m_redoAction->setShortcut(QKeySequence::Redo);
     m_redoAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     connect(m_redoAction, &QAction::triggered, this, [this]() {
-        if (currentSession())
-            currentSession()->view()->undoStack()->redo();
+        DocumentSession *session = currentSession();
+        if (!session)
+            return;
+        QString error;
+        if (!session->redoReadingEdit(&error) && !error.isEmpty())
+            setStatus(error);
     });
 
     m_deleteAction = new QAction(tr("删除标注"), this);
@@ -491,6 +500,7 @@ void MainWindow::applyBaseAppearance()
     ThemeManager::fromKey(settings.themeKey, &id);
     qApp->setProperty("panoIconSize", settings.iconSize);
     m_themes->applyAppearance(id, settings.uiFontSize, qApp);
+    IconManager::instance()->setForeground(qApp->palette().color(QPalette::WindowText));
     // The Ribbon's QMenuBar is constructed with the Windows menu font before PANO loads its settings.
     ribbonBar()->setFont(qApp->font());
 }
@@ -971,7 +981,7 @@ void MainWindow::showShortcuts()
            "Ctrl+C 复制选区或标注 · Ctrl+V 粘贴标注 · Ctrl+E 编辑笔记<br><br>"
            "<b>视图</b><br>Ctrl++ 放大 · Ctrl+- 缩小 · Ctrl+1 适合宽度 · Ctrl+2 适合页面 · "
            "Ctrl+R 顺时针旋转 · F11 全屏<br>Ctrl+F 在书库搜索书籍，在阅读时查找文档，"
-           "在笔记编辑器中查找正文。<br><br>"
+           "在笔记编辑器的预览中查找（仅编辑模式会自动切到分栏）。<br><br>"
            "<b>文件</b><br>Ctrl+O 导入 PDF · Ctrl+S 保存标注 · Ctrl+W 关闭当前阅读标签"
            "<br>笔记草稿请在编辑器中显式保存。")
             .arg(m_undoAction->shortcut().toString(QKeySequence::NativeText).toHtmlEscaped(),
@@ -1117,6 +1127,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 void MainWindow::closeEvent(QCloseEvent *event)
 {
     if (m_changingLibrary || m_libraryView->isBusy()) {
+        setStatus(tr("书库正在处理任务，请完成后再关闭窗口。"));
         event->ignore();
         return;
     }

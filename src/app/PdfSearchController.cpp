@@ -11,7 +11,9 @@ PdfSearchController::PdfSearchController(QObject *parent)
     : QObject(parent)
 {
     m_timer.setSingleShot(true);
-    m_timer.setInterval(1);
+    // Zero-delay timer yields to the event loop between slices instead of
+    // reserving a 1 ms tick that can starve input events on complex pages.
+    m_timer.setInterval(0);
     connect(&m_timer, &QTimer::timeout, this, [this] {
         if (m_eager)
             advance();
@@ -30,8 +32,9 @@ void PdfSearchController::start(QPdfDocument *document, const QString &query, in
     m_state = State::Searching;
     m_document = document;
     m_totalPages = document->pageCount();
-    // This SDK version was verified to search the requested page synchronously
-    // through resultsOnPage(). Other versions use the model's native schedule.
+    // resultsOnPage() is synchronous on the SDK verified for this release. The
+    // eager path is still sliced with a small time budget; other versions use
+    // the model's native asynchronous schedule.
     m_eager = QByteArrayView(qVersion()) == QByteArrayView("6.12.0");
     m_model = std::make_unique<QPdfSearchModel>(nullptr);
     if (m_eager) {
@@ -107,7 +110,7 @@ void PdfSearchController::advance()
     QElapsedTimer budget;
     budget.start();
     QList<int> changed;
-    for (int count = 0; m_processed < m_totalPages && count < 24; ++count) {
+    for (int count = 0; m_processed < m_totalPages && count < 8; ++count) {
         const int page = m_order.at(m_processed);
         PerformanceTimer timer("pdf_search_page");
         auto links = m_model->resultsOnPage(page);
@@ -121,7 +124,7 @@ void PdfSearchController::advance()
             if (firstHit)
                 break;
         }
-        if (budget.nsecsElapsed() >= 6000000)
+        if (budget.nsecsElapsed() >= 4000000)
             break;
     }
     if (m_processed == m_totalPages) {

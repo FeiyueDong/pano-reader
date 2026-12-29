@@ -35,6 +35,10 @@ bool isSafeRelative(const QString &path)
 {
     if (path.isEmpty() || path.startsWith(QLatin1Char('/')) || path.contains(QLatin1Char(':')))
         return false;
+    // Backslashes are separators in some extractors; an entry such as
+    // "..\\evil" would otherwise escape the single top-level directory.
+    if (path.contains(QLatin1Char('\\')) || path.contains(QChar(u'\0')))
+        return false;
     if (path == QStringLiteral("..") || path.startsWith(QStringLiteral("../"))
         || path.contains(QStringLiteral("/../")))
         return false;
@@ -242,15 +246,12 @@ bool NoteDocumentExporter::copyReferencedAssets(const QString &bookDirectory,
             if (copied.contains(key))
                 continue;
             const QFileInfo sourceInfo(source);
-            QImageReader reader(source);
-            reader.setAutoTransform(true);
-            const QSize declared = reader.size();
-            const QImage decoded = reader.read();
-            if (sourceInfo.size() > kMaxAssetBytes || !declared.isValid()
-                || !MarkdownRenderer::isUsableImageSize(declared.width(), declared.height())
-                || decoded.isNull()
-                || !MarkdownRenderer::isUsableImageSize(decoded.width(), decoded.height())) {
-                if (error) *error = QStringLiteral("图片资源损坏或超出尺寸限制：%1").arg(ref);
+            QImage decoded;
+            QString decodeError;
+            // Same gate as preview: declared dimensions are checked before any
+            // pixel allocation, and the byte/size limits come from one place.
+            if (!MarkdownRenderer::loadUsableImage(source, &decoded, &decodeError)) {
+                if (error) *error = QStringLiteral("图片资源不可用于导出：%1（%2）").arg(ref, decodeError);
                 return false;
             }
             total += sourceInfo.size();

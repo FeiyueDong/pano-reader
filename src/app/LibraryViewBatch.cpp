@@ -17,6 +17,7 @@
 #include <QTableWidget>
 #include <QThread>
 #include <QTimer>
+#include <QStorageInfo>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -177,7 +178,9 @@ QVector<BatchResult> LibraryView::runBatch(const QString &action, const QStringL
     bool stopped = false;
     for (const QString &id : targets) {
         const BookRecord *book = m_manager->data().book(id);
-        const QString target = book ? m_manager->bookInfo(id, false).title : id;
+        const BookInfo *cached = cachedBook(id);
+        const QString target = cached ? cached->title
+                                      : (book ? m_manager->bookInfo(id, false).title : id);
         if (!stopped && !task.io.isCancelled())
             task.next(results.size(), target);
         if (stopped || task.invalidLibrary() || task.io.isCancelled()) {
@@ -226,7 +229,8 @@ bool LibraryView::confirmBooks(const QString &title, const QString &message, con
 {
     QStringList titles;
     for (const QString &id : ids) {
-        const BookInfo book = m_manager->bookInfo(id, false);
+        const BookInfo *cached = cachedBook(id);
+        const BookInfo book = cached ? *cached : m_manager->bookInfo(id, false);
         titles.append(tr("%1  [%2]").arg(book.title, book.directory));
     }
     QMessageBox box(QMessageBox::Warning, title, tr("%1 本书籍\n\n%2").arg(ids.size()).arg(message),
@@ -242,8 +246,10 @@ bool LibraryView::confirmBooks(const QString &title, const QString &message, con
 void LibraryView::applyToBooks(const QString &action, const QStringList &ids,
                                const BookOperation &operation, bool closeSessions, bool writes)
 {
+    m_manager->store()->resetStorageExhausted();
     const auto results = runBatch(action, ids, [&](const QString &id, const LibraryIo &io) {
-        const BookInfo book = m_manager->bookInfo(id, false);
+        const BookInfo *cached = cachedBook(id);
+        const BookInfo book = cached ? *cached : m_manager->bookInfo(id, false);
         BatchResult result{book.title, BatchOutcome::Failed, {}, id};
         if (book.id.isEmpty()) {
             result.target = id;
@@ -270,10 +276,12 @@ void LibraryView::applyToBooks(const QString &action, const QStringList &ids,
         } else if (io.isCancelled()) {
             result.outcome = BatchOutcome::Cancelled;
         } else {
+            const QStorageInfo volume(m_manager->rootPath());
+            const bool volumeLow = volume.isValid() && volume.bytesAvailable() >= 0
+                && volume.bytesAvailable() < 1024 * 1024;
             result.stop = writes && (!m_manager->store()->checkLibraryWrite(nullptr)
-                || result.detail.contains(tr("磁盘空间不足"))
-                || result.detail.contains(QStringLiteral("sources.json 被锁定"))
-                || result.detail.contains(QStringLiteral("shelves.json")));
+                || m_manager->store()->hasProtectedSharedState()
+                || m_manager->store()->storageExhausted() || volumeLow);
         }
         return result;
     });
@@ -293,6 +301,7 @@ void LibraryView::importFiles(const QStringList &candidatePaths)
     ImportMode mode = ImportMode::Copy;
     if (paths.isEmpty() || !askImportMode(&mode))
         return;
+    m_manager->store()->resetStorageExhausted();
     QSet<QString> hashes = m_manager->importedHashes();
     auto results = runBatch(tr("导入 PDF"), paths, [&](const QString &path, const LibraryIo &io) {
         return m_manager->importBook(path, mode, false, hashes, io);

@@ -158,6 +158,11 @@ bool isSafeLibraryRelativePath(const QString &path)
     if (path.contains('\\') || path.contains('\0'))
         return false;
     const QString cleaned = QDir::cleanPath(path);
+    // Only the canonical spelling is accepted.  Aliases such as
+    // "books/../state", "books//x" or "books/x/" must not resolve to a
+    // different directory through the read paths.
+    if (cleaned != path)
+        return false;
     if (cleaned == QLatin1String(".") || cleaned.startsWith(QLatin1String("../"))
         || cleaned == QLatin1String("..") || cleaned.contains(QLatin1String("/../")))
         return false;

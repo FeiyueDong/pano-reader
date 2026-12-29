@@ -112,6 +112,7 @@ void SettingsManager::load()
     const AppSettings previous = m_settings;
     m_settings = AppSettings();
     m_generalLoadError.clear();
+    m_generalWarnings.clear();
     m_generalRoot = {};
     m_generalDigest.clear();
     QString error;
@@ -121,8 +122,13 @@ void SettingsManager::load()
         if (!general.isSymLink() && readJsonObject(general.absoluteFilePath(), &m_generalRoot, &error, &m_generalDigest)
             && checkHeader(root, QStringLiteral("pano-settings-general"), &error)) {
             const QString theme = root.value(QStringLiteral("theme")).toString();
-            if (!theme.isEmpty())
-                m_settings.themeKey = theme;
+            if (!theme.isEmpty()) {
+                ThemeId parsedTheme = ThemeId::ModernLight;
+                if (ThemeManager::fromKey(theme, &parsedTheme))
+                    m_settings.themeKey = theme;
+                else
+                    m_generalWarnings.append(tr("无法识别主题，已改用默认主题：%1").arg(generalFilePath()));
+            }
             m_settings.uiFontSize = qBound(ThemeManager::MinUiFontSize,
                 root.value(QStringLiteral("ui_font_size")).toInt(11), ThemeManager::MaxUiFontSize);
             m_settings.editorFontSize = qBound(8, root.value(QStringLiteral("editor_font_size")).toInt(11), 24);
@@ -136,7 +142,7 @@ void SettingsManager::load()
                 m_settings.libraryStartup = LibraryStartup::Choose;
             } else if (startup != libraryStartupName(LibraryStartup::Last)) {
                 m_settings.libraryStartup = LibraryStartup::Choose;
-                m_generalLoadError = tr("无法识别启动模式，已保护配置：%1").arg(generalFilePath());
+                m_generalWarnings.append(tr("无法识别启动模式，已改用书库选择页：%1").arg(generalFilePath()));
             }
             m_settings.restoreOpenTabs = root.value(QStringLiteral("restore_open_tabs")).toBool(true);
             m_settings.autosaveSeconds =
@@ -188,35 +194,74 @@ bool SettingsManager::generalFileUnchanged(QString *error) const
 
 bool SettingsManager::save(QString *errorMessage)
 {
-    if (!generalFileUnchanged(errorMessage))
-        return false;
     if (!ensureDirectory(configDirectory(), errorMessage))
         return false;
 
-    QJsonObject general = m_generalRoot;
-    writeHeader(general, QStringLiteral("pano-settings-general"));
-    general.insert(QStringLiteral("theme"), m_settings.themeKey);
-    general.insert(QStringLiteral("ui_font_size"), m_settings.uiFontSize);
-    general.insert(QStringLiteral("editor_font_size"), m_settings.editorFontSize);
-    general.insert(QStringLiteral("read_font_size"), m_settings.readFontSize);
-    general.insert(QStringLiteral("icon_size"), m_settings.iconSize);
-    general.insert(QStringLiteral("default_editor_mode"), m_settings.defaultEditorMode);
-    general.insert(QStringLiteral("startup_mode"), libraryStartupName(m_settings.libraryStartup));
-    general.insert(QStringLiteral("restore_open_tabs"), m_settings.restoreOpenTabs);
-    general.insert(QStringLiteral("autosave_seconds"), m_settings.autosaveSeconds);
-    general.insert(QStringLiteral("default_import_mode"), importModeToString(m_settings.defaultImportMode));
-    general.insert(QStringLiteral("library_cover_view"), m_settings.libraryCoverView);
-    general.insert(QStringLiteral("default_layout_mode"), m_settings.defaultLayoutMode);
-    general.insert(QStringLiteral("default_zoom_mode"), zoomModeToString(m_settings.defaultZoomMode));
-    general.insert(QStringLiteral("first_page_alone"), m_settings.firstPageAlone);
-    general.insert(QStringLiteral("page_gap"), m_settings.pageGap);
-    general.insert(QStringLiteral("wheel_turns_page"), m_settings.wheelTurnsPage);
-
-    if (!saveWorkspace(errorMessage) || !generalFileUnchanged(errorMessage)
-        || !writeJsonObjectAtomic(generalFilePath(), general, errorMessage, &m_generalDigest))
+    // general.json and workspace.json are independent files.  A protected or
+    // externally changed file must not prevent the other file (or unrelated
+    // settings) from being saved; the failure is still reported to the caller.
+    QStringList failures;
+    QString generalError;
+    if (!generalFileUnchanged(&generalError)) {
+        failures.append(generalError);
+    } else {
+        QJsonObject general = m_generalRoot;
+        writeHeader(general, QStringLiteral("pano-settings-general"));
+        general.insert(QStringLiteral("theme"), m_settings.themeKey);
+        general.insert(QStringLiteral("ui_font_size"), m_settings.uiFontSize);
+        general.insert(QStringLiteral("editor_font_size"), m_settings.editorFontSize);
+        general.insert(QStringLiteral("read_font_size"), m_settings.readFontSize);
+        general.insert(QStringLiteral("icon_size"), m_settings.iconSize);
+        general.insert(QStringLiteral("default_editor_mode"), m_settings.defaultEditorMode);
+        general.insert(QStringLiteral("startup_mode"), libraryStartupName(m_settings.libraryStartup));
+        general.insert(QStringLiteral("restore_open_tabs"), m_settings.restoreOpenTabs);
+        general.insert(QStringLiteral("autosave_seconds"), m_settings.autosaveSeconds);
+        general.insert(QStringLiteral("default_import_mode"), importModeToString(m_settings.defaultImportMode));
+        general.insert(QStringLiteral("library_cover_view"), m_settings.libraryCoverView);
+        general.insert(QStringLiteral("default_layout_mode"), m_settings.defaultLayoutMode);
+        general.insert(QStringLiteral("default_zoom_mode"), zoomModeToString(m_settings.defaultZoomMode));
+        general.insert(QStringLiteral("first_page_alone"), m_settings.firstPageAlone);
+        general.insert(QStringLiteral("page_gap"), m_settings.pageGap);
+        general.insert(QStringLiteral("wheel_turns_page"), m_settings.wheelTurnsPage);
+        QString writeError;
+        if (!writeJsonObjectAtomic(generalFilePath(), general, &writeError, &m_generalDigest))
+            failures.append(writeError);
+        else
+            m_generalRoot = std::move(general);
+    }
+    QString workspaceError;
+    if (!saveWorkspace(&workspaceError))
+        failures.append(workspaceError);
+    if (!failures.isEmpty()) {
+        if (errorMessage)
+            *errorMessage = failures.join(QLatin1Char('\n'));
         return false;
-    m_generalRoot = std::move(general);
+    }
     return true;
+}
+
+void SettingsManager::applySettings(const AppSettings &candidate)
+{
+    AppSettings next = candidate;
+    next.uiFontSize = qBound(ThemeManager::MinUiFontSize, next.uiFontSize, ThemeManager::MaxUiFontSize);
+    next.editorFontSize = qBound(8, next.editorFontSize, 24);
+    next.readFontSize = qBound(8, next.readFontSize, 28);
+    next.iconSize = qBound(14, next.iconSize, 32);
+    next.defaultEditorMode = qBound(0, next.defaultEditorMode, 2);
+    next.autosaveSeconds = qBound(1, next.autosaveSeconds, 30);
+    next.pageGap = qBound(8, next.pageGap, 64);
+    next.libraryNavWidth = qBound(160, next.libraryNavWidth, 420);
+    next.libraryInfoWidth = qBound(240, next.libraryInfoWidth, 560);
+    next.readerLeftWidth = qBound(160, next.readerLeftWidth, 420);
+    next.readerRightWidth = qBound(260, next.readerRightWidth, 560);
+    ThemeId theme = ThemeId::ModernLight;
+    if (!ThemeManager::fromKey(next.themeKey, &theme))
+        next.themeKey = QStringLiteral("modern-light");
+    const Changes changes = changesBetween(m_settings, next);
+    if (!changes)
+        return;
+    m_settings = next;
+    notifyChanges(changes);
 }
 
 void SettingsManager::setThemeKey(const QString &key)
@@ -318,8 +363,8 @@ void SettingsManager::setLibraryPanelState(bool navVisible, bool infoVisible,
 {
     m_settings.libraryNavVisible = navVisible;
     m_settings.libraryInfoVisible = infoVisible;
-    m_settings.libraryNavWidth = navWidth;
-    m_settings.libraryInfoWidth = infoWidth;
+    m_settings.libraryNavWidth = qBound(160, navWidth, 420);
+    m_settings.libraryInfoWidth = qBound(240, infoWidth, 560);
 }
 
 void SettingsManager::setDefaultReadingLayout(const QString &layoutMode, ZoomMode zoomMode,
@@ -359,8 +404,8 @@ void SettingsManager::setReaderPanelState(bool leftVisible, bool rightVisible,
 {
     m_settings.readerLeftVisible = leftVisible;
     m_settings.readerRightVisible = rightVisible;
-    m_settings.readerLeftWidth = leftWidth;
-    m_settings.readerRightWidth = rightWidth;
+    m_settings.readerLeftWidth = qBound(160, leftWidth, 420);
+    m_settings.readerRightWidth = qBound(260, rightWidth, 560);
 }
 
 } // namespace pano

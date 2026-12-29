@@ -30,6 +30,30 @@
 
 namespace pano {
 
+namespace {
+
+// Canonical serialized form shared by the commit paths and the no-op check.
+QJsonArray serializedAnnotations(const QVector<Annotation> &values)
+{
+    QJsonArray annotations;
+    for (int index = 0; index < values.size(); ++index) {
+        QJsonObject object = values.at(index).toJson();
+        object.insert(QStringLiteral("z_order"), index);
+        annotations.append(object);
+    }
+    return annotations;
+}
+
+QJsonArray serializedNotes(const QVector<Note> &values)
+{
+    QJsonArray notes;
+    for (const Note &note : values)
+        notes.append(note.toJson());
+    return notes;
+}
+
+} // namespace
+
 class ReadingSnapshotCommand : public QUndoCommand
 {
 public:
@@ -250,7 +274,14 @@ bool DocumentSession::loadImpl(VerifiedPdfSource source, QString *errorMessage)
     view()->setAnnotationsReadOnly(!canEditReadingData());
 
     m_bookmarkError.clear();
-    m_bookmarkStore.load(bookDirectory(), m_book.id, &m_bookmarkError);
+    {
+        QVector<QSizeF> pageSizes;
+        pageSizes.reserve(view()->pageCount());
+        const PageLayout &layout = view()->layout();
+        for (int page = 0; page < view()->pageCount(); ++page)
+            pageSizes.append(layout.pageSizePt(page));
+        m_bookmarkStore.load(bookDirectory(), m_book.id, &m_bookmarkError, &pageSizes);
+    }
 
     reading.finish();
     if (m_settings)
@@ -491,7 +522,7 @@ void DocumentSession::markDirty()
                 m_annotationAssets.insert(annotation.content.asset);
         }
     }
-    if (m_loading || !m_loaded || !canEditReadingData())
+    if (m_loading || !m_loaded || m_restoringReadingData || !canEditReadingData())
         return;
     if (!m_dirty) {
         m_dirty = true;
@@ -667,12 +698,15 @@ bool DocumentSession::commitReadingEdit(const QString &undoText,
     const QVector<Annotation> beforeAnnotations = view()->annotations()->annotations();
     const QVector<Note> beforeNotes = m_notes.notes();
     const NoteTree beforeTree = m_noteTree;
+    const QJsonArray beforeAnnotationJson = serializedAnnotations(beforeAnnotations);
+    const QJsonArray beforeNoteJson = serializedNotes(beforeNotes);
+    const QJsonArray beforeTreeJson = beforeTree.toJson();
 
     QString localError;
     if (!mutation(&localError)) {
         restoreReadingModels(beforeAnnotations, beforeNotes, beforeTree);
         if (errorMessage)
-            *errorMessage = localError;
+            *errorMessage = localError.isEmpty() ? tr("操作未完成。") : localError;
         return false;
     }
 
@@ -682,27 +716,94 @@ bool DocumentSession::commitReadingEdit(const QString &undoText,
     if (!validateReadingModels(afterAnnotations, m_notes, afterTree, &localError)) {
         restoreReadingModels(beforeAnnotations, beforeNotes, beforeTree);
         if (errorMessage)
-            *errorMessage = localError;
+            *errorMessage = localError.isEmpty() ? tr("操作后的数据未通过校验。") : localError;
         return false;
     }
+
+    const QJsonArray annotationJson = serializedAnnotations(afterAnnotations);
+    const QJsonArray noteJson = serializedNotes(afterNotes);
+    const QJsonArray treeJson = afterTree.toJson();
+    if (annotationJson == beforeAnnotationJson && noteJson == beforeNoteJson
+        && treeJson == beforeTreeJson) {
+        // Nothing actually changed (for example renaming to the same title or
+        // moving to the same parent).  Do not rewrite the file and do not push
+        // a no-op undo entry holding six full snapshots.
+        return true;
+    }
+
+    // Write the candidate first; memory and the undo stack are published only
+    // after the file is safely on disk.  On failure the formal models are
+    // restored without touching the dirty flag.
+    if (!saveReadingData(annotationJson, noteJson, treeJson, &localError)) {
+        restoreReadingModels(beforeAnnotations, beforeNotes, beforeTree);
+        if (errorMessage)
+            *errorMessage = localError.isEmpty() ? tr("无法写入阅读数据。") : localError;
+        return false;
+    }
+
+    // QUndoStack::push() invokes redo() synchronously; that re-applies the
+    // already committed snapshot, so suppress dirty marking for that internal
+    // redo and clear the flag explicitly below (the file is already current).
+    m_restoringReadingData = true;
     if (auto *stack = view()->undoStack()) {
         stack->push(new ReadingSnapshotCommand(this, undoText, beforeAnnotations, beforeNotes,
                                                beforeTree, afterAnnotations, afterNotes, afterTree));
     }
-    notifyReadingDataChanged();
+    m_restoringReadingData = false;
+    m_dirty = false;
+    m_autosaveActive = false;
+    if (m_autosaveTimer)
+        m_autosaveTimer->stop();
+    if (m_maxTimer)
+        m_maxTimer->stop();
+    emit dirtyChanged(isDirty());
+    emit readingDataChanged();
+    return true;
+}
+
+bool DocumentSession::undoReadingEdit(QString *errorMessage)
+{
+    if (!view())
+        return false;
+    if (!checkReadingWrite(errorMessage))
+        return false;
+    QUndoStack *stack = view()->undoStack();
+    if (!stack || !stack->canUndo()) {
+        if (errorMessage)
+            *errorMessage = tr("没有可撤销的操作。");
+        return false;
+    }
+    stack->undo();
+    return true;
+}
+
+bool DocumentSession::redoReadingEdit(QString *errorMessage)
+{
+    if (!view())
+        return false;
+    if (!checkReadingWrite(errorMessage))
+        return false;
+    QUndoStack *stack = view()->undoStack();
+    if (!stack || !stack->canRedo()) {
+        if (errorMessage)
+            *errorMessage = tr("没有可重做的操作。");
+        return false;
+    }
+    stack->redo();
     return true;
 }
 
 void DocumentSession::restoreReadingSnapshot(const QVector<Annotation> &annotations,
-                                              const QVector<Note> &notes, const NoteTree &tree)
+                                             const QVector<Note> &notes, const NoteTree &tree)
 {
     if (!view() || !canEditReadingData())
         return;
+    const bool previousRestoring = m_restoringReadingData;
     m_restoringReadingData = true;
     view()->annotations()->setAnnotations(annotations);
     m_notes.setNotes(notes);
     m_noteTree = tree;
-    m_restoringReadingData = false;
+    m_restoringReadingData = previousRestoring;
     emit readingDataChanged();
     markDirty();
 }
@@ -761,11 +862,12 @@ void DocumentSession::restoreReadingModels(const QVector<Annotation> &annotation
 {
     if (!view())
         return;
+    const bool previousRestoring = m_restoringReadingData;
     m_restoringReadingData = true;
     view()->annotations()->setAnnotations(annotations);
     m_notes.setNotes(notes);
     m_noteTree = tree;
-    m_restoringReadingData = false;
+    m_restoringReadingData = previousRestoring;
     emit readingDataChanged();
 }
 
@@ -1311,13 +1413,17 @@ bool DocumentSession::safeAnnotationAsset(const QString &relativePath) const
 
 bool DocumentSession::validateContentGeometry(const Annotation &annotation, QString *error) const
 {
+    const QSizeF page = view()->layout().pageSizePt(annotation.pageIndex);
+    if (page.isEmpty() || !annotationFitsPage(annotation, page)) {
+        if (error)
+            *error = annotation.isContentType()
+                ? tr("内容标注超出页面，或图片资源路径不安全。")
+                : tr("标注超出页面边界：%1").arg(annotation.id);
+        return false;
+    }
     if (!annotation.isContentType())
         return true;
-    const QSizeF page = view()->layout().pageSizePt(annotation.pageIndex);
-    const auto bounds = annotation.rect;
-    if (page.isEmpty() || !bounds.isValid() || bounds.left() < 0 || bounds.top() < 0
-        || bounds.right() > page.width() + 1e-6 || bounds.bottom() > page.height() + 1e-6
-        || (annotation.type == AnnotationType::Image && !safeAnnotationAsset(annotation.content.asset))) {
+    if (annotation.type == AnnotationType::Image && !safeAnnotationAsset(annotation.content.asset)) {
         if (error)
             *error = tr("内容标注超出页面，或图片资源路径不安全。");
         return false;

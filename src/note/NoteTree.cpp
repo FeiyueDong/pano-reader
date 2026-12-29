@@ -18,13 +18,15 @@ constexpr int kMaxNodes = 10000;
 
 int NoteTree::indexOf(const QString &id) const
 {
-    if (id.isEmpty())
-        return -1;
-    for (int i = 0; i < m_nodes.size(); ++i) {
-        if (m_nodes.at(i).id == id)
-            return i;
-    }
-    return -1;
+    return m_index.value(id, -1);
+}
+
+void NoteTree::rebuildIndex()
+{
+    m_index.clear();
+    m_index.reserve(m_nodes.size());
+    for (int i = 0; i < m_nodes.size(); ++i)
+        m_index.insert(m_nodes.at(i).id, i);
 }
 
 const NoteTreeNode *NoteTree::findNode(const QString &id) const
@@ -154,6 +156,7 @@ bool NoteTree::addGroup(const QString &parentId, const QString &title, QString *
         return false;
     }
     m_nodes.append(node);
+    m_index.insert(node.id, int(m_nodes.size()) - 1);
     if (groupId)
         *groupId = node.id;
     return true;
@@ -188,6 +191,7 @@ bool NoteTree::addNote(const QString &parentId, const QString &noteId, QString *
     node.parentId = parentId;
     node.order = nextOrder(parentId);
     m_nodes.append(node);
+    m_index.insert(node.id, int(m_nodes.size()) - 1);
     return true;
 }
 
@@ -216,6 +220,7 @@ bool NoteTree::removeNode(const QString &id, bool promoteChildren, QString *erro
     const NoteTreeNode node = m_nodes.at(index);
     if (node.type == NoteNodeType::Note) {
         m_nodes.removeAt(index);
+        rebuildIndex();
         normalizeChildren(node.parentId);
         return true;
     }
@@ -241,6 +246,7 @@ bool NoteTree::removeNode(const QString &id, bool promoteChildren, QString *erro
     for (const NoteTreeNode *child : children)
         promoted.append(child->id);
     m_nodes.removeAt(index);
+    rebuildIndex();
     int order = nextOrder(parentId);
     for (const QString &childId : promoted) {
         NoteTreeNode *child = findNode(childId);
@@ -467,6 +473,7 @@ bool NoteTree::fromJson(const QJsonArray &array, NoteTree *out, QString *error)
                 node.parentId = parentId;
                 node.order = order++;
                 tree.m_nodes.append(node);
+                tree.m_index.insert(node.id, int(tree.m_nodes.size()) - 1);
                 const QJsonValue children = object.value(QStringLiteral("children"));
                 if (!children.isArray() || !decode(children.toArray(), id, depth + 1))
                     return false;
@@ -484,6 +491,7 @@ bool NoteTree::fromJson(const QJsonArray &array, NoteTree *out, QString *error)
                 node.parentId = parentId;
                 node.order = order++;
                 tree.m_nodes.append(node);
+                tree.m_index.insert(node.id, int(tree.m_nodes.size()) - 1);
             } else {
                 if (error)
                     *error = QStringLiteral("未知笔记树节点类型：%1").arg(type);

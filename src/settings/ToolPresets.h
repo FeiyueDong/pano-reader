@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QJsonObject>
 #include <QString>
 
 #include "annotation/Annotation.h"
@@ -46,6 +47,10 @@ private:
     QHash<QString, AnnotationStyle> m_styles;
     QHash<QString, QStringList> m_quickColors;
     int m_eraserRadius = 12;
+    // Raw object loaded from tools.json; save() merges known fields into it so
+    // unknown tools, unknown style fields and extra quick-color slots written
+    // by a newer version survive a save from this version.
+    QJsonObject m_loadedRoot;
 };
 
 } // namespace pano

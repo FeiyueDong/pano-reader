@@ -11,6 +11,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSizeF>
 #include <QTemporaryDir>
 
 #include <algorithm>
@@ -23,7 +24,8 @@ BookmarkStore::BookmarkStore(QObject *parent)
 {
 }
 
-bool BookmarkStore::load(const QString &bookDirectory, const QString &bookId, QString *errorMessage)
+bool BookmarkStore::load(const QString &bookDirectory, const QString &bookId, QString *errorMessage,
+                         const QVector<QSizeF> *pageSizes)
 {
     m_bookDirectory = QDir(bookDirectory).canonicalPath();
     m_bookId = bookId;
@@ -73,6 +75,29 @@ bool BookmarkStore::load(const QString &bookDirectory, const QString &bookId, QS
                                     position.value(QStringLiteral("y")).toDouble());
         bookmark.createdAt = object.value(QStringLiteral("created_at")).toString();
         m_bookmarks.append(bookmark);
+    }
+
+    if (pageSizes) {
+        for (const Bookmark &bookmark : m_bookmarks) {
+            if (bookmark.pageIndex < 0 || bookmark.pageIndex >= pageSizes->size()
+                || !std::isfinite(bookmark.position.x()) || !std::isfinite(bookmark.position.y())) {
+                m_bookmarks.clear();
+                if (errorMessage)
+                    *errorMessage = tr("书签页码或位置无效，已暂停书签编辑并保留原文件。");
+                return false;
+            }
+            const QSizeF &page = pageSizes->at(bookmark.pageIndex);
+            constexpr qreal tolerance = 0.01;
+            if (page.width() <= 0.0 || page.height() <= 0.0
+                || bookmark.position.x() < -tolerance || bookmark.position.y() < -tolerance
+                || bookmark.position.x() > page.width() + tolerance
+                || bookmark.position.y() > page.height() + tolerance) {
+                m_bookmarks.clear();
+                if (errorMessage)
+                    *errorMessage = tr("书签位置超出当前文档页面，已暂停书签编辑并保留原文件。");
+                return false;
+            }
+        }
     }
 
     m_loadedFingerprint = digest;

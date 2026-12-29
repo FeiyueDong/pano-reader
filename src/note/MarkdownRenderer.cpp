@@ -7,6 +7,7 @@
 #include <QRegularExpression>
 #include <QTextDocument>
 #include <QUrl>
+#include <QUuid>
 
 #include <md4c-html.h>
 
@@ -193,13 +194,34 @@ bool MarkdownRenderer::resolveAsset(const QString &baseDirectory, const QString 
         *reason = QStringLiteral("图片路径包含符号链接");
         return false;
     }
-    if (info.size() > 32LL * 1024 * 1024) {
-        *reason = QStringLiteral("文件超过 32 MiB");
+    if (info.size() > MaxImageBytes) {
+        *reason = QStringLiteral("文件超过 20 MiB");
         return false;
     }
     *absolutePath = candidate;
     if (relativePath)
         *relativePath = relative;
+    return true;
+}
+
+bool MarkdownRenderer::loadUsableImage(const QString &absolutePath, QImage *image, QString *reason)
+{
+    QImageReader reader(absolutePath);
+    reader.setAutoTransform(true);
+    const QSize declared = reader.size();
+    if (!declared.isValid() || !isUsableImageSize(declared.width(), declared.height())) {
+        if (reason)
+            *reason = QStringLiteral("图片无法读取或尺寸过大");
+        return false;
+    }
+    const QImage decoded = reader.read();
+    if (decoded.isNull() || !isUsableImageSize(decoded.width(), decoded.height())) {
+        if (reason)
+            *reason = QStringLiteral("图片无法解码或尺寸过大");
+        return false;
+    }
+    if (image)
+        *image = decoded;
     return true;
 }
 
@@ -223,8 +245,19 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
     const qreal contentWidth = qMax<qreal>(160.0, options.availableWidth - 24.0);
     MarkdownRenderResult result;
     int displayFenceCount = 0;
+    QString codeFence;
     for (const QString &line : markdown.split(QLatin1Char('\n'))) {
-        if (line.trimmed() == QStringLiteral("$$"))
+        const QString trimmed = line.trimmed();
+        if (trimmed.startsWith(QStringLiteral("```")) || trimmed.startsWith(QStringLiteral("~~~"))) {
+            const QString marker = trimmed.startsWith(QStringLiteral("```")) ? QStringLiteral("```")
+                                                                              : QStringLiteral("~~~");
+            if (codeFence.isEmpty())
+                codeFence = marker;
+            else if (trimmed.startsWith(codeFence))
+                codeFence.clear();
+            continue;
+        }
+        if (codeFence.isEmpty() && trimmed == QStringLiteral("$$"))
             ++displayFenceCount;
     }
     if (displayFenceCount % 2 != 0) {
@@ -237,6 +270,10 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
     // them after parsing so QTextDocument can resolve TOC anchors.
     QString protectedMarkdown = markdown;
     QStringList generatedAnchors;
+    // Fresh, unguessable prefix per render so note text that happens to contain
+    // an old fixed placeholder cannot be turned into an injected anchor.
+    const QString anchorTokenPrefix = QStringLiteral("PANOANCHORTOKEN")
+        + QUuid::createUuid().toString(QUuid::Id128).toUpper() + QLatin1Char('_');
     static const QRegularExpression anchorLine(
         QStringLiteral(R"(^\s*<a name=\"(pano-[A-Za-z0-9_-]+)\"\s*></a>\s*$)"),
         QRegularExpression::MultilineOption);
@@ -248,7 +285,7 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
         const auto match = anchorMatches.at(i);
         generatedAnchors.prepend(match.captured(1));
         protectedMarkdown.replace(match.capturedStart(), match.capturedLength(),
-                                  QStringLiteral("PANOANCHORTOKEN%1").arg(i));
+                                  anchorTokenPrefix + QString::number(i));
     }
     bool ok = false;
     QString html = markdownHtml(protectedMarkdown, &ok);
@@ -258,7 +295,7 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
         return result;
     }
     for (int i = 0; i < generatedAnchors.size(); ++i) {
-        const QString token = QStringLiteral("PANOANCHORTOKEN%1").arg(i);
+        const QString token = anchorTokenPrefix + QString::number(i);
         html.replace(QStringLiteral("<p>%1</p>").arg(token),
                      QStringLiteral("<a name=\"%1\"></a>").arg(generatedAnchors.at(i)));
         html.replace(token, QStringLiteral("<a name=\"%1\"></a>").arg(generatedAnchors.at(i)));
@@ -301,7 +338,7 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
 
     {
         static const QRegularExpression displayRe(
-            QStringLiteral("<p>\\s*<x-equation type=\"display\">(.*?)</x-equation>\\s*</p>"),
+            QStringLiteral("<x-equation type=\"display\">(.*?)</x-equation>"),
             QRegularExpression::DotMatchesEverythingOption);
         QString replaced;
         int last = 0;
@@ -361,13 +398,13 @@ MarkdownRenderResult MarkdownRenderer::render(const QString &markdown,
                     replaced += QStringLiteral("<span class=\"asset-missing\">[图片不可用：%1]</span>")
                                     .arg(src.toHtmlEscaped());
                 } else {
-                    QImageReader reader(path);
-                    reader.setAutoTransform(true);
-                    const QImage image = reader.read();
-                    if (image.isNull() || !isUsableImageSize(image.width(), image.height())) {
+                    QImage image;
+                    QString decodeError;
+                    if (!loadUsableImage(path, &image, &decodeError)) {
                         ++result.missingImages;
-                        result.warnings.append(QStringLiteral("图片无法解码或尺寸过大：%1").arg(src));
-                        replaced += QStringLiteral("<span class=\"asset-missing\">[图片无法解码：%1]</span>")
+                        result.warnings.append(QStringLiteral("%1：%2").arg(decodeError, src));
+                        replaced += QStringLiteral("<span class=\"asset-missing\">[%1：%2]</span>")
+                                        .arg(decodeError)
                                         .arg(src.toHtmlEscaped());
                     } else {
                         const QUrl url(QStringLiteral("pano-image:///") + QString::number(imageIndex++));

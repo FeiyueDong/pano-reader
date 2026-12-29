@@ -256,6 +256,8 @@ bool SettingsManager::exportPreferences(const QString &path, QString *error) con
     root.insert(QStringLiteral("categories"), categories);
     QTemporaryFile file(QDir(parent).filePath(QStringLiteral(".pano-preferences-XXXXXX")));
     const QByteArray data = QJsonDocument(root).toJson();
+    if (data.size() > Limit)
+        return fail(error, QStringLiteral("偏好内容超过 1 MiB 上限，无法导出为可重新导入的偏好文件。"));
     if (!file.open() || file.write(data) != data.size() || !file.flush())
         return fail(error, QStringLiteral("无法写入待发布的偏好文件。"));
     if (QFileInfo(path).exists() || QFileInfo(path).isSymLink() || !file.rename(target.absoluteFilePath()))

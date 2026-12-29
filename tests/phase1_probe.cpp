@@ -65,6 +65,7 @@ QString samplePdf()
 
 int main(int argc, char **argv)
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     QApplication application(argc, argv);
     const bool captureScreenshots = !qEnvironmentVariableIsSet("PANO_PROBE_NO_SCREENSHOTS");
     QApplication::setApplicationName(QStringLiteral("PANO"));
@@ -207,21 +208,22 @@ int main(int argc, char **argv)
                 changed.id = noteId;
                 changed.markdown += QStringLiteral("\n\n外部修改测试");
                 QString updateError;
-                check(session->updateNote(changed, &updateError), "note updated");
+                // Updates are now committed synchronously: an external change
+                // rejects the edit itself instead of leaving a dirty model.
+                check(!session->updateNote(changed, &updateError)
+                          && updateError.contains(QStringLiteral("外部修改")),
+                      "external annotation modification blocks the note update");
                 // The application normally shows a modal warning for this
                 // failure; the probe disconnects it to stay non-interactive.
                 QObject::disconnect(session, &pano::DocumentSession::saveFailed,
                                     nullptr, nullptr);
-                QString saveError;
-                const bool blocked = !session->saveNow(&saveError);
-                check(blocked && saveError.contains(QStringLiteral("外部修改")),
-                      "external annotation modification blocked");
                 if (QFile restore(annotationsPath); restore.open(QIODevice::WriteOnly)) {
                     restore.write(original);
                     restore.close();
                 }
                 QString retryError;
-                check(session->saveNow(&retryError), "save resumes after restore");
+                check(session->updateNote(changed, &retryError) && session->saveNow(&retryError),
+                      "save resumes after restore");
             }
         }
     } else {
@@ -526,6 +528,9 @@ int main(int argc, char **argv)
             check(QFile::remove(workspace)
                       && pano::LibraryStore::loadLibraryFile(QDir(a).filePath(QStringLiteral("library.json")), &identity, &error),
                   "prepare a clean workspace for the first public format");
+            // The protected-save step above created a default general.json;
+            // a real settings manager always loads before its first save.
+            seedSettings.load();
             entryA = seedSettings.rememberLibrary(a, identity.id, QStringLiteral("a"));
             seedSettings.setReaderPanelState(true, true, 290, 340);
             seedSettings.setLibraryTabs(entryA, {first}, first);

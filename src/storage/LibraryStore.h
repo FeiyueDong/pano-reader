@@ -34,6 +34,15 @@ public:
     QStringList diagnostics() const { return m_diagnostics; }
     const QVector<DataIssue> &issues() const { return m_issues; }
     bool checkFileWrite(const QString &relativePath, QString *errorMessage = nullptr) const;
+    // True when a library-wide shared state file (index, shelves, reading
+    // state, history or local source overrides) is protected.  Batch writers
+    // use this structured signal to stop instead of parsing error text.
+    bool hasProtectedSharedState() const;
+    // Set by copy/write paths when the target volume is full; reset by a new
+    // batch attempt.
+    void noteStorageExhausted() const { m_storageExhausted = true; }
+    bool storageExhausted() const { return m_storageExhausted; }
+    void resetStorageExhausted() const { m_storageExhausted = false; }
 
     bool saveLibrary(const LibraryData &data, QString *errorMessage);
     bool saveShelves(const LibraryData &data, QString *errorMessage);
@@ -94,6 +103,7 @@ private:
     QStringList m_diagnostics;
     QVector<DataIssue> m_issues;
     QHash<QString, QString> m_protectedFiles;
+    mutable bool m_storageExhausted = false;
 
     // Local (not library) source overrides for the currently open library.
     QString m_sourcesPath;

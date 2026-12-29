@@ -524,9 +524,11 @@ bool LibraryManager::deletePermanently(const QString &bookId, QString *errorMess
     }
     const bool hasDirectory = QFileInfo(directory).isDir();
     if (hasDirectory) {
+        // The target's own manifest may be the corrupted one the user needs to
+        // clear.  Deletion is explicit and only touches this book's managed
+        // directory; every other book's binding is still verified below.
         BookDocument document;
-        if (!loadBookDocument(record, &document, errorMessage))
-            return false;
+        loadBookDocument(record, &document, nullptr);
         // Old libraries may contain references to PDFs managed by another
         // book. Moving that directory into quarantine would break the binding.
         for (const BookRecord &other : m_data.books) {
@@ -535,7 +537,8 @@ bool LibraryManager::deletePermanently(const QString &bookId, QString *errorMess
                 // An unreadable manifest may still be a reference into this directory.
                 // Fail closed instead of deleting a PDF another book may depend on.
                 if (errorMessage)
-                    *errorMessage = QStringLiteral("无法验证另一本书籍的源文件绑定，已停止永久删除：%1")
+                    *errorMessage = QStringLiteral("无法验证另一本书籍的源文件绑定，已停止永久删除：%1。"
+                                                   "请先在“数据检查”中处理该书籍清单后再重试。")
                                         .arg(other.directory);
                 return false;
             }
@@ -623,6 +626,31 @@ bool LibraryManager::deletePermanently(const QString &bookId, QString *errorMess
     }
 
     m_data = std::move(candidate);
+
+    // A committed deletion also ends any pending import record for this book.
+    // Archived rather than left in .pending-import, where an index-less book
+    // could never be recovered and would block every future exchange.
+    const QString pendingImport = QDir(rootPath()).filePath(
+        QStringLiteral(".pending-import/%1.json").arg(bookId));
+    const QFileInfo pendingImportInfo(pendingImport);
+    if (pendingImportInfo.exists() || pendingImportInfo.isSymLink()) {
+        bool archived = false;
+        const QString historyDirectory = QDir(rootPath()).filePath(QStringLiteral(".import-transaction-history"));
+        const QFileInfo historyInfo(historyDirectory);
+        if (!pendingImportInfo.isSymLink() && pendingImportInfo.isFile()
+            && (!historyInfo.exists() || (historyInfo.isDir() && !historyInfo.isSymLink()))
+            && ensureDirectory(historyDirectory, nullptr)) {
+            const QString target = QDir(historyDirectory).filePath(
+                QStringLiteral("%1-deleted-%2.json").arg(bookId, newStableId()));
+            archived = !QFileInfo(target).isSymLink() && QFile::rename(pendingImport, target);
+        }
+        if (!archived && (QFileInfo::exists(pendingImport) || pendingImportInfo.isSymLink())) {
+            if (pendingImportInfo.isSymLink() || !QFile::remove(pendingImport))
+                reportRecoveryIssue(QStringLiteral("永久删除已提交，但待处理的导入记录未能归档或清理：%1")
+                                        .arg(pendingImport));
+        }
+    }
+
     if (!markerPath.isEmpty()) {
         marker.insert(QStringLiteral("stage"), QStringLiteral("committed"));
         QString markerError;
@@ -677,6 +705,33 @@ void LibraryManager::recoverPendingDeletes()
     }
 
     const QDir root(pendingRoot);
+    // QSaveFile creates its temporary sibling next to the marker.  A crash
+    // while writing a marker leaves a file that is neither a marker nor an
+    // operation directory; such owned temporaries must not block exchange
+    // silently (and are invisible to the marker scan below).
+    const auto cleanOwnedTemporaries = [this](const QString &directoryPath, bool importDirectory) {
+        const QDir directory(directoryPath);
+        const QFileInfoList entries = directory.entryInfoList(
+            QDir::Files | QDir::Hidden | QDir::System, QDir::Name);
+        for (const QFileInfo &entry : entries) {
+            const QString name = entry.fileName();
+            if (entry.isSymLink())
+                continue;
+            const bool isMarker = importDirectory
+                ? (name.endsWith(QStringLiteral(".json")) && !name.contains(QStringLiteral(".json.")))
+                : name.endsWith(QStringLiteral(".operation.json"));
+            if (isMarker)
+                continue;
+            if (name.contains(QStringLiteral(".json.")) || name.startsWith(QLatin1Char('.'))) {
+                if (!QFile::remove(entry.absoluteFilePath()))
+                    reportRecoveryIssue(QStringLiteral("无法清理事务临时文件：%1").arg(entry.absoluteFilePath()));
+            }
+        }
+    };
+    cleanOwnedTemporaries(pendingRoot, false);
+    const QString importPendingRoot = QDir(rootPath()).filePath(QStringLiteral(".pending-import"));
+    if (QFileInfo(importPendingRoot).isDir() && !QFileInfo(importPendingRoot).isSymLink())
+        cleanOwnedTemporaries(importPendingRoot, true);
     const QString suffix = QStringLiteral(".operation.json");
     const QFileInfoList markers = root.entryInfoList({QStringLiteral("*") + suffix},
                                                      QDir::Files, QDir::Name);
@@ -723,7 +778,75 @@ void LibraryManager::recoverPendingDeletes()
                 reportRecoveryIssue(QStringLiteral("无法清理永久删除隔离目录：%1").arg(quarantine));
                 continue;
             }
-        } else if (!record || record->directory != relative || record->deletedAt.isEmpty()) {
+        } else if (!record) {
+            // Crash after the index and sidecar writes but before the marker
+            // was switched to "committed": the deletion is already committed.
+            // Finish it instead of keeping an unrecoverable prepared marker.
+            if (!QFileInfo::exists(quarantine) && !QFileInfo(quarantine).isSymLink()) {
+                if (!QFile::remove(markerPath))
+                    reportRecoveryIssue(QStringLiteral("无法清理已完成的永久删除标记：%1").arg(markerPath));
+                continue;
+            }
+            BookDocument document;
+            const QString relativeQuarantine = QStringLiteral(".pending-delete/") + operationId;
+            if (!validDirectoryPath(quarantine) || !QFileInfo(quarantine).isDir()
+                || !m_store->readDocument(relativeQuarantine, &document, nullptr)
+                || document.id != bookId) {
+                reportRecoveryIssue(QStringLiteral("永久删除隔离书籍无法核对，已保留：%1").arg(markerPath));
+                continue;
+            }
+            LibraryData cleaned = m_data;
+            bool shelvesChanged = false;
+            for (ShelfRecord &shelf : cleaned.shelves) {
+                const int before = int(shelf.bookIds.size());
+                shelf.bookIds.removeAll(bookId);
+                shelvesChanged = shelvesChanged || before != int(shelf.bookIds.size());
+            }
+            const bool readingChanged = cleaned.reading.remove(bookId) > 0;
+            const bool historyChanged = cleaned.history.remove(bookId) > 0;
+            bool sidecarsOk = true;
+            if (shelvesChanged) {
+                if (m_store->saveShelves(cleaned, &error))
+                    m_data.shelves = cleaned.shelves;
+                else
+                    sidecarsOk = false;
+            }
+            if (sidecarsOk && readingChanged) {
+                if (m_store->saveReadingState(cleaned, &error))
+                    m_data.reading = cleaned.reading;
+                else
+                    sidecarsOk = false;
+            }
+            if (sidecarsOk && historyChanged) {
+                if (m_store->saveHistory(cleaned, &error))
+                    m_data.history = cleaned.history;
+                else
+                    sidecarsOk = false;
+            }
+            if (!sidecarsOk) {
+                reportRecoveryIssue(QStringLiteral("已提交的永久删除仍残留辅助引用，无法完成恢复，已保留标记：%1（%2）")
+                                        .arg(markerPath, error));
+                continue;
+            }
+            if (!validDirectoryPath(quarantine) || !QDir(quarantine).removeRecursively()) {
+                reportRecoveryIssue(QStringLiteral("无法清理已提交的永久删除隔离目录：%1").arg(quarantine));
+                continue;
+            }
+            if (!QFile::remove(markerPath))
+                reportRecoveryIssue(QStringLiteral("无法清理永久删除标记：%1").arg(markerPath));
+            continue;
+        } else if (record->directory != relative || record->deletedAt.isEmpty()) {
+            reportRecoveryIssue(QStringLiteral("未提交的永久删除与当前索引不一致，已保留：%1").arg(markerPath));
+            continue;
+        } else if (!QFileInfo::exists(quarantine) && !QFileInfo(quarantine).isSymLink()) {
+            // Crash between marker creation and the directory rename: the book
+            // is still in place and was never moved, so the marker is stale.
+            BookDocument document;
+            if (loadBookDocument(*record, &document, nullptr) && QFileInfo(original).isDir()) {
+                if (!QFile::remove(markerPath))
+                    reportRecoveryIssue(QStringLiteral("无法清理已取消的永久删除标记：%1").arg(markerPath));
+                continue;
+            }
             reportRecoveryIssue(QStringLiteral("未提交的永久删除与当前索引不一致，已保留：%1").arg(markerPath));
             continue;
         } else {

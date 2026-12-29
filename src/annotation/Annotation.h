@@ -144,6 +144,12 @@ bool annotationTextStyleFromJson(const QJsonObject &object, AnnotationStyle &sty
 
 bool isValidPathGeometry(AnnotationType type, const QVector<QPointF> &points,
                          QString *errorMessage = nullptr);
+// True when the annotation's geometry (bounding rectangle of rect, line,
+// path, polygons or note point) lies within the unrotated page, allowing a
+// tiny tolerance for floating point round-trips.  Creation, editing, loading
+// and archive validation all share this rule.
+bool annotationFitsPage(const Annotation &annotation, const QSizeF &pageSize,
+                        qreal tolerance = 0.01);
 
 QString annotationTypeName(AnnotationType type);
 QString annotationTypeDisplayName(AnnotationType type);

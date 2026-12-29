@@ -35,11 +35,18 @@ class MarkdownRenderer
 public:
     static constexpr int MaxImageEdge = 8000;
     static constexpr qint64 MaxImagePixels = 40000000;
+    // Single upper bound for note resources (bytes on disk).  Editor import,
+    // preview, report export and archive diagnostics all use this value.
+    static constexpr qint64 MaxImageBytes = 20LL * 1024 * 1024;
     static bool isUsableImageSize(int width, int height)
     {
         return width > 0 && height > 0 && width <= MaxImageEdge && height <= MaxImageEdge
                && qint64(width) * height <= MaxImagePixels;
     }
+    // Decodes a note image only after its declared pixel dimensions passed
+    // isUsableImageSize(), so a tiny compressed file cannot expand into a huge
+    // allocation during decode.
+    static bool loadUsableImage(const QString &absolutePath, QImage *image, QString *reason = nullptr);
 
     static MarkdownRenderResult render(const QString &markdown, const QString &baseDirectory,
                                        qreal fontPt = 11.0,

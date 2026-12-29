@@ -254,7 +254,15 @@ NoteEditDialog::NoteEditDialog(DocumentSession *session, QWidget *parent)
     m_searchEdit->setPlaceholderText(tr("在预览中查找"));
     m_searchEdit->setClearButtonEnabled(true);
     m_searchEdit->setMaximumWidth(220);
+    m_searchEdit->setAccessibleName(tr("在笔记预览中查找"));
     resourceBar->addWidget(m_searchEdit);
+    auto *findShortcut = new QShortcut(QKeySequence::Find, this);
+    connect(findShortcut, &QShortcut::activated, this, [this] {
+        if (m_modeCombo && m_modeCombo->currentIndex() == 0)
+            m_modeCombo->setCurrentIndex(1);
+        m_searchEdit->setFocus(Qt::ShortcutFocusReason);
+        m_searchEdit->selectAll();
+    });
     m_modeCombo = new QComboBox(this);
     m_modeCombo->addItems({tr("仅编辑"), tr("分栏"), tr("仅预览")});
     m_modeCombo->setObjectName(QStringLiteral("noteModeCombo"));
@@ -529,7 +537,10 @@ void NoteEditDialog::loadEditorContent()
 
 void NoteEditDialog::schedulePreview()
 {
-    if (m_previewTimer)
+    // In "edit only" mode the preview is hidden; do not decode every image
+    // and re-render the whole document on each editing pause. applyMode()
+    // refreshes the preview as soon as it becomes visible again.
+    if (m_previewTimer && m_preview && m_preview->isVisible())
         m_previewTimer->start();
 }
 
@@ -628,6 +639,10 @@ bool NoteEditDialog::saveInternal(bool closeAfter, QString *errorMessage)
         cursor.setPosition(qBound(0, position, committedMarkdown.size()));
         m_editor->setTextCursor(cursor);
     }
+    // The committed text may differ from what was typed (for example the
+    // session normalises an untouched field); refresh the preview and status
+    // so they never show stale pre-save content.
+    refreshPreview();
     if (wasNew || m_titleEdit->text() != committedTitle)
         updateHeader();
     m_isNew = false;
@@ -671,12 +686,22 @@ bool NoteEditDialog::commitIfDirty(QString *errorMessage)
     return saveInternal(false, errorMessage);
 }
 
-bool NoteEditDialog::prepareToClose(QString *errorMessage)
+bool NoteEditDialog::prepareToClose(QString *errorMessage, QWidget *promptParent)
 {
     if (!m_dirty && !m_createNotePoint)
         return true;
+    // A note dialog whose parent workspace is on a background tab is hidden
+    // together with that workspace.  Prompt through a visible window so an
+    // unsaved draft can never be discarded just because the dialog is hidden.
+    QWidget *parent = promptParent && promptParent->isVisible() ? promptParent : this;
+    QString prompt = tr("关闭前如何处理未保存的笔记修改？");
+    if (parent != this) {
+        const QString title = m_titleEdit ? m_titleEdit->text().trimmed() : m_note.displayTitle();
+        prompt = tr("笔记“%1”有未保存的修改，关闭前如何处理？")
+                     .arg(title.isEmpty() ? QStringLiteral("未命名笔记") : title);
+    }
     const QMessageBox::StandardButton result = QMessageBox::question(
-        this, tr("未保存的笔记"), tr("关闭前如何处理未保存的笔记修改？"),
+        parent, tr("未保存的笔记"), prompt,
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
     if (result == QMessageBox::Cancel)
         return false;
@@ -776,8 +801,13 @@ void NoteEditDialog::done(int result)
         settings.setValue(QStringLiteral("noteEditor/splitter"), m_splitter->saveState());
     if (!m_closedEmitted) {
         m_closedEmitted = true;
-        if (result != QDialog::Accepted)
+        if (result != QDialog::Accepted) {
+            // Rejecting the dialog discards the draft; clear its dirty state so
+            // a later workspace close does not ask about an already closed draft.
+            m_dirty = false;
+            m_createNotePoint = false;
             cleanupDraftAssets();
+        }
         QDialog::done(result);
         emit closed();
         return;

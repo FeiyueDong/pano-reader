@@ -202,6 +202,9 @@ void LibraryView::buildUi()
     m_search->setClearButtonEnabled(true);
     m_search->setAccessibleName(tr("搜索书库"));
     auto *find = new QShortcut(QKeySequence::Find, this);
+    // Only active while focus is inside the library page; the reader has its
+    // own window-level "full text find" action with the same shortcut.
+    find->setContext(Qt::WidgetWithChildrenShortcut);
     connect(find, &QShortcut::activated, this, [this] {
         m_search->setFocus(Qt::ShortcutFocusReason);
         m_search->selectAll();

@@ -30,6 +30,7 @@ struct BookPackage {
     QDateTime history;
     QStringList warnings;
     bool protectedReading = false;
+    bool protectedBookmarks = false;
 };
 
 struct LibraryStorage {

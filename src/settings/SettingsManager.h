@@ -85,6 +85,10 @@ public:
     bool save(QString *errorMessage = nullptr);
     bool saveWorkspace(QString *error = nullptr);
     bool saveToolPresets(const ToolPresets &presets, QString *error);
+    // Applies a complete settings snapshot, normalises its ranges and emits a
+    // single combined change notification (used by the settings dialog so one
+    // edit does not rebuild the theme once per field).
+    void applySettings(const AppSettings &candidate);
     QStringList diagnostics() const;
     const QVector<LibraryWorkspace> &libraries() const { return m_libraries; }
     const LibraryWorkspace *libraryEntry(const QString &id) const;
@@ -134,6 +138,7 @@ private:
     bool toolsFileUnchanged(QString *error) const;
 
     QString m_generalLoadError;
+    QStringList m_generalWarnings;
     QJsonObject m_generalRoot;
     QByteArray m_generalDigest;
     QString m_workspaceLoadError;

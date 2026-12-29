@@ -33,6 +33,9 @@ QString severityText(DataSeverity severity)
 
 QString nextAction(const DataIssue &issue)
 {
+    if (issue.code == QLatin1String("source.hash_mismatch")
+        || issue.code == QLatin1String("source.read_failed"))
+        return QObject::tr("核对源文件内容；内部 PDF 损坏的拷贝书籍不能通过重新定位覆盖，可从已校验的备份恢复");
     if (issue.code.startsWith(QStringLiteral("source.")) || issue.code == QLatin1String("document.source_unavailable"))
         return QObject::tr("重新定位并验证源文件");
     if (issue.code == QLatin1String("document.metadata_invalid"))
